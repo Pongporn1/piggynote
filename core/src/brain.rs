@@ -1,0 +1,777 @@
+//! สมองหมู — เรียนรู้นิสัยการใช้เงินจากข้อมูลจริง ยิ่งจดนานยิ่งแม่น
+//!
+//! ทำงาน 4 ขั้น:
+//! 1. **เรียนรู้** — แปลงรายการเป็น "ใช้วันละเท่าไหร่" ย้อนหลังสูงสุด 180 วัน
+//!    แล้วลองสูตรทำนายหลายแบบ (เฉลี่ยล่าสุด / เฉลี่ยยาว / ถ่วงน้ำหนักวันใหม่ / แยกตามวันในสัปดาห์)
+//! 2. **สอบตัวเอง (backtest)** — ย้อนเวลาไปทีละวัน ให้แต่ละสูตรทายยอด 7 วันถัดไป แล้วเทียบกับที่ใช้จริง
+//!    สูตรไหนพลาดน้อยสุดกับ "ข้อมูลของคนนี้" ก็ใช้สูตรนั้น — ไม่ได้เดาว่าสูตรไหนดี แต่วัดจริง
+//! 3. **จำลองอนาคต (Monte Carlo)** — สุ่มวันแบบที่เคยเกิดจริง (วันใช้เยอะ วันไม่ใช้เลย) หลายร้อยรอบ
+//!    ได้ทั้ง "วันที่น่าจะหมด" และ "ช่วงที่เป็นไปได้" + โอกาสที่เงินจะพอถึงวันเป้าหมาย
+//! 4. **จับนิสัย** — วันไหนใช้เยอะ, หลังเงินเข้าใช้มือเติบไหม, หมวดไหนพุ่ง, ซื้ออะไรซ้ำบ่อย,
+//!    รายจ่ายที่จ่ายทุกเดือนแต่ยังไม่ได้ตั้งเป็นรายการประจำ
+//!
+//! ทุกอย่างเป็นคณิตศาสตร์ล้วน ไม่เรียกเน็ต — รันได้ทั้งในมือถือ (สดทุกครั้งที่เปิด) และบนเซิร์ฟเวอร์ (สรุปรายสัปดาห์)
+
+use crate::model::{Kind, Loan, Recurring, Tx};
+use crate::plan::{self, Projection};
+use chrono::{Datelike, Duration, NaiveDate};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+
+/// ใช้ข้อมูลย้อนหลังสูงสุดกี่วัน (นิสัยเก่าเกินครึ่งปีไม่ค่อยบอกอนาคต)
+pub const MAX_HISTORY: i64 = 180;
+/// ต้องมีข้อมูลอย่างน้อยกี่วัน (ไม่นับวันนี้) สมองถึงจะเริ่มทำงาน
+pub const MIN_DAYS: usize = 3;
+/// มีข้อมูลกี่วันถึงจะเริ่ม "สอบตัวเอง" และเลือกสูตรได้
+pub const BACKTEST_DAYS: usize = 28;
+/// ทายล่วงหน้ากี่วันตอนสอบ
+const HORIZON: usize = 7;
+/// จำลองอนาคตกี่รอบ
+const SIMS: usize = 300;
+
+// ───────────────────────── 1) ข้อมูลรายวัน ─────────────────────────
+
+/// ยอดใช้รายวัน เรียงจากวัน `start` ถึงวันสุดท้าย (วันที่ไม่ได้จด = 0)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Series {
+    pub start: NaiveDate,
+    pub days: Vec<f64>,
+}
+
+impl Series {
+    pub fn date(&self, i: usize) -> NaiveDate {
+        self.start + Duration::days(i as i64)
+    }
+    pub fn end(&self) -> NaiveDate {
+        self.date(self.days.len().saturating_sub(1))
+    }
+    fn head(&self, n: usize) -> Series {
+        Series { start: self.start, days: self.days[..n].to_vec() }
+    }
+}
+
+fn dow(d: NaiveDate) -> usize {
+    d.weekday().num_days_from_monday() as usize
+}
+
+/// รายจ่ายที่ "จดเอง" (ไม่นับรายจ่ายประจำที่แอปลงให้ — พวกนั้นรู้วันล่วงหน้าอยู่แล้ว ไม่ต้องทาย)
+fn manual(t: &Tx) -> bool {
+    t.kind == Kind::Expense && !t.is_auto()
+}
+
+/// สร้างชุดข้อมูลรายวัน ตั้งแต่วันแรกที่จด ถึง `through`
+pub fn series(txs: &[Tx], through: NaiveDate) -> Option<Series> {
+    let first = txs.iter().filter(|t| manual(t)).map(|t| t.date).min()?;
+    if first > through {
+        return None;
+    }
+    let start = first.max(through - Duration::days(MAX_HISTORY - 1));
+    let mut days = vec![0.0; ((through - start).num_days() + 1) as usize];
+    for t in txs.iter().filter(|t| manual(t) && t.date >= start && t.date <= through) {
+        days[(t.date - start).num_days() as usize] += t.amount;
+    }
+    Some(Series { start, days })
+}
+
+// ───────────────────────── 2) สูตรทำนาย ─────────────────────────
+
+/// สูตรที่สมองมีให้เลือก
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelKind {
+    /// เฉลี่ย 14 วันล่าสุด (สูตรเดิมของแอป — ใช้เป็นเส้นเทียบ)
+    Recent,
+    /// เฉลี่ยทั้งหมดที่มี (เหมาะกับคนใช้สม่ำเสมอ)
+    Steady,
+    /// ให้น้ำหนักวันใหม่มากกว่าวันเก่า (เหมาะกับคนที่นิสัยกำลังเปลี่ยน)
+    Smooth,
+    /// แยกตามวันในสัปดาห์ เช่น ศุกร์-เสาร์ใช้เยอะ (เหมาะกับคนมีจังหวะรายสัปดาห์)
+    Weekly,
+    /// เหมือน Weekly แต่ไม่ให้ "วันจ่ายก้อนใหญ่นานๆ ที" ดึงค่าเพี้ยน
+    WeeklyCalm,
+}
+
+const ALL_MODELS: [ModelKind; 5] =
+    [ModelKind::Recent, ModelKind::Steady, ModelKind::Smooth, ModelKind::Weekly, ModelKind::WeeklyCalm];
+
+/// สูตรที่ "ฟิต" แล้ว: ระดับการใช้ต่อวัน × ตัวคูณของวันในสัปดาห์ (จันทร์=0 … อาทิตย์=6)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fit {
+    pub level: f64,
+    pub dow: [f64; 7],
+}
+
+impl Fit {
+    pub fn predict(&self, d: NaiveDate) -> f64 {
+        self.level * self.dow[dow(d)]
+    }
+}
+
+fn mean(x: &[f64]) -> f64 {
+    if x.is_empty() { 0.0 } else { x.iter().sum::<f64>() / x.len() as f64 }
+}
+
+/// ค่าเฉลี่ยถ่วงน้ำหนัก: วันล่าสุดหนักสุด และทุก `half_life` วันที่ย้อนไป น้ำหนักเหลือครึ่งหนึ่ง
+fn ewma(x: &[f64], half_life: f64) -> f64 {
+    let decay = 0.5f64.powf(1.0 / half_life);
+    let (mut sum, mut wsum, mut w) = (0.0, 0.0, 1.0);
+    for v in x.iter().rev() {
+        sum += v * w;
+        wsum += w;
+        w *= decay;
+    }
+    if wsum > 0.0 { sum / wsum } else { 0.0 }
+}
+
+fn quantile(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    sorted[((sorted.len() - 1) as f64 * q).round() as usize]
+}
+
+/// ตัดยอดวันที่โดดผิดปกติ (เกิน 2 เท่าของวันที่ใช้เยอะระดับ top 10%) ลงมาที่เพดาน
+fn winsorize(x: &[f64]) -> Vec<f64> {
+    let mut sorted = x.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let p90 = quantile(&sorted, 0.9);
+    if p90 <= 0.0 {
+        return x.to_vec();
+    }
+    x.iter().map(|v| v.min(p90 * 2.0)).collect()
+}
+
+/// ตัวคูณของแต่ละวันในสัปดาห์ เทียบกับค่าเฉลี่ย (1.3 = วันนั้นใช้มากกว่าปกติ 30%)
+/// ข้อมูลน้อย → ดึงเข้าหา 1.0 (เหมือนมี "วันธรรมดา" ปลอมๆ 3 วันผสมอยู่) กันสรุปเร็วเกินจากศุกร์เดียว
+fn weekday_factors(x: &[f64], start: NaiveDate) -> [f64; 7] {
+    let m = mean(x);
+    if m <= 0.0 {
+        return [1.0; 7];
+    }
+    const PRIOR: f64 = 3.0;
+    let (mut sum, mut cnt) = ([0.0; 7], [0.0; 7]);
+    for (i, v) in x.iter().enumerate() {
+        let d = dow(start + Duration::days(i as i64));
+        sum[d] += v;
+        cnt[d] += 1.0;
+    }
+    let mut f = [1.0; 7];
+    for d in 0..7 {
+        f[d] = (sum[d] + PRIOR * m) / (cnt[d] + PRIOR) / m;
+    }
+    // ปรับให้เฉลี่ยทั้ง 7 วัน = 1 พอดี (ระดับการใช้อยู่ที่ level อย่างเดียว)
+    let avg = f.iter().sum::<f64>() / 7.0;
+    f.map(|v| v / avg)
+}
+
+/// ฟิตสูตรหนึ่งกับข้อมูล
+pub fn fit(kind: ModelKind, s: &Series) -> Fit {
+    let x = &s.days;
+    let flat = |level: f64| Fit { level, dow: [1.0; 7] };
+    let weekly = |x: &[f64]| {
+        let f = weekday_factors(x, s.start);
+        // เอาผลของวันในสัปดาห์ออกก่อน แล้วค่อยหาระดับ (ไม่งั้นถ้าข้อมูลจบวันเสาร์ ระดับจะสูงเกินจริง)
+        let flat_days: Vec<f64> = x.iter().enumerate().map(|(i, v)| v / f[dow(s.date(i))]).collect();
+        Fit { level: ewma(&flat_days, 21.0), dow: f }
+    };
+    match kind {
+        ModelKind::Recent => flat(mean(&x[x.len().saturating_sub(14)..])),
+        ModelKind::Steady => flat(mean(x)),
+        ModelKind::Smooth => flat(ewma(x, 10.0)),
+        ModelKind::Weekly => weekly(x),
+        ModelKind::WeeklyCalm => weekly(&winsorize(x)),
+    }
+}
+
+// ───────────────────────── 3) สอบตัวเอง ─────────────────────────
+
+/// ผลการเรียนรู้: ใช้สูตรไหน แม่นแค่ไหน
+#[derive(Debug, Clone, PartialEq)]
+pub struct Learned {
+    pub kind: ModelKind,
+    pub fit: Fit,
+    /// เรียนจากกี่วัน
+    pub days: usize,
+    /// ทายยอดใช้สะสมในสัปดาห์ถัดไปพลาดเฉลี่ยกี่ % (None = ข้อมูลยังไม่พอสอบ)
+    pub mape: Option<f64>,
+    /// สูตรเดิม (เฉลี่ย 14 วัน) พลาดกี่ % — ไว้บอกว่าดีขึ้นเท่าไหร่
+    pub baseline_mape: Option<f64>,
+}
+
+/// ย้อนเวลาไปที่แต่ละวัน t: ให้ทุกสูตรเห็นข้อมูลแค่ก่อนวัน t แล้วทาย 7 วันถัดไป
+///
+/// วัดความพลาดของ "ยอดสะสม" ทุกวัน (ผ่านไป 1 วันใช้ไปเท่าไหร่, 2 วัน, … 7 วัน) แล้วเฉลี่ย
+/// — เพราะสิ่งที่เราอยากรู้จริงๆ คือ "เงินในกระเป๋าจะเหลือเท่าไหร่ในแต่ละวัน"
+/// (ถ้าวัดแค่ยอดรวม 7 วัน สูตรที่รู้ว่าศุกร์ใช้เยอะจะไม่ได้คะแนนเพิ่มเลย เพราะทุก 7 วันมีศุกร์หนึ่งวันเสมอ)
+///
+/// คืน (ความพลาดเฉลี่ยของแต่ละสูตร, ยอดสะสมจริงเฉลี่ย) — ให้น้ำหนักการสอบช่วงหลังๆ มากกว่า
+fn backtest(s: &Series) -> Option<(Vec<(ModelKind, f64)>, f64)> {
+    let n = s.days.len();
+    if n < BACKTEST_DAYS {
+        return None;
+    }
+    let first = 14.max(n.saturating_sub(HORIZON + 90));
+    let mut err = [0.0; ALL_MODELS.len()];
+    let (mut actual_sum, mut wsum) = (0.0, 0.0);
+    for t in first..=(n - HORIZON) {
+        let w = 0.98f64.powi((n - HORIZON - t) as i32);
+        let past = s.head(t);
+        for (k, kind) in ALL_MODELS.iter().enumerate() {
+            let f = fit(*kind, &past);
+            let (mut cum_pred, mut cum_actual, mut e) = (0.0, 0.0, 0.0);
+            for j in 0..HORIZON {
+                cum_pred += f.predict(s.date(t + j));
+                cum_actual += s.days[t + j];
+                e += (cum_pred - cum_actual).abs();
+            }
+            err[k] += w * e / HORIZON as f64;
+        }
+        let mut cum = 0.0;
+        actual_sum += w * s.days[t..t + HORIZON].iter().map(|v| { cum += v; cum }).sum::<f64>() / HORIZON as f64;
+        wsum += w;
+    }
+    Some((ALL_MODELS.iter().enumerate().map(|(k, m)| (*m, err[k] / wsum)).collect(), actual_sum / wsum))
+}
+
+/// เรียนรู้จากข้อมูล: เลือกสูตรที่สอบได้ดีที่สุด (ต้องชนะสูตรเดิมอย่างน้อย 5% ไม่งั้นใช้สูตรเดิม กันฟลุก)
+pub fn learn(s: &Series) -> Learned {
+    let n = s.days.len();
+    let Some((scores, actual)) = backtest(s) else {
+        // ข้อมูลยังน้อย: ใช้ค่าเฉลี่ยล่าสุดไปก่อน
+        return Learned { kind: ModelKind::Recent, fit: fit(ModelKind::Recent, s), days: n, mape: None, baseline_mape: None };
+    };
+    let base = scores[0].1;
+    let (mut kind, mut best) = scores.iter().copied().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or(scores[0]);
+    if best > base * 0.95 {
+        (kind, best) = (ModelKind::Recent, base);
+    }
+    let pct = |mae: f64| (actual > 0.0).then(|| (mae / actual * 100.0).min(999.0));
+    Learned { kind, fit: fit(kind, s), days: n, mape: pct(best), baseline_mape: pct(base) }
+}
+
+// ───────────────────────── 4) จำลองอนาคต ─────────────────────────
+
+/// ตัวสุ่มเลขแบบกำหนดค่าเริ่มได้ (xorshift) — ผลเหมือนเดิมทุกครั้งในวันเดียวกัน ตัวเลขบนจอจะไม่กระโดดไปมา
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn pick(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+/// "ความแกว่ง" ของแต่ละวันจริงเทียบกับที่สูตรคาด (1.0 = ตรงเป๊ะ, 0 = วันไม่ใช้เงิน, 3.0 = วันหนัก)
+/// เก็บจาก 60 วันล่าสุด แล้วปรับให้เฉลี่ย = 1
+fn residual_pool(s: &Series, f: &Fit) -> Vec<f64> {
+    let n = s.days.len();
+    let mut pool: Vec<f64> = (n.saturating_sub(60)..n)
+        .filter_map(|i| {
+            let p = f.predict(s.date(i));
+            (p > 0.0).then(|| s.days[i] / p)
+        })
+        .collect();
+    let m = mean(&pool);
+    if pool.is_empty() || m <= 0.0 {
+        return vec![1.0];
+    }
+    pool.iter_mut().for_each(|r| *r /= m);
+    pool
+}
+
+/// สิ่งที่สมองรู้ ณ ตอนนี้ (คำนวณสดในเครื่องทุกครั้งที่ข้อมูลเปลี่ยน)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mind {
+    pub learned: Learned,
+    /// คาดว่าจะใช้ต่อวันโดยเฉลี่ยใน 7 วันข้างหน้า
+    pub per_day: f64,
+    /// คาดการณ์รายวัน 7 วันข้างหน้า (เริ่มพรุ่งนี้)
+    pub next7: Vec<(NaiveDate, f64)>,
+    /// เงินจะหมดวันไหน (เส้นกลาง)
+    pub projection: Projection,
+    /// ช่วงที่เป็นไปได้: (ถ้าใช้หนักมือ, ถ้าประหยัด) — None = ไม่มีช่วง (เช่น พอเกิน 1 ปี)
+    pub range: Option<(NaiveDate, NaiveDate)>,
+    /// ผลจำลองทุกรอบ: เงินอยู่ได้กี่วัน (เรียงน้อย→มาก; มากกว่า horizon = ไม่หมดเลย)
+    lasted: Vec<u16>,
+    pub insights: Vec<Insight>,
+}
+
+impl Mind {
+    /// โอกาส (0–100%) ที่เงินจะพอถึงวัน `target`
+    pub fn chance_until(&self, today: NaiveDate, target: NaiveDate) -> Option<f64> {
+        if self.lasted.is_empty() || target <= today {
+            return None;
+        }
+        let need = (target - today).num_days();
+        let ok = self.lasted.iter().filter(|d| **d as i64 >= need).count();
+        Some(ok as f64 / self.lasted.len() as f64 * 100.0)
+    }
+}
+
+/// ให้สมองคิด: เรียนรู้ → ทำนาย → จำลอง → จับนิสัย
+/// คืน None ถ้าข้อมูลยังไม่ถึง 3 วัน (แอปจะใช้สูตรง่ายแบบเดิมไปก่อน)
+pub fn think(txs: &[Tx], today: NaiveDate, balance: f64, recs: &[Recurring], loans: &[Loan], horizon_days: i64) -> Option<Mind> {
+    // เรียนจากข้อมูลถึง "เมื่อวาน" — วันนี้ยังไม่จบวัน ถ้านับจะทำให้ค่าเฉลี่ยต่ำเกินจริง
+    let s = series(txs, today - Duration::days(1))?;
+    if s.days.len() < MIN_DAYS {
+        return None;
+    }
+    let learned = learn(&s);
+    let f = learned.fit;
+    let next7: Vec<(NaiveDate, f64)> = (1..=7).map(|i| today + Duration::days(i)).map(|d| (d, f.predict(d))).collect();
+    let per_day = next7.iter().map(|x| x.1).sum::<f64>() / 7.0;
+    let insights = insights(txs, &s, recs);
+
+    let (projection, range, lasted) = if balance <= 0.0 {
+        (Projection::Broke, None, vec![])
+    } else if f.level <= 0.0 {
+        (Projection::NeedData, None, vec![])
+    } else {
+        let h = horizon_days as usize;
+        let horizon = today + Duration::days(horizon_days);
+        let ev = plan::cash_events(recs, loans, today, horizon);
+        // เตรียมล่วงหน้า: เงินก้อนเข้า/ออก และยอดคาดการณ์ของแต่ละวัน (index 0 = พรุ่งนี้)
+        let cash: Vec<f64> = (1..=h).map(|i| ev.get(&(today + Duration::days(i as i64))).copied().unwrap_or(0.0)).collect();
+        let pred: Vec<f64> = (1..=h).map(|i| f.predict(today + Duration::days(i as i64))).collect();
+        // เดินไปทีละวันจนเงินติดลบ → คืนจำนวนวันที่ยังพอ (h+1 = ไม่หมดในระยะที่จำลอง)
+        let walk = |spend: &mut dyn FnMut(usize) -> f64| -> u16 {
+            let mut money = balance;
+            for i in 0..h {
+                money += cash[i] - spend(i);
+                if money < 0.0 {
+                    return i as u16;
+                }
+            }
+            (h + 1) as u16
+        };
+        let center = walk(&mut |i| pred[i]);
+        let pool = residual_pool(&s, &f);
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (today.num_days_from_ce() as u64) << 20 ^ s.days.len() as u64);
+        let mut lasted: Vec<u16> = (0..SIMS).map(|_| walk(&mut |i| pred[i] * pool[rng.pick(pool.len())])).collect();
+        lasted.sort_unstable();
+        let date = |d: u16| today + Duration::days(d as i64);
+        let projection = if center as usize > h {
+            Projection::Beyond { horizon }
+        } else {
+            Projection::Until { until: date(center), days: center as i64 }
+        };
+        // ช่วง 80%: ตัดกรณีสุดโต่ง 10% หัวท้ายทิ้ง
+        let (lo, hi) = (lasted[SIMS / 10].min(center), lasted[SIMS * 9 / 10].max(center));
+        let range = (center as usize <= h && hi as usize <= h && hi > lo).then(|| (date(lo), date(hi)));
+        (projection, range, lasted)
+    };
+    Some(Mind { learned, per_day, next7, projection, range, lasted, insights })
+}
+
+// ───────────────────────── 5) จับนิสัย ─────────────────────────
+
+/// สิ่งที่สมองสังเกตเห็น (เก็บเป็นข้อมูล ไม่ใช่ข้อความ — หน้าจอค่อยแปลเป็นไทย/อังกฤษ)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Insight {
+    /// วันในสัปดาห์ที่ใช้มากกว่าปกติ `pct`% (weekday: จันทร์=0 … อาทิตย์=6)
+    PeakDay { weekday: u8, pct: f64 },
+    /// 3 วันแรกหลังเงินเข้า ใช้มากกว่าวันอื่น `pct`%
+    Payday { pct: f64 },
+    /// หมวดที่เปลี่ยนเยอะ: 4 สัปดาห์ล่าสุดเทียบกับ 4 สัปดาห์ก่อนหน้า (pct ติดลบ = ลดลง)
+    Trend { category: String, pct: f64, delta: f64 },
+    /// ของที่ซื้อซ้ำบ่อยในช่วง `days` วันล่าสุด (สูงสุด 30) และถ้าทำแบบนี้ทั้งปีจะเป็นเงินเท่าไหร่
+    Habit { label: String, category: String, times: u32, total: f64, yearly: f64, #[serde(default = "thirty")] days: u32 },
+    /// จ่ายยอดใกล้เคียงกันทุกเดือน แต่ยังไม่ได้ตั้งเป็นรายการประจำ
+    Subscription { label: String, category: String, amount: f64, day: u32 },
+}
+
+fn thirty() -> u32 {
+    30
+}
+
+fn norm(note: &Option<String>) -> Option<String> {
+    note.as_deref().map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty())
+}
+
+pub fn insights(txs: &[Tx], s: &Series, recs: &[Recurring]) -> Vec<Insight> {
+    let mut out = Vec::new();
+    let n = s.days.len();
+    let end = s.end();
+    let avg = mean(&s.days);
+
+    // วันที่ใช้เยอะสุดในสัปดาห์ (ต้องเห็นอย่างน้อย 3 สัปดาห์)
+    if n >= 21 {
+        let wf = weekday_factors(&s.days, s.start);
+        let (d, top) = wf.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0, 1.0));
+        if top >= 1.3 {
+            out.push(Insight::PeakDay { weekday: d as u8, pct: (top - 1.0) * 100.0 });
+        }
+    }
+
+    // หลังเงินเข้าใช้มือเติบไหม (เงินเข้า = รายรับก้อนใหญ่กว่า 7 เท่าของที่ใช้ต่อวัน)
+    if avg > 0.0 && n >= 21 {
+        let paydays: Vec<NaiveDate> = txs
+            .iter()
+            .filter(|t| t.kind == Kind::Income && t.amount >= avg * 7.0 && t.date >= s.start && t.date <= end)
+            .map(|t| t.date)
+            .collect();
+        let (mut after, mut other) = (vec![], vec![]);
+        for (i, v) in s.days.iter().enumerate() {
+            let d = s.date(i);
+            if paydays.iter().any(|p| (0..=2).contains(&(d - *p).num_days())) { after.push(*v) } else { other.push(*v) }
+        }
+        if after.len() >= 4 && other.len() >= 10 && mean(&other) > 0.0 && mean(&after) >= mean(&other) * 1.3 {
+            out.push(Insight::Payday { pct: (mean(&after) / mean(&other) - 1.0) * 100.0 });
+        }
+    }
+
+    // หมวดที่พุ่ง/ลดลง: 28 วันล่าสุด เทียบกับ 28 วันก่อนหน้า
+    if n >= 56 {
+        let (mid, old) = (end - Duration::days(27), end - Duration::days(55));
+        let mut now: BTreeMap<&str, f64> = BTreeMap::new();
+        let mut before: BTreeMap<&str, f64> = BTreeMap::new();
+        for t in txs.iter().filter(|t| manual(t) && t.date >= old && t.date <= end) {
+            *(if t.date >= mid { &mut now } else { &mut before }).entry(&t.category).or_default() += t.amount;
+        }
+        let total: f64 = now.values().sum();
+        let changes: Vec<(&str, f64, f64)> = now
+            .keys()
+            .chain(before.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|c| {
+                let (a, b) = (now.get(c).copied().unwrap_or(0.0), before.get(c).copied().unwrap_or(0.0));
+                let delta = a - b;
+                (b > 0.0 && delta.abs() >= total * 0.05 && (delta / b).abs() >= 0.25).then(|| (*c, delta / b * 100.0, delta))
+            })
+            .collect();
+        let trend = |(c, pct, delta): &(&str, f64, f64)| Insight::Trend { category: c.to_string(), pct: *pct, delta: *delta };
+        if let Some(up) = changes.iter().filter(|c| c.2 > 0.0).max_by(|a, b| a.2.total_cmp(&b.2)) {
+            out.push(trend(up));
+        }
+        if let Some(down) = changes.iter().filter(|c| c.2 < 0.0).min_by(|a, b| a.2.total_cmp(&b.2)) {
+            out.push(trend(down));
+        }
+    }
+
+    // ของที่ซื้อซ้ำบ่อย (โน้ตเดียวกัน ≥ 4 ครั้งใน 30 วัน) — เฉพาะหมวดที่เลือกลดได้
+    // (ข้าว ค่าเดินทาง ค่าหอ เป็นของจำเป็น บอกไปก็ลดยาก)
+    let window = (n as i64).min(30);
+    let from = end - Duration::days(window - 1);
+    let mut groups: HashMap<String, (String, String, u32, f64)> = HashMap::new();
+    for t in txs.iter().filter(|t| manual(t) && t.date >= from && t.date <= end && !plan::ESSENTIAL.contains(&t.category.as_str())) {
+        if let Some(key) = norm(&t.note) {
+            let g = groups
+                .entry(key)
+                .or_insert_with(|| (t.note.clone().unwrap_or_default().trim().to_string(), t.category.clone(), 0, 0.0));
+            g.2 += 1;
+            g.3 += t.amount;
+        }
+    }
+    let mut habits: Vec<_> = groups.into_values().filter(|g| g.2 >= 4).collect();
+    habits.sort_by(|a, b| b.3.total_cmp(&a.3).then(a.0.cmp(&b.0)));
+    for (label, category, times, total) in habits.into_iter().take(2) {
+        out.push(Insight::Habit { label, category, times, total, yearly: total / window as f64 * 365.0, days: window as u32 });
+    }
+
+    // จ่ายทุกเดือนแต่ยังไม่ได้ตั้งเป็นรายการประจำ: เดือนละครั้ง ≥ 3 เดือน ยอดต่างกันไม่เกิน 15% วันที่ใกล้กัน
+    let since = end - Duration::days(125);
+    let mut monthly: HashMap<(String, String), (String, BTreeMap<(i32, u32), Vec<(u32, f64)>>)> = HashMap::new();
+    for t in txs.iter().filter(|t| manual(t) && t.date >= since && t.date <= end) {
+        if let Some(key) = norm(&t.note) {
+            let e = monthly
+                .entry((key, t.category.clone()))
+                .or_insert_with(|| (t.note.clone().unwrap_or_default().trim().to_string(), BTreeMap::new()));
+            e.1.entry((t.date.year(), t.date.month())).or_default().push((t.date.day(), t.amount));
+        }
+    }
+    let mut subs = vec![];
+    for ((_, category), (label, months)) in monthly {
+        if months.len() < 3 || months.values().any(|v| v.len() != 1) {
+            continue;
+        }
+        let mut amounts: Vec<f64> = months.values().map(|v| v[0].1).collect();
+        let mut days: Vec<u32> = months.values().map(|v| v[0].0).collect();
+        amounts.sort_by(|a, b| a.total_cmp(b));
+        days.sort_unstable();
+        let (amount, day) = (amounts[amounts.len() / 2], days[days.len() / 2]);
+        let steady = amounts.iter().all(|a| (a - amount).abs() <= amount * 0.15) && days[days.len() - 1] - days[0] <= 4;
+        let known = recs.iter().any(|r| r.active && r.kind == Kind::Expense && (r.amount - amount).abs() <= amount * 0.15);
+        if steady && !known {
+            subs.push((label, category, amount, day));
+        }
+    }
+    subs.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+    for (label, category, amount, day) in subs.into_iter().take(2) {
+        out.push(Insight::Subscription { label, category, amount, day });
+    }
+    out
+}
+
+// ───────────────────────── 6) สรุปรายสัปดาห์ (เก็บลงฐานข้อมูล + ส่งให้ AI เขียนคำแนะนำ) ─────────────────────────
+
+/// สรุปหนึ่งสัปดาห์ (จันทร์–อาทิตย์) — เป็นตัวเลขล้วน AI แค่ "เล่า" จากตัวเลขพวกนี้ ไม่ได้คิดเลขเอง
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeekReport {
+    pub week_start: NaiveDate,
+    /// ข้อมูลถึงวันไหน (ถ้ายังไม่ครบสัปดาห์จะน้อยกว่าวันอาทิตย์)
+    pub through: NaiveDate,
+    pub days: u32,
+    /// ใช้จ่ายทั่วไป (ไม่รวมรายจ่ายประจำ)
+    pub spent: f64,
+    pub per_day: f64,
+    /// รายจ่ายประจำที่ตัดในสัปดาห์นี้
+    pub fixed: f64,
+    pub income: f64,
+    pub no_spend_days: u32,
+    /// อยู่ในงบกี่วัน (ถ้าตั้งงบต่อวันไว้)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_budget_days: Option<u32>,
+    /// หมวดที่ใช้มากสุด
+    pub top: Vec<(String, f64)>,
+    /// รายการที่แพงที่สุด
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub biggest: Option<(String, f64)>,
+    /// ช่วงเดียวกันของสัปดาห์ก่อน ใช้ไปเท่าไหร่
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_spent: Option<f64>,
+    /// สมองเคยทายสัปดาห์นี้ไว้เท่าไหร่ (ใช้ข้อมูลก่อนเริ่มสัปดาห์เท่านั้น) — ไว้วัดความแม่นจริง
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted: Option<f64>,
+    /// คาดว่า 7 วันถัดไปจะใช้เท่าไหร่
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_week: Option<f64>,
+    pub model: ModelKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mape: Option<f64>,
+    pub learned_days: u32,
+    #[serde(default)]
+    pub insights: Vec<Insight>,
+}
+
+impl WeekReport {
+    pub fn is_final(&self) -> bool {
+        self.through >= self.week_start + Duration::days(6)
+    }
+    /// สมองทายสัปดาห์นี้พลาดกี่ %
+    pub fn miss_pct(&self) -> Option<f64> {
+        self.predicted.filter(|_| self.spent > 0.0).map(|p| (p - self.spent).abs() / self.spent * 100.0)
+    }
+}
+
+fn monday(d: NaiveDate) -> NaiveDate {
+    d - Duration::days(dow(d) as i64)
+}
+
+/// ควรสรุปสัปดาห์ไหน: ปกติคือ "สัปดาห์ที่แล้ว" (ครบ จ.–อา.)
+/// ผู้ใช้ใหม่ที่ยังไม่มีข้อมูลสัปดาห์ที่แล้ว: สรุปสัปดาห์นี้ถึงเมื่อวานไปก่อน (ต้องจดมาแล้ว ≥ 3 วัน)
+pub fn report_target(txs: &[Tx], today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+    let first = txs.iter().filter(|t| manual(t)).map(|t| t.date).min()?;
+    let this_week = monday(today);
+    let last_week = this_week - Duration::days(7);
+    if first <= last_week + Duration::days(6) {
+        Some((last_week, last_week + Duration::days(6)))
+    } else if first <= today - Duration::days(3) {
+        Some((this_week, today - Duration::days(1)))
+    } else {
+        None
+    }
+}
+
+/// สร้างสรุปของสัปดาห์ที่เริ่ม `week_start` โดยใช้ข้อมูลถึง `through`
+pub fn week_report(txs: &[Tx], week_start: NaiveDate, through: NaiveDate, daily_budget: Option<f64>, recs: &[Recurring]) -> Option<WeekReport> {
+    let s = series(txs, through)?;
+    let days = ((through - week_start).num_days() + 1).max(1) as usize;
+    let in_week = |t: &&Tx| t.date >= week_start && t.date <= through;
+    let day_spend = |d: NaiveDate| -> f64 { if d < s.start { 0.0 } else { s.days[(d - s.start).num_days() as usize] } };
+    let daily: Vec<f64> = (0..days).map(|i| day_spend(week_start + Duration::days(i as i64))).collect();
+    let spent: f64 = daily.iter().sum();
+
+    let mut by_cat: BTreeMap<String, f64> = BTreeMap::new();
+    for t in txs.iter().filter(|t| manual(t)).filter(in_week) {
+        *by_cat.entry(t.category.clone()).or_default() += t.amount;
+    }
+    let mut top: Vec<(String, f64)> = by_cat.into_iter().collect();
+    top.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    top.truncate(4);
+    let biggest = txs
+        .iter()
+        .filter(|t| manual(t))
+        .filter(in_week)
+        .max_by(|a, b| a.amount.total_cmp(&b.amount))
+        .map(|t| (t.note.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| t.category.clone()), t.amount));
+
+    // สัปดาห์ก่อน (จำนวนวันเท่ากัน) — มีก็ต่อเมื่อเริ่มจดก่อนหน้านั้นแล้ว
+    let prev_start = week_start - Duration::days(7);
+    let prev_spent = (s.start <= prev_start).then(|| (0..days).map(|i| day_spend(prev_start + Duration::days(i as i64))).sum());
+
+    // สมอง ณ ตอนก่อนเริ่มสัปดาห์ ทายสัปดาห์นี้ไว้เท่าไหร่
+    let before = series(txs, week_start - Duration::days(1)).filter(|b| b.days.len() >= 7);
+    let predicted = before.map(|b| {
+        let f = learn(&b).fit;
+        (0..days).map(|i| f.predict(week_start + Duration::days(i as i64))).sum()
+    });
+    let learned = learn(&s);
+    let next_week = (s.days.len() >= MIN_DAYS).then(|| (1..=7).map(|i| learned.fit.predict(through + Duration::days(i))).sum());
+
+    Some(WeekReport {
+        week_start,
+        through,
+        days: days as u32,
+        spent,
+        per_day: spent / days as f64,
+        fixed: txs.iter().filter(|t| t.kind == Kind::Expense && t.is_auto()).filter(in_week).map(|t| t.amount).sum(),
+        income: txs.iter().filter(|t| t.kind == Kind::Income).filter(in_week).map(|t| t.amount).sum(),
+        no_spend_days: daily.iter().filter(|v| **v <= 0.0).count() as u32,
+        in_budget_days: daily_budget.map(|b| daily.iter().filter(|v| **v <= b + 0.005).count() as u32),
+        top,
+        biggest,
+        prev_spent,
+        predicted,
+        next_week,
+        model: learned.kind,
+        mape: learned.mape,
+        learned_days: s.days.len() as u32,
+        insights: insights(txs, &s, recs),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+    fn tx(date: NaiveDate, kind: Kind, amount: f64, cat: &str, note: Option<&str>) -> Tx {
+        Tx { id: "x".into(), kind, amount, category: cat.into(), note: note.map(String::from), date, created_at: None, source_key: None }
+    }
+    /// คนที่ใช้วันธรรมดา ~100 แต่ศุกร์-เสาร์ ~300 (มีแกว่งเล็กน้อยแบบกำหนดตายตัว)
+    fn weekend_spender(days: i64, end: NaiveDate) -> Vec<Tx> {
+        (0..days)
+            .map(|i| {
+                let date = end - Duration::days(days - 1 - i);
+                let base = if matches!(dow(date), 4 | 5) { 300.0 } else { 100.0 };
+                tx(date, Kind::Expense, base + ((i * 37) % 21) as f64 - 10.0, "drink", Some("ชานม"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn series_fills_gaps_and_skips_auto() {
+        let mut rent = tx(d("2026-11-03"), Kind::Expense, 3000.0, "housing", None);
+        rent.source_key = Some("rec:a:2026-11".into());
+        let txs = vec![tx(d("2026-11-01"), Kind::Expense, 50.0, "food", None), rent, tx(d("2026-11-04"), Kind::Expense, 70.0, "food", None)];
+        let s = series(&txs, d("2026-11-05")).unwrap();
+        assert_eq!(s.days, vec![50.0, 0.0, 0.0, 70.0, 0.0]);
+        assert!(series(&txs, d("2026-10-30")).is_none());
+    }
+
+    #[test]
+    fn learns_weekly_rhythm_and_beats_baseline() {
+        let today = d("2026-11-16"); // วันจันทร์
+        let txs = weekend_spender(70, today - Duration::days(1));
+        let m = think(&txs, today, 5000.0, &[], &[], 365).unwrap();
+        assert!(matches!(m.learned.kind, ModelKind::Weekly | ModelKind::WeeklyCalm), "{:?}", m.learned.kind);
+        // แม่นกว่าสูตรเดิมชัดเจน และพลาดไม่ถึง 10%
+        let (mape, base) = (m.learned.mape.unwrap(), m.learned.baseline_mape.unwrap());
+        assert!(mape < 10.0 && mape <= base, "mape {mape} base {base}");
+        // ทายศุกร์สูงกว่าอังคารเกิน 2 เท่า
+        let on = |wd: usize| m.next7.iter().find(|x| dow(x.0) == wd).unwrap().1;
+        assert!(on(4) > on(1) * 2.0);
+        assert!(m.insights.iter().any(|i| matches!(i, Insight::PeakDay { weekday: 4 | 5, .. })));
+        assert!(m.insights.iter().any(|i| matches!(i, Insight::Habit { times, .. } if *times >= 4)));
+    }
+
+    #[test]
+    fn projection_has_sane_range_and_chance() {
+        let today = d("2026-11-16");
+        let txs = weekend_spender(70, today - Duration::days(1));
+        let m = think(&txs, today, 3000.0, &[], &[], 365).unwrap();
+        let Projection::Until { until, days } = m.projection else { panic!("{:?}", m.projection) };
+        // ใช้เฉลี่ย ~157/วัน → 3000 อยู่ได้ราว 19 วัน
+        assert!((16..=22).contains(&days), "{days}");
+        let (lo, hi) = m.range.unwrap();
+        assert!(lo <= until && until <= hi && lo < hi);
+        // โอกาสพอถึงพรุ่งนี้ ≈ 100%, พอถึงอีก 60 วัน ≈ 0%, และลดลงตามระยะ
+        assert!(m.chance_until(today, today + Duration::days(1)).unwrap() > 99.0);
+        assert!(m.chance_until(today, today + Duration::days(60)).unwrap() < 1.0);
+        let mid = m.chance_until(today, until).unwrap();
+        assert!((20.0..=95.0).contains(&mid), "{mid}");
+        // คิดซ้ำได้ผลเดิม (ตัวเลขบนจอไม่กระโดด)
+        assert_eq!(m, think(&txs, today, 3000.0, &[], &[], 365).unwrap());
+        // เงินหมดแล้ว / ยังไม่มีข้อมูลพอ
+        assert_eq!(think(&txs, today, 0.0, &[], &[], 365).unwrap().projection, Projection::Broke);
+        assert!(think(&txs[68..], today, 100.0, &[], &[], 365).is_none());
+    }
+
+    #[test]
+    fn messy_real_life_data_stays_finite() {
+        // วันไม่จด, วันจ่ายก้อนใหญ่, วันใช้นิดเดียว ปนกัน
+        let today = d("2026-11-16");
+        let txs: Vec<Tx> = (0..90i64)
+            .filter(|i| i % 3 != 0)
+            .map(|i| {
+                let amt = if i % 29 == 0 { 4000.0 } else { 20.0 + ((i * 53) % 180) as f64 };
+                tx(today - Duration::days(90 - i), Kind::Expense, amt, if i % 2 == 0 { "food" } else { "fun" }, None)
+            })
+            .collect();
+        let m = think(&txs, today, 8000.0, &[], &[], 365).unwrap();
+        assert!(m.per_day.is_finite() && m.per_day > 0.0);
+        assert!(m.learned.mape.unwrap().is_finite());
+        assert!(m.next7.iter().all(|x| x.1.is_finite() && x.1 >= 0.0));
+        assert!(matches!(m.projection, Projection::Until { .. }));
+        let (lo, hi) = m.range.unwrap();
+        assert!(lo < hi);
+    }
+
+    #[test]
+    fn little_data_falls_back_to_recent_average() {
+        let today = d("2026-11-16");
+        let txs = weekend_spender(10, today - Duration::days(1));
+        let m = think(&txs, today, 1_000_000.0, &[], &[], 365).unwrap();
+        assert_eq!(m.learned.kind, ModelKind::Recent);
+        assert_eq!(m.learned.mape, None);
+        assert!(matches!(m.projection, Projection::Beyond { .. }));
+        assert_eq!(m.range, None);
+    }
+
+    #[test]
+    fn spots_unregistered_monthly_bill() {
+        let today = d("2026-11-16");
+        let mut txs = weekend_spender(120, today - Duration::days(1));
+        for (m, day, amt) in [(8, 5, 419.0), (9, 6, 419.0), (10, 5, 429.0), (11, 5, 419.0)] {
+            txs.push(tx(NaiveDate::from_ymd_opt(2026, m, day).unwrap(), Kind::Expense, amt, "fun", Some("Netflix")));
+        }
+        let m = think(&txs, today, 5000.0, &[], &[], 365).unwrap();
+        assert!(m.insights.iter().any(|i| matches!(i, Insight::Subscription { label, amount, day: 5, .. } if label == "Netflix" && *amount == 419.0)));
+        // ตั้งเป็นรายการประจำแล้ว → ไม่เตือนซ้ำ
+        let rec = Recurring { id: "r".into(), kind: Kind::Expense, name: "Netflix".into(), amount: 419.0, day: 5, category: "fun".into(), start_date: d("2026-01-01"), active: true, last_posted: None };
+        let m = think(&txs, today, 5000.0, &[rec], &[], 365).unwrap();
+        assert!(!m.insights.iter().any(|i| matches!(i, Insight::Subscription { .. })));
+    }
+
+    #[test]
+    fn weekly_report_and_target() {
+        let today = d("2026-11-16"); // จันทร์
+        let txs = weekend_spender(40, today - Duration::days(1));
+        assert_eq!(report_target(&txs, today), Some((d("2026-11-09"), d("2026-11-15"))));
+        // ผู้ใช้ใหม่ เริ่มจดวันพุธ: วันอาทิตย์ได้สรุปบางส่วน, วันศุกร์ยังไม่ได้
+        let new = weekend_spender(4, d("2026-11-14"));
+        assert_eq!(report_target(&new, d("2026-11-15")), Some((d("2026-11-09"), d("2026-11-14"))));
+        assert_eq!(report_target(&new[2..], d("2026-11-15")), None);
+
+        let r = week_report(&txs, d("2026-11-09"), d("2026-11-15"), Some(150.0), &[]).unwrap();
+        assert!(r.is_final());
+        assert_eq!((r.days, r.no_spend_days, r.in_budget_days), (7, 0, Some(5)));
+        assert!((r.spent - r.per_day * 7.0).abs() < 1e-9);
+        assert_eq!(r.top[0].0, "drink");
+        assert!(r.prev_spent.is_some());
+        // สมองทายสัปดาห์นี้ไว้ล่วงหน้า และพลาดไม่เกิน 15%
+        assert!(r.miss_pct().unwrap() < 15.0, "{:?}", r.miss_pct());
+        // เก็บ/อ่านกลับเป็น JSON ได้เหมือนเดิม
+        let json = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<WeekReport>(&json).unwrap(), r);
+        assert!(json.contains("\"t\":\"habit\""));
+    }
+}

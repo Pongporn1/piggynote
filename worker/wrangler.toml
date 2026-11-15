@@ -1,0 +1,30 @@
+# Cloudflare Worker ตัวเดียว ทำ 2 หน้าที่:
+#   1) เสิร์ฟหน้าเว็บ (ไฟล์ที่ trunk build ไว้ใน frontend/dist) ผ่าน CDN ของ Cloudflare
+#   2) เป็น API ที่ /api/* คุยกับ Supabase แทนหน้าเว็บ
+name = "piggynote"
+main = "build/index.js"
+compatibility_date = "2026-11-01"
+
+[build]
+command = "cargo install -q worker-build && worker-build --release"
+
+[assets]
+directory = "../frontend/dist"
+# เปิดลิงก์ไหนก็ได้ให้ได้ index.html (แอปหน้าเดียว)
+not_found_handling = "single-page-application"
+# ให้ /api/* วิ่งเข้าโค้ด Rust ก่อนเสมอ ไม่ไปหาไฟล์
+run_worker_first = ["/api/*"]
+
+[vars]
+# ⚠️ แก้ 2 ค่านี้เป็นของโปรเจกต์ Supabase คุณ (Project Settings → API)
+# anon key เป็นคีย์สาธารณะ ใส่ตรงนี้ได้ — ข้อมูลถูกป้องกันด้วย Row Level Security
+SUPABASE_URL = "https://dlmuvojtxnzeveckmxyl.supabase.co"
+SUPABASE_ANON_KEY = "sb_publishable_1TDEW9fvucVr5_gl_Inyyw_Nt0ob-N6"
+
+# Workers AI สำหรับสแกนใบเสร็จ
+[ai]
+binding = "AI"
+
+# เช็กวันนัดคืนเงินทุกวัน 01:00 UTC = 08:00 เวลาไทย แล้วส่งอีเมลเตือน
+[triggers]
+crons = ["0 1 * * *", "0 13 * * *"]  # 08:00 อีเมลเตือนหนี้ · 20:00 แจ้งเตือนให้จด (เวลาไทย)

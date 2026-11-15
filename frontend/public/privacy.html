@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>นโยบายความเป็นส่วนตัว · กระปุกจด (PiggyNote)</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 0 auto; padding: 24px 18px 60px; color: #3b3355; background: #fffaf0; line-height: 1.65; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; margin-top: 28px; }
+  a { color: #b03a5b; }
+</style>
+</head>
+<body>
+<h1>นโยบายความเป็นส่วนตัว — กระปุกจด (PiggyNote)</h1>
+<p>ปรับปรุงล่าสุด: 15 พฤศจิกายน 2026</p>
+
+<h2>เราเก็บข้อมูลอะไร</h2>
+<ul>
+  <li>เมื่อคุณเข้าสู่ระบบด้วย Google เราได้รับเพียง <b>อีเมล ชื่อ และรูปโปรไฟล์</b> เพื่อระบุว่าเป็นบัญชีของคุณ</li>
+  <li>ข้อมูลที่คุณบันทึกเอง: รายรับ รายจ่าย หมวดหมู่ โน้ต วันที่ ยอดเงินตั้งต้น วันเป้าหมาย งบต่อวัน ชื่อเล่น และภาษาที่เลือก</li>
+</ul>
+
+<h2>เราใช้ข้อมูลอย่างไร</h2>
+<p>ใช้เพื่อแสดงเงินคงเหลือ พยากรณ์วันที่เงินจะหมด และสถิติการใช้เงินให้คุณเท่านั้น เราไม่ขาย ไม่แชร์ และไม่ใช้ข้อมูลของคุณเพื่อโฆษณา</p>
+
+<h2>การใช้ AI</h2>
+<p>แอปใช้ AI ของ Cloudflare (Workers AI) ใน 2 กรณี: <b>อ่านรูปใบเสร็จ</b> (รูปถูกใช้ครั้งเดียวแล้วทิ้ง ไม่เก็บ) และ <b>เขียนสรุปการใช้เงินรายสัปดาห์</b> โดยส่งเฉพาะตัวเลขสรุปของสัปดาห์นั้น (ยอดรวม หมวด และโน้ตของรายการที่ซื้อบ่อย) ไม่ส่งอีเมลหรือชื่อบัญชี สรุปที่ได้เก็บไว้ในบัญชีของคุณและลบได้พร้อมข้อมูลอื่น</p>
+
+<h2>เก็บไว้ที่ไหน</h2>
+<p>ข้อมูลเก็บในฐานข้อมูล Supabase และส่งผ่าน Cloudflare Workers โดยเข้ารหัส HTTPS ระบบ Row Level Security ทำให้แต่ละบัญชีเห็นได้เฉพาะข้อมูลของตัวเอง</p>
+
+<h2>การลบข้อมูล</h2>
+<p>กด <b>ตั้งค่า → ลบข้อมูลทั้งหมด</b> ในแอปเพื่อลบรายการและการตั้งค่าทั้งหมดของคุณได้ทันที</p>
+
+<hr>
+<h1>Privacy Policy — PiggyNote</h1>
+<p>Last updated: 15 November 2026</p>
+<p><b>What we collect:</b> when you sign in with Google we receive only your email, name and profile picture to identify your account, plus the entries and settings you save yourself (income, expenses, categories, notes, dates, balance, goal date, daily budget, nickname, language).</p>
+<p><b>How we use it:</b> only to show your balance, forecast and spending stats to you. We never sell or share your data or use it for advertising.</p>
+<p><b>AI:</b> the app uses Cloudflare Workers AI to read receipt photos (used once, never stored) and to write your weekly spending summary from that week's summary figures (totals, categories and notes of frequent purchases — never your email or account name). Summaries are stored in your account and are deleted with the rest of your data.</p>
+<p><b>Where it is stored:</b> in a Supabase database, accessed through Cloudflare Workers over HTTPS. Row Level Security ensures each account can only access its own data.</p>
+<p><b>Deleting your data:</b> use <b>Settings → Delete all data</b> in the app to permanently remove everything.</p>
+
+<p><a href="/">← กลับไปที่แอป / Back to the app</a></p>
+</body>
+</html>

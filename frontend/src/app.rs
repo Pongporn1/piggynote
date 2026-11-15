@@ -1,0 +1,434 @@
+//! โครงหลักของแอป: ตัดสินใจว่าจะแสดงหน้าไหน (ล็อกอิน / โหลด / แอปหลัก) + เมนูล่าง + ป๊อปอัป
+
+use crate::api;
+use crate::i18n::{tr, Lang};
+use crate::icons;
+use crate::pages::{
+    self, add::AddPage, discipline::DisciplinePage, history::HistoryPage, home::HomePage, loans::LoansPage,
+    recurring::RecurringPage, savings::SavingsPage, scan::ScanPage, settings::SettingsPage, stats::StatsPage,
+    wishlist::WishlistPage,
+};
+use crate::state::{use_app, AppState, Modal, Phase, Tab};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use piggy_core::{category, Kind, NewTx};
+use wasm_bindgen::prelude::*;
+
+#[component]
+pub fn App() -> impl IntoView {
+    let st = AppState::new();
+    provide_context(st);
+    st.set_lang(st.lang.get_untracked());
+
+    // ขั้นตอนเปิดแอป (ทำครั้งเดียว)
+    spawn_local(async move {
+        let cfg = match api::load_config().await {
+            Ok(c) => c,
+            Err(e) => {
+                st.phase.set(Phase::Error(e));
+                return;
+            }
+        };
+        st.config.set(Some(cfg));
+
+        // เพิ่งกลับมาจากหน้า Google? หรือเคยล็อกอินไว้แล้ว?
+        let session = match api::take_session_from_url() {
+            Some(s) => {
+                api::save_session(&s);
+                Some(s)
+            }
+            None => api::load_session(),
+        };
+        let Some(session) = session else {
+            st.phase.set(Phase::LoggedOut);
+            return;
+        };
+        st.session.set(Some(session));
+
+        // แสดงข้อมูลเก่าในเครื่องก่อน (เปิดแอปแล้วเห็นทันที) แล้วค่อยดึงของใหม่
+        if let Some(c) = api::load_cache() {
+            st.profile.set(c.profile);
+            st.txs.set(c.txs);
+            st.recurring.set(c.recurring);
+            st.loans.set(c.loans);
+            st.phase.set(Phase::Ready);
+        } else {
+            st.phase.set(Phase::Loading);
+        }
+        // ลิงก์ด่วน เช่น /?add=food&amt=50 → อ่านก่อน (แล้วลบออกจากแถบที่อยู่)
+        let quick = quick_link();
+        if let Some(QuickLink::Open(p)) = &quick {
+            st.prefill.set(p.clone());
+            st.tab.set(Tab::Add);
+        } else if let Some(QuickLink::Tab(t)) = quick {
+            st.tab.set(t);
+        }
+        api::reload(st).await;
+        // จดทันทีหลังโหลดเสร็จ (ไม่งั้นข้อมูลที่โหลดมาทีหลังจะทับรายการใหม่)
+        if let Some(QuickLink::Save(tx)) = quick {
+            quick_save(st, tx).await;
+        }
+    });
+
+    // เน็ตกลับมา / กลับเข้ามาที่แอปอีกครั้ง → ส่งรายการที่ค้าง + ดึงข้อมูลล่าสุด
+    // (แอปที่เปิดค้างไว้ข้ามคืน จะได้นับ "วันนี้" ใหม่ด้วย)
+    listen_window("online", move || {
+        if st.phase.get_untracked() == Phase::Ready {
+            spawn_local(api::reload(st));
+        }
+    });
+    listen_document("visibilitychange", move || {
+        let visible = web_sys::window().and_then(|w| w.document()).is_some_and(|d| !d.hidden());
+        if visible && st.phase.get_untracked() == Phase::Ready {
+            spawn_local(api::reload(st));
+        }
+    });
+
+    // Memo: แจ้งเปลี่ยนเฉพาะตอนค่าเปลี่ยนจริง — ตั้ง Ready ซ้ำหลังโหลดเสร็จจะไม่ทำให้หน้าหลักถูกสร้างใหม่
+    // (ไม่งั้นแอนิเมชันทักทายจะถูกตัดกลางคัน)
+    let phase = Memo::new(move |_| st.phase.get());
+
+    view! {
+        <div class="app">
+            {move || match phase.get() {
+                Phase::Booting | Phase::Loading => view! { <Loading/> }.into_any(),
+                Phase::LoggedOut => view! { <Login/> }.into_any(),
+                Phase::Error(e) => view! { <ErrorView msg=e/> }.into_any(),
+                Phase::Ready => view! { <Main/> }.into_any(),
+            }}
+            <ModalHost/>
+            <Toast/>
+        </div>
+    }
+}
+
+#[component]
+fn Loading() -> impl IntoView {
+    let st = use_app();
+    view! {
+        <div class="center-screen">
+            <span class="wiggle" inner_html=icons::svg("piggy", 96, "#ffc2d1")></span>
+            <p class="hand">{move || tr(st.lang.get(), "กำลังเปิดกระปุก...", "Opening your piggy bank...")}</p>
+        </div>
+    }
+}
+
+#[component]
+fn ErrorView(msg: String) -> impl IntoView {
+    let st = use_app();
+    view! {
+        <div class="center-screen">
+            <span inner_html=icons::svg("warn", 72, "#ffe59a")></span>
+            <p class="hand">{move || tr(st.lang.get(), "เชื่อมต่อไม่ได้", "Can't connect")}</p>
+            <p class="muted small">{msg}</p>
+            <button class="btn primary" on:click=|_| {
+                if let Some(w) = web_sys::window() { let _ = w.location().reload(); }
+            }>{move || tr(st.lang.get(), "ลองใหม่", "Try again")}</button>
+        </div>
+    }
+}
+
+#[component]
+fn Login() -> impl IntoView {
+    let st = use_app();
+    let go = move |_| {
+        if let Some(cfg) = st.config.get_untracked() {
+            if let Some(w) = web_sys::window() {
+                let _ = w.location().set_href(&api::login_url(&cfg));
+            }
+        }
+    };
+    view! {
+        <div class="center-screen login">
+            <LangSwitch/>
+            <span class="wiggle" inner_html=icons::svg("piggy", 130, "#ffc2d1")></span>
+            <h1 class="title">{move || tr(st.lang.get(), "กระปุกจด", "PiggyNote")}</h1>
+            <p class="lead">{move || tr(st.lang.get(),
+                "จดรายรับรายจ่าย แล้วรู้เลยว่าเงินจะพอใช้ถึงวันไหน",
+                "Track what you spend and see how long your money will last")}</p>
+            <div class="card tilt-l features">
+                <p><span inner_html=icons::svg("calendar", 28, "#fff")></span>{move || tr(st.lang.get(), "พยากรณ์วันที่เงินหมด", "Predicts when money runs out")}</p>
+                <p><span inner_html=icons::svg("nav-stats", 28, "#fff")></span>{move || tr(st.lang.get(), "สถิติว่าใช้วันละเท่าไหร่ ซื้ออะไรบ่อย", "Daily spending stats & top buys")}</p>
+                <p><span inner_html=icons::svg("flag", 28, "#bdebd3")></span>{move || tr(st.lang.get(), "ตั้งเป้าให้เงินพอถึงวันเงินเดือนออก", "Budget until your next payday")}</p>
+            </div>
+            <button class="btn primary big" on:click=go>
+                <span inner_html=icons::svg("key", 28, "#ffe59a")></span>
+                {move || tr(st.lang.get(), "เข้าสู่ระบบด้วย Google", "Sign in with Google")}
+            </button>
+        </div>
+    }
+}
+
+/// ปุ่มสลับภาษา TH / EN
+#[component]
+pub fn LangSwitch() -> impl IntoView {
+    let st = use_app();
+    view! {
+        <div class="lang-switch">
+            <button class:on=move || st.lang.get() == Lang::Th on:click=move |_| st.set_lang(Lang::Th)>"ไทย"</button>
+            <button class:on=move || st.lang.get() == Lang::En on:click=move |_| st.set_lang(Lang::En)>"EN"</button>
+        </div>
+    }
+}
+
+/// แอปหลัก: หัว + เนื้อหาตามแท็บ + เมนูล่าง
+#[component]
+fn Main() -> impl IntoView {
+    let st = use_app();
+    // แท็บก่อนหน้า (ไว้รู้ว่าหน้าใหม่ควรเลื่อนเข้ามาจากทางไหน)
+    let prev_tab = StoredValue::new(None::<Tab>);
+    let enter_gen = StoredValue::new(0u32);
+    view! {
+        <header class="top">
+            <span class="mood-pig" inner_html=move || icons::svg(pages::snapshot(st).mood_icon(), 42, "#ffc2d1")></span>
+            <div class="top-text">
+                <b class="hand">{move || tr(st.lang.get(), "กระปุกจด", "PiggyNote")}</b>
+                <small>{move || {
+                    let l = st.lang.get();
+                    let name = st.profile.with(|p| p.as_ref().and_then(|p| p.nickname.clone())).unwrap_or_default();
+                    let hi = tr(l, "สวัสดี", "Hi");
+                    if name.is_empty() { crate::i18n::date_long(l, crate::i18n::today()) } else { format!("{hi} {name}!") }
+                }}</small>
+            </div>
+            <Show when=move || { st.offline.get() || st.pending.get() > 0 }>
+                <span class="chip warn">{move || {
+                    let l = st.lang.get();
+                    match (st.pending.get(), l) {
+                        (0, _) => tr(l, "ออฟไลน์", "Offline").to_string(),
+                        (n, Lang::Th) => format!("รอส่ง {n}"),
+                        (n, Lang::En) => format!("{n} to sync"),
+                    }
+                }}</span>
+            </Show>
+            <button class="icon-btn eye-btn" aria-label=move || tr(st.lang.get(), "ซ่อน/แสดงยอดเงิน", "Hide/show amounts")
+                on:click=move |_| st.toggle_hide()
+                inner_html=move || icons::svg(if st.hide.get() { "eye-off" } else { "eye" }, 26, "#fff")></button>
+        </header>
+        // ใส่ class ตามแท็บ เพื่อให้ CSS เล่นแอนิเมชันเลื่อนเข้าทุกครั้งที่เปลี่ยนหน้า
+        <main class="view">
+            {move || {
+                let tab = st.tab.get();
+                st.hide.track(); // กดซ่อน/แสดงเงิน → วาดหน้าใหม่ทั้งหน้า
+                // เปลี่ยนหน้า → เลื่อนขึ้นบนสุด + เล่นแอนิเมชันเลื่อนเข้าตามทิศของปุ่ม
+                // (กดซ่อนเงิน = หน้าเดิม ไม่ต้องเล่น)
+                let enter = match prev_tab.get_value() {
+                    Some(p) if p != tab => {
+                        if let Some(w) = web_sys::window() {
+                            w.scroll_to_with_x_and_y(0.0, 0.0);
+                        }
+                        // ใส่เลขรอบ (g1, g2, …) ใน class ด้วย เพราะ:
+                        // 1) ข้อความ class จะไม่ซ้ำกับรอบก่อน → Leptos อัปเดต class ให้ทุกครั้ง
+                        // 2) ตัวจับเวลาของรอบเก่าจะไม่ไปลบ class ของรอบใหม่ (กดเปลี่ยนหน้าเร็วๆ)
+                        let n = enter_gen.get_value().wrapping_add(1);
+                        enter_gen.set_value(n);
+                        // เอา class "entering" ออกเมื่อเล่นจบ: ถ้าข้อมูลรีเฟรชทีหลัง การ์ดจะไม่เด้งซ้ำ
+                        set_timeout(
+                            move || {
+                                let el = web_sys::window().and_then(|w| w.document()).and_then(|d| d.query_selector(&format!(".page-enter.g{n}")).ok().flatten());
+                                if let Some(el) = el {
+                                    let _ = el.class_list().remove_1("entering");
+                                }
+                            },
+                            std::time::Duration::from_millis(900),
+                        );
+                        format!("page-enter entering {} g{n}", crate::fx::page_direction(p, tab))
+                    }
+                    _ => "page-enter".to_string(),
+                };
+                prev_tab.set_value(Some(tab));
+                let page = match tab {
+                    Tab::Home => view! { <HomePage/> }.into_any(),
+                    Tab::Add => view! { <AddPage/> }.into_any(),
+                    Tab::Stats => view! { <StatsPage/> }.into_any(),
+                    Tab::History => view! { <HistoryPage/> }.into_any(),
+                    Tab::Settings => view! { <SettingsPage/> }.into_any(),
+                    Tab::Recurring => view! { <RecurringPage/> }.into_any(),
+                    Tab::Loans => view! { <LoansPage/> }.into_any(),
+                    Tab::Scan => view! { <ScanPage/> }.into_any(),
+                    Tab::Discipline => view! { <DisciplinePage/> }.into_any(),
+                    Tab::Savings => view! { <SavingsPage/> }.into_any(),
+                    Tab::Wishlist => view! { <WishlistPage/> }.into_any(),
+                };
+                view! { <div class=enter>{page}</div> }
+            }}
+        </main>
+        <Nav/>
+        <crate::intro::Intro/>
+    }
+}
+
+#[component]
+fn Nav() -> impl IntoView {
+    let st = use_app();
+    let item = move |tab: Tab, icon: &'static str, th: &'static str, en: &'static str| {
+        view! {
+            <button class="nav-btn" class:active=move || st.tab.get() == tab class:plus=tab == Tab::Add
+                on:click=move |_| st.tab.set(tab)>
+                <span inner_html=icons::svg(icon, if tab == Tab::Add { 34 } else { 28 }, "#fff")></span>
+                <small>{move || tr(st.lang.get(), th, en)}</small>
+            </button>
+        }
+    };
+    view! {
+        <nav class="bottom-nav">
+            // จุดไฮไลต์ที่ "ไถล" ไปหาปุ่มที่เลือก (ซ่อนเมื่ออยู่หน้าจดหรือหน้าย่อย)
+            <span class="nav-ind"
+                class:off=move || !matches!(crate::fx::nav_index(st.tab.get()), Some(i) if i != 2)
+                style=move || format!("--i:{}", crate::fx::nav_index(st.tab.get()).unwrap_or(0))></span>
+            {item(Tab::Home, "nav-home", "หน้าหลัก", "Home")}
+            {item(Tab::Stats, "nav-stats", "สถิติ", "Stats")}
+            {item(Tab::Add, "nav-add", "จด", "Add")}
+            {item(Tab::History, "nav-list", "ประวัติ", "History")}
+            {item(Tab::Settings, "nav-gear", "ตั้งค่า", "Settings")}
+        </nav>
+    }
+}
+
+#[component]
+fn Toast() -> impl IntoView {
+    let st = use_app();
+    view! {
+        <div class="toast" class:show=move || st.toast.with(|t| t.is_some())>
+            {move || st.toast.get().unwrap_or_default()}
+        </div>
+    }
+}
+
+/// ป๊อปอัป: รายละเอียดรายการ / ยืนยันลบทั้งหมด
+#[component]
+fn ModalHost() -> impl IntoView {
+    let st = use_app();
+    let close = move |_| st.modal.set(None);
+    view! {
+        {move || st.modal.get().map(|m| {
+            let l = st.lang.get();
+            let body = match m {
+                Modal::TxDetail(tx) => pages::tx_detail(st, l, tx).into_any(),
+                Modal::Overspend(advice) => pages::overspend_modal(st, l, advice).into_any(),
+                Modal::ConfirmWipe => view! {
+                    <span inner_html=icons::svg("warn", 64, "#ffe59a")></span>
+                    <h3>{tr(l, "ลบข้อมูลทั้งหมด?", "Delete everything?")}</h3>
+                    <p class="muted">{tr(l, "รายการและการตั้งค่าทั้งหมดจะหายถาวร กู้คืนไม่ได้",
+                        "All entries and settings will be permanently deleted.")}</p>
+                    <div class="row">
+                        <button class="btn" on:click=close>{tr(l, "ยกเลิก", "Cancel")}</button>
+                        <button class="btn danger" on:click=move |_| {
+                            spawn_local(async move {
+                                match api::wipe_all(st).await {
+                                    Ok(_) => {
+                                        st.profile.set(None);
+                                        st.txs.set(Vec::new());
+                                        st.recurring.set(Vec::new());
+                                        st.loans.set(Vec::new());
+                                        st.persist_cache();
+                                        st.modal.set(None);
+                                        st.tab.set(Tab::Home);
+                                        st.notify(tr(st.lang.get_untracked(), "ล้างข้อมูลแล้ว", "All data deleted"));
+                                    }
+                                    Err(e) => st.notify(e),
+                                }
+                            });
+                        }>{tr(l, "ลบเลย", "Delete")}</button>
+                    </div>
+                }.into_any(),
+            };
+            view! {
+                <div class="modal-back" on:click=close>
+                    <div class="card modal" on:click=|e| e.stop_propagation()>
+                        <button class="icon-btn close" on:click=close inner_html=icons::svg("close", 22, "#fff")></button>
+                        {body}
+                    </div>
+                </div>
+            }
+        })}
+    }
+}
+
+// ───────────────────────── ลิงก์ด่วน ─────────────────────────
+//
+// ใช้กับ "คำสั่งลัด" ของ iPhone หรือบุ๊กมาร์ก:
+//   /?add=drink&amt=45&note=ชาไข่มุก → จดเลย ไม่ต้องกดอะไรอีก
+//   /?add=food                       → เปิดหน้าจด เลือกหมวดอาหารไว้ให้
+//   /?tab=add | stats | history      → เปิดหน้านั้น
+//   &kind=income                     → เป็นรายรับ (ค่าปกติคือรายจ่าย)
+
+enum QuickLink {
+    Save(NewTx),
+    Open(Option<crate::state::Prefill>),
+    Tab(Tab),
+}
+
+fn quick_link() -> Option<QuickLink> {
+    let win = web_sys::window()?;
+    let search = win.location().search().ok()?;
+    let q = search.strip_prefix('?').filter(|q| !q.is_empty())?;
+    let mut get = std::collections::HashMap::new();
+    for pair in q.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let v = js_sys::decode_uri_component(&v.replace('+', " ")).ok().and_then(|v| v.as_string()).unwrap_or_default();
+        get.insert(k.to_string(), v);
+    }
+    // ลบ ?... ออก จะได้ไม่จดซ้ำตอนกดรีเฟรช
+    if let Ok(h) = win.history() {
+        let _ = h.replace_state_with_url(&JsValue::NULL, "", Some("/"));
+    }
+    let kind = if get.get("kind").map(String::as_str) == Some("income") { Kind::Income } else { Kind::Expense };
+    if let Some(cat) = get.get("add") {
+        let category = category::find(kind, cat).map(|c| c.id).unwrap_or(category::list(kind)[0].id).to_string();
+        let amount = get.get("amt").and_then(|a| a.replace(',', "").parse::<f64>().ok()).filter(|a| a.is_finite() && *a > 0.0 && *a <= 10_000_000.0);
+        let note = get.get("note").map(|n| n.trim().chars().take(80).collect::<String>()).filter(|n| !n.is_empty());
+        return Some(match amount {
+            Some(amount) => QuickLink::Save(NewTx { kind, amount, category, note, date: crate::i18n::today() }),
+            None => QuickLink::Open(Some(crate::state::Prefill { kind, category, amount: None, note })),
+        });
+    }
+    match get.get("tab").map(String::as_str) {
+        Some("add") => Some(QuickLink::Open(None)),
+        Some("stats") => Some(QuickLink::Tab(Tab::Stats)),
+        Some("history") => Some(QuickLink::Tab(Tab::History)),
+        _ => None,
+    }
+}
+
+async fn quick_save(st: AppState, tx: NewTx) {
+    if st.phase.get_untracked() != Phase::Ready {
+        return;
+    }
+    let l = st.lang.get_untracked();
+    let what = format!(
+        "{} {}",
+        pages::cat_name(l, category::find_or_other(tx.kind, &tx.category)),
+        crate::i18n::money(tx.amount)
+    );
+    match api::add_tx_or_queue(st, &tx).await {
+        Ok((saved, queued)) => {
+            st.txs.update(|v| {
+                v.insert(0, saved);
+                v.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
+            });
+            st.persist_cache();
+            st.notify(if queued {
+                format!("{} {what} {}", tr(l, "เก็บไว้ในเครื่อง:", "Saved offline:"), tr(l, "(ส่งให้เมื่อมีเน็ต)", "(will sync later)"))
+            } else {
+                format!("{} {what}", tr(l, "จดแล้ว:", "Saved:"))
+            });
+        }
+        Err(e) => st.notify(e),
+    }
+}
+
+/// ฟังเหตุการณ์ของหน้าต่าง/เอกสาร ตลอดอายุแอป (แอปมีหน้าเดียว ไม่ต้องถอดออก)
+fn listen_window(name: &str, f: impl Fn() + 'static) {
+    if let Some(w) = web_sys::window() {
+        let cb = Closure::<dyn Fn()>::new(f);
+        let _ = w.add_event_listener_with_callback(name, cb.as_ref().unchecked_ref());
+        cb.forget();
+    }
+}
+fn listen_document(name: &str, f: impl Fn() + 'static) {
+    if let Some(d) = web_sys::window().and_then(|w| w.document()) {
+        let cb = Closure::<dyn Fn()>::new(f);
+        let _ = d.add_event_listener_with_callback(name, cb.as_ref().unchecked_ref());
+        cb.forget();
+    }
+}

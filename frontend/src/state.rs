@@ -1,0 +1,239 @@
+//! สถานะกลางของแอป — ทุกหน้าดึงไปใช้ด้วย `use_context::<AppState>()`
+//!
+//! RwSignal = กล่องเก็บค่าที่ "อ่าน/เขียนได้ และหน้าจอที่อ่านค่าอยู่จะอัปเดตเองเมื่อค่าเปลี่ยน"
+//! (คล้าย useState ของ React แต่ละเอียดกว่า: อัปเดตเฉพาะจุดที่ใช้ค่านั้น)
+
+use crate::api::{Config, Session};
+use crate::i18n::Lang;
+use gloo_storage::{LocalStorage, Storage};
+use leptos::prelude::*;
+use piggy_core::brain::{self, Mind};
+use piggy_core::coach::Plan as Advice;
+use piggy_core::plan;
+use piggy_core::{budget, discipline, Loan, Profile, Recurring, Tx};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Phase {
+    /// กำลังเปิดแอป
+    Booting,
+    LoggedOut,
+    /// ล็อกอินแล้ว กำลังโหลดข้อมูลครั้งแรก
+    Loading,
+    Ready,
+    Error(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Home,
+    Add,
+    Stats,
+    History,
+    Settings,
+    // หน้าย่อย (เปิดจากปุ่มลัดในหน้าหลัก)
+    Recurring,
+    Loans,
+    Scan,
+    Discipline,
+    Savings,
+    Wishlist,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Modal {
+    TxDetail(Tx),
+    ConfirmWipe,
+    /// เด้งเตือนเมื่อใช้เกินงบ พร้อมคำแนะนำ
+    Overspend(Option<Advice>),
+}
+
+/// `Copy` ได้เพราะข้างในเป็น signal (ตัวชี้ไปยังค่า) — ส่งต่อให้ closure ได้สบาย
+#[derive(Clone, Copy)]
+pub struct AppState {
+    pub lang: RwSignal<Lang>,
+    pub phase: RwSignal<Phase>,
+    pub config: RwSignal<Option<Config>>,
+    pub session: RwSignal<Option<Session>>,
+    pub profile: RwSignal<Option<Profile>>,
+    pub txs: RwSignal<Vec<Tx>>,
+    pub recurring: RwSignal<Vec<Recurring>>,
+    pub loans: RwSignal<Vec<Loan>>,
+    pub tab: RwSignal<Tab>,
+    pub toast: RwSignal<Option<String>>,
+    pub modal: RwSignal<Option<Modal>>,
+    pub offline: RwSignal<bool>,
+    /// ซ่อนตัวเลขเงิน (จำไว้ในเครื่องนี้)
+    pub hide: RwSignal<bool>,
+    pub theme: RwSignal<Theme>,
+    /// สมองหมู: สิ่งที่เรียนรู้จากรายการทั้งหมด — Memo = คิดใหม่เองเฉพาะตอนข้อมูลเปลี่ยน แล้วจำผลไว้
+    /// (None = ข้อมูลยังไม่ถึง 3 วัน)
+    pub mind: Memo<Option<Mind>>,
+    /// สรุปรายสัปดาห์ที่เซิร์ฟเวอร์เก็บไว้ (ใหม่สุดก่อน)
+    pub weeks: RwSignal<Vec<crate::api::BrainWeek>>,
+    /// จำนวนรายการที่จดตอนไม่มีเน็ต รอส่งอยู่
+    pub pending: RwSignal<usize>,
+    /// ค่าที่เติมไว้ให้หน้าจด (จากลิงก์ด่วน/แจ้งเตือน)
+    pub prefill: RwSignal<Option<Prefill>>,
+    /// เดือนที่หน้าสถิติจะเปิดสรุปให้ (ปี, เดือน)
+    pub stats_month: RwSignal<Option<(i32, u32)>>,
+}
+
+/// ค่าเริ่มต้นของหน้าจด เช่น เปิดจากลิงก์ /?add=drink&amt=45
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prefill {
+    pub kind: piggy_core::Kind,
+    pub category: String,
+    pub amount: Option<f64>,
+    pub note: Option<String>,
+}
+
+const LANG_KEY: &str = "piggynote.lang";
+const HIDE_KEY: &str = "piggynote.hide";
+const THEME_KEY: &str = "piggynote.theme";
+
+/// ธีมสี: ตามระบบ / สว่าง / มืด
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Theme {
+    Auto,
+    Light,
+    Dark,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let lang = LocalStorage::get::<String>(LANG_KEY).map(|s| Lang::from_code(&s)).unwrap_or(Lang::Th);
+        let hide = LocalStorage::get::<bool>(HIDE_KEY).unwrap_or(false);
+        crate::i18n::set_hidden(hide);
+        let profile = RwSignal::new(None::<Profile>);
+        let txs = RwSignal::new(Vec::<Tx>::new());
+        let recurring = RwSignal::new(Vec::<Recurring>::new());
+        let loans = RwSignal::new(Vec::<Loan>::new());
+        // สมองคิดใหม่เมื่อ รายการ / โปรไฟล์ / รายการประจำ / หนี้ เปลี่ยน
+        let mind = Memo::new(move |_| {
+            let p = profile.get().unwrap_or_default();
+            let (recs, loans) = (recurring.get(), loans.get());
+            txs.with(|t| {
+                let balance = budget::balance(&p, t) + plan::loans_cash_effect(&loans) - discipline::savings_total(&p.discipline);
+                brain::think(t, crate::i18n::today(), balance, &recs, &loans, 365)
+            })
+        });
+        Self {
+            lang: RwSignal::new(lang),
+            phase: RwSignal::new(Phase::Booting),
+            config: RwSignal::new(None),
+            session: RwSignal::new(None),
+            profile,
+            txs,
+            recurring,
+            loans,
+            mind,
+            weeks: RwSignal::new(crate::api::load_weeks()),
+            tab: RwSignal::new(Tab::Home),
+            toast: RwSignal::new(None),
+            modal: RwSignal::new(None),
+            offline: RwSignal::new(false),
+            hide: RwSignal::new(hide),
+            pending: RwSignal::new(crate::api::load_queue().len()),
+            prefill: RwSignal::new(None),
+            stats_month: RwSignal::new(None),
+            theme: RwSignal::new(match LocalStorage::get::<String>(THEME_KEY).as_deref() {
+                Ok("dark") => Theme::Dark,
+                Ok("light") => Theme::Light,
+                _ => Theme::Auto,
+            }),
+        }
+    }
+
+    /// เปลี่ยนธีม: ใส่ data-theme ที่ <html> (CSS ใช้ตัวนี้เลือกสี) และจำไว้ในเครื่อง
+    pub fn set_theme(&self, t: Theme) {
+        let root = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element());
+        match t {
+            Theme::Auto => {
+                LocalStorage::delete(THEME_KEY);
+                if let Some(r) = &root {
+                    let _ = r.remove_attribute("data-theme");
+                }
+            }
+            Theme::Light | Theme::Dark => {
+                let v = if t == Theme::Dark { "dark" } else { "light" };
+                let _ = LocalStorage::set(THEME_KEY, v);
+                if let Some(r) = &root {
+                    let _ = r.set_attribute("data-theme", v);
+                }
+            }
+        }
+        self.theme.set(t);
+    }
+
+    /// สลับซ่อน/แสดงตัวเลขเงิน
+    pub fn toggle_hide(&self) {
+        let v = !self.hide.get_untracked();
+        let _ = LocalStorage::set(HIDE_KEY, v);
+        crate::i18n::set_hidden(v); // ตั้งก่อน แล้วหน้าจอที่วาดใหม่จะใช้ค่านี้
+        self.hide.set(v);
+    }
+
+    /// แก้ข้อมูลวินัย (สตรีค เป้าออม ฯลฯ) แล้วบันทึกขึ้นเซิร์ฟเวอร์
+    /// เปลี่ยนในหน้าจอทันที ถ้าบันทึกไม่สำเร็จจะย้อนกลับ
+    pub fn update_discipline(&self, f: impl FnOnce(&mut piggy_core::discipline::Discipline)) {
+        let Some(before) = self.profile.get_untracked() else { return };
+        let mut after = before.clone();
+        f(&mut after.discipline);
+        self.profile.set(Some(after.clone()));
+        self.persist_cache();
+        let st = *self;
+        leptos::task::spawn_local(async move {
+            match crate::api::save_profile(st, &after).await {
+                Ok(saved) => {
+                    st.profile.set(Some(saved));
+                    st.persist_cache();
+                }
+                Err(e) => {
+                    st.profile.set(Some(before));
+                    st.persist_cache();
+                    st.notify(e);
+                }
+            }
+        });
+    }
+
+    pub fn set_lang(&self, l: Lang) {
+        let _ = LocalStorage::set(LANG_KEY, l.code());
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+            if let Some(el) = doc.document_element() {
+                let _ = el.set_attribute("lang", l.code());
+            }
+        }
+        self.lang.set(l);
+    }
+
+    /// ข้อความเด้งด้านล่าง หายเองใน 2.2 วินาที
+    pub fn notify(&self, msg: impl Into<String>) {
+        let msg = msg.into();
+        self.toast.set(Some(msg.clone()));
+        let toast = self.toast;
+        set_timeout(
+            move || {
+                // ลบเฉพาะถ้ายังเป็นข้อความเดิม (กันลบข้อความใหม่ที่เพิ่งเด้ง)
+                if toast.get_untracked().as_deref() == Some(msg.as_str()) {
+                    toast.set(None);
+                }
+            },
+            std::time::Duration::from_millis(2200),
+        );
+    }
+
+    /// บันทึกรายการลงแคชในเครื่องหลังมีการเปลี่ยนแปลง
+    pub fn persist_cache(&self) {
+        crate::api::save_cache(
+            &self.profile.get_untracked(),
+            &self.txs.get_untracked(),
+            &self.recurring.get_untracked(),
+            &self.loans.get_untracked(),
+        );
+    }
+}
+
+pub fn use_app() -> AppState {
+    use_context::<AppState>().expect("AppState missing")
+}

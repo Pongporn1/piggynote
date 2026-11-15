@@ -1,0 +1,458 @@
+//! ระบบช่วยสร้างวินัยการใช้เงิน
+//!
+//! - สตรีค: นับวันที่ใช้ไม่เกินงบติดกัน + หมูมีอารมณ์ตามพฤติกรรม + เหรียญรางวัล
+//! - งบรายหมวด: จำกัดงบต่อเดือนแยกหมวด เตือนเมื่อใกล้เต็ม
+//! - ชาเลนจ์ประจำสัปดาห์
+//! - เป้าออมเงิน: แบ่งเงินไปใส่กระปุกออม (เงินในมือลดลง)
+//! - พักก่อนซื้อ: ของที่อยากได้ต้องรอ 24 ชั่วโมงก่อนกดซื้อ
+//!
+//! ข้อมูลทั้งหมดเก็บเป็น JSON ก้อนเดียวในโปรไฟล์ (คอลัมน์ discipline)
+
+use crate::model::{Kind, Tx};
+use chrono::{Datelike, Duration, NaiveDate};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+
+/// รอกี่มิลลิวินาทีก่อนซื้อของในรายการอยากได้
+pub const WISH_WAIT_MS: f64 = 24.0 * 3600.0 * 1000.0;
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Discipline {
+    /// งบต่อเดือนแยกหมวด เช่น {"drink": 600}
+    #[serde(default)]
+    pub category_limits: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub goals: Vec<SavingsGoal>,
+    #[serde(default)]
+    pub challenge: Option<Challenge>,
+    /// ประวัติชาเลนจ์ที่จบแล้ว
+    #[serde(default)]
+    pub history: Vec<ChallengeResult>,
+    #[serde(default)]
+    pub wishlist: Vec<Wish>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavingsGoal {
+    pub id: String,
+    pub name: String,
+    pub target: f64,
+    /// ออมไปแล้วเท่าไหร่
+    #[serde(default)]
+    pub saved: f64,
+    #[serde(default)]
+    pub deadline: Option<NaiveDate>,
+    /// ชื่อไอคอน (ใช้ไอคอนหมวดได้)
+    #[serde(default = "default_goal_icon")]
+    pub icon: String,
+}
+
+fn default_goal_icon() -> String {
+    "star".into()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChallengeKind {
+    /// มีวันที่ไม่ใช้เงินเลยอย่างน้อย N วันในสัปดาห์
+    NoSpendDays,
+    /// หมวดหนึ่งใช้ไม่เกิน X บาททั้งสัปดาห์
+    CategoryCap,
+    /// ไม่ช้อปปิ้งเลยทั้งสัปดาห์
+    NoShopping,
+    /// ใช้ไม่เกินงบทุกวันทั้งสัปดาห์
+    StayInBudget,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Challenge {
+    pub kind: ChallengeKind,
+    /// วันจันทร์ของสัปดาห์ที่เริ่ม
+    pub week: NaiveDate,
+    /// จำนวนวัน (NoSpendDays) หรือจำนวนเงิน (CategoryCap)
+    #[serde(default)]
+    pub target: f64,
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChallengeResult {
+    pub kind: ChallengeKind,
+    pub week: NaiveDate,
+    pub won: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WishStatus {
+    Waiting,
+    Bought,
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Wish {
+    pub id: String,
+    pub name: String,
+    pub price: f64,
+    #[serde(default = "default_wish_cat")]
+    pub category: String,
+    /// เวลาที่เพิ่ม (มิลลิวินาที แบบ Date.now())
+    pub added_ms: f64,
+    pub status: WishStatus,
+}
+
+fn default_wish_cat() -> String {
+    "shopping".into()
+}
+
+/// ตรวจข้อมูลก่อนบันทึก (Worker เรียก) — กันข้อมูลเพี้ยน/ใหญ่เกิน
+pub fn validate(d: &Discipline) -> Result<(), &'static str> {
+    let ok_money = |v: f64| v.is_finite() && v >= 0.0 && v <= 100_000_000.0;
+    let ok_name = |s: &str| (1..=40).contains(&s.trim().chars().count());
+    if d.category_limits.len() > 20 || d.goals.len() > 20 || d.wishlist.len() > 100 || d.history.len() > 200 {
+        return Err("too many items");
+    }
+    if d.category_limits.iter().any(|(c, v)| crate::category::find(Kind::Expense, c).is_none() || !ok_money(*v) || *v == 0.0) {
+        return Err("invalid category limit");
+    }
+    if d.goals.iter().any(|g| !ok_name(&g.name) || !ok_money(g.target) || g.target == 0.0 || !ok_money(g.saved) || g.id.len() > 40) {
+        return Err("invalid savings goal");
+    }
+    if d.wishlist.iter().any(|w| !ok_name(&w.name) || !ok_money(w.price) || w.id.len() > 40) {
+        return Err("invalid wish");
+    }
+    if let Some(c) = &d.challenge {
+        if !ok_money(c.target) || c.category.as_deref().is_some_and(|x| crate::category::find(Kind::Expense, x).is_none()) {
+            return Err("invalid challenge");
+        }
+    }
+    Ok(())
+}
+
+// ───────────────────────── สตรีค & อารมณ์หมู ─────────────────────────
+
+/// รายจ่ายรายวัน (ไม่นับรายจ่ายประจำที่ลงอัตโนมัติ — จ่ายค่าหอไม่ควรทำให้สตรีคขาด)
+fn spent_by_day(txs: &[Tx]) -> HashMap<NaiveDate, f64> {
+    let mut m = HashMap::new();
+    for t in txs.iter().filter(|t| t.kind == Kind::Expense && !t.is_auto()) {
+        *m.entry(t.date).or_default() += t.amount;
+    }
+    m
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Streak {
+    /// อยู่ในงบติดกันกี่วัน (รวมวันนี้ถ้าวันนี้ยังไม่เกิน)
+    pub current: u32,
+    /// สถิติดีที่สุด
+    pub best: u32,
+    /// วันที่ไม่ใช้เงินเลยใน 30 วันล่าสุด
+    pub no_spend_30: u32,
+}
+
+/// นับสตรีคจากวันแรกที่เริ่มจด ถึงวันนี้ — วันที่ใช้ ≤ `limit` ถือว่าผ่าน
+pub fn streak(txs: &[Tx], today: NaiveDate, limit: f64) -> Streak {
+    let by_day = spent_by_day(txs);
+    let Some(first) = by_day.keys().min().copied().filter(|f| *f <= today) else {
+        return Streak { current: 0, best: 0, no_spend_30: 0 };
+    };
+    let (mut run, mut best) = (0u32, 0u32);
+    let mut d = first;
+    while d <= today {
+        if by_day.get(&d).copied().unwrap_or(0.0) <= limit + 0.005 {
+            run += 1;
+            best = best.max(run);
+        } else {
+            run = 0;
+        }
+        d += Duration::days(1);
+    }
+    let from30 = (today - Duration::days(29)).max(first);
+    let no_spend_30 = (0..=(today - from30).num_days())
+        .filter(|i| by_day.get(&(from30 + Duration::days(*i))).copied().unwrap_or(0.0) == 0.0)
+        .count() as u32;
+    Streak { current: run, best, no_spend_30 }
+}
+
+/// เหรียญรางวัลตามสตรีคที่ดีที่สุด
+pub const BADGES: [u32; 6] = [3, 7, 14, 30, 60, 100];
+
+pub fn badges_earned(best: u32) -> usize {
+    BADGES.iter().filter(|b| best >= **b).count()
+}
+
+/// เป้าเหรียญถัดไป
+pub fn next_badge(current: u32) -> Option<u32> {
+    BADGES.iter().copied().find(|b| *b > current)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mood {
+    /// ใช้น้อย อยู่ในงบสบายๆ
+    Happy,
+    /// ปกติ
+    Okay,
+    /// ใช้ไปเกิน 80% ของงบวันนี้ หรือแนวโน้มจะไม่พอ
+    Worried,
+    /// เกินงบวันนี้แล้ว
+    Sad,
+}
+
+pub fn mood(spent_today: f64, today_budget: Option<f64>, trending_short: bool, streak: u32) -> Mood {
+    if let Some(b) = today_budget {
+        if spent_today > b + 0.005 {
+            return Mood::Sad;
+        }
+        if spent_today >= b * 0.8 && b > 0.0 {
+            return Mood::Worried;
+        }
+    }
+    if trending_short {
+        return Mood::Worried;
+    }
+    if streak >= 3 || today_budget.is_some_and(|b| spent_today <= b * 0.5) {
+        Mood::Happy
+    } else {
+        Mood::Okay
+    }
+}
+
+// ───────────────────────── งบรายหมวด ─────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Ok,
+    /// ใช้ไป ≥ 80%
+    Near,
+    /// เกินงบ
+    Over,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CategoryStatus {
+    pub category: String,
+    pub limit: f64,
+    pub spent: f64,
+    pub level: Level,
+}
+
+/// เดือนนี้ใช้ไปแต่ละหมวดเท่าไหร่ เทียบกับงบ (เรียงจากหมวดที่น่าห่วงก่อน)
+pub fn category_status(limits: &BTreeMap<String, f64>, txs: &[Tx], today: NaiveDate) -> Vec<CategoryStatus> {
+    let month_start = today.with_day(1).expect("day 1");
+    let mut spent: HashMap<&str, f64> = HashMap::new();
+    for t in txs.iter().filter(|t| t.kind == Kind::Expense && t.date >= month_start && t.date <= today) {
+        *spent.entry(t.category.as_str()).or_default() += t.amount;
+    }
+    let mut v: Vec<CategoryStatus> = limits
+        .iter()
+        .map(|(c, lim)| {
+            let s = spent.get(c.as_str()).copied().unwrap_or(0.0);
+            let level = if s > lim + 0.005 { Level::Over } else if s >= lim * 0.8 { Level::Near } else { Level::Ok };
+            CategoryStatus { category: c.clone(), limit: *lim, spent: s, level }
+        })
+        .collect();
+    v.sort_by(|a, b| b.level.cmp(&a.level).then((b.spent / b.limit).total_cmp(&(a.spent / a.limit))));
+    v
+}
+
+/// หลังจดรายจ่าย: หมวดนี้เพิ่งข้ามเส้น 80% หรือ 100% ไหม (คืนระดับใหม่ถ้าข้าม)
+pub fn crossed(limit: f64, before: f64, after: f64) -> Option<Level> {
+    if before <= limit + 0.005 && after > limit + 0.005 {
+        Some(Level::Over)
+    } else if before < limit * 0.8 && after >= limit * 0.8 && after <= limit + 0.005 {
+        Some(Level::Near)
+    } else {
+        None
+    }
+}
+
+// ───────────────────────── ชาเลนจ์ ─────────────────────────
+
+pub fn week_start(d: NaiveDate) -> NaiveDate {
+    d - Duration::days(d.weekday().num_days_from_monday() as i64)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Progress {
+    /// ค่าปัจจุบัน (จำนวนวัน หรือ จำนวนเงิน)
+    pub value: f64,
+    pub target: f64,
+    /// ชนะแน่นอนแล้ว / แพ้แน่นอนแล้ว / ยังไม่รู้
+    pub won: Option<bool>,
+    /// สัปดาห์จบแล้ว
+    pub finished: bool,
+    pub days_left: i64,
+}
+
+pub fn challenge_progress(c: &Challenge, txs: &[Tx], today: NaiveDate, daily_limit: f64) -> Progress {
+    let end = c.week + Duration::days(6);
+    let last = today.min(end);
+    let finished = today > end;
+    let days_left = (end - today).num_days().max(0) + if finished { 0 } else { 1 };
+    let by_day = spent_by_day(txs);
+    let days: Vec<NaiveDate> = (0..7).map(|i| c.week + Duration::days(i)).filter(|d| *d <= last).collect();
+    // วันนี้ยังไม่จบ → ยังไม่นับเป็นวันงดใช้เงินจนกว่าจะผ่านไป (แต่ถ้าใช้ไปแล้วก็รู้ผลเลย)
+    let complete_days: Vec<&NaiveDate> = days.iter().filter(|d| **d < today || finished).collect();
+    match c.kind {
+        ChallengeKind::NoSpendDays => {
+            let n = complete_days.iter().filter(|d| by_day.get(**d).copied().unwrap_or(0.0) == 0.0).count() as f64;
+            let remaining_possible = days_left as f64;
+            let won = if n >= c.target { Some(true) } else if n + remaining_possible < c.target { Some(false) } else { None };
+            Progress { value: n, target: c.target, won, finished, days_left }
+        }
+        ChallengeKind::CategoryCap | ChallengeKind::NoShopping => {
+            let cat = if c.kind == ChallengeKind::NoShopping { "shopping" } else { c.category.as_deref().unwrap_or("other") };
+            let cap = if c.kind == ChallengeKind::NoShopping { 0.0 } else { c.target };
+            let spent: f64 = txs
+                .iter()
+                .filter(|t| t.kind == Kind::Expense && t.category == cat && t.date >= c.week && t.date <= last)
+                .map(|t| t.amount)
+                .sum();
+            let won = if spent > cap + 0.005 { Some(false) } else if finished { Some(true) } else { None };
+            Progress { value: spent, target: cap, won, finished, days_left }
+        }
+        ChallengeKind::StayInBudget => {
+            let bad = days.iter().any(|d| by_day.get(d).copied().unwrap_or(0.0) > daily_limit + 0.005);
+            let good = days.iter().filter(|d| by_day.get(*d).copied().unwrap_or(0.0) <= daily_limit + 0.005).count() as f64;
+            let won = if bad { Some(false) } else if finished { Some(true) } else { None };
+            Progress { value: good, target: 7.0, won, finished, days_left }
+        }
+    }
+}
+
+// ───────────────────────── เป้าออม & อยากได้ ─────────────────────────
+
+/// เงินที่แบ่งไปไว้ในกระปุกออมทั้งหมด (หักออกจากเงินในมือ)
+pub fn savings_total(d: &Discipline) -> f64 {
+    d.goals.iter().map(|g| g.saved).sum()
+}
+
+/// ต้องออมวันละเท่าไหร่ถึงจะทันวันที่ตั้งไว้ (None ถ้าไม่มีกำหนด/ครบแล้ว)
+pub fn goal_per_day(g: &SavingsGoal, today: NaiveDate) -> Option<f64> {
+    let left = g.target - g.saved;
+    if left <= 0.0 {
+        return None;
+    }
+    let deadline = g.deadline?;
+    let days = (deadline - today).num_days() + 1;
+    Some(if days <= 0 { left } else { left / days as f64 })
+}
+
+/// ซื้อได้หรือยัง (ผ่าน 24 ชม.)
+pub fn wish_ready(w: &Wish, now_ms: f64) -> bool {
+    now_ms - w.added_ms >= WISH_WAIT_MS
+}
+
+/// เงินที่ประหยัดได้จากการตัดสินใจไม่ซื้อ
+pub fn wish_saved(d: &Discipline) -> f64 {
+    d.wishlist.iter().filter(|w| w.status == WishStatus::Skipped).map(|w| w.price).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+    fn exp(date: &str, amount: f64, cat: &str) -> Tx {
+        Tx { id: format!("{date}{cat}{amount}"), kind: Kind::Expense, amount, category: cat.into(), note: None, date: d(date), created_at: None, source_key: None }
+    }
+
+    #[test]
+    fn streak_counts_and_resets() {
+        let t = d("2026-11-13");
+        let txs = vec![
+            exp("2026-11-06", 100.0, "food"),
+            exp("2026-11-07", 300.0, "food"), // เกิน
+            exp("2026-11-08", 100.0, "food"),
+            exp("2026-11-09", 150.0, "food"),
+            // 10-12 ไม่ได้ใช้เงิน
+            exp("2026-11-13", 90.0, "food"),
+        ];
+        let s = streak(&txs, t, 150.0);
+        assert_eq!(s.current, 6); // 8..13
+        assert_eq!(s.best, 6);
+        assert_eq!(s.no_spend_30, 3);
+        let s = streak(&[exp("2026-11-13", 999.0, "fun")], t, 150.0);
+        assert_eq!((s.current, s.best), (0, 0));
+        assert_eq!(badges_earned(7), 2);
+        assert_eq!(next_badge(7), Some(14));
+    }
+
+    #[test]
+    fn piggy_moods() {
+        assert_eq!(mood(200.0, Some(150.0), false, 10), Mood::Sad);
+        assert_eq!(mood(130.0, Some(150.0), false, 10), Mood::Worried);
+        assert_eq!(mood(10.0, Some(150.0), true, 10), Mood::Worried);
+        assert_eq!(mood(10.0, Some(150.0), false, 0), Mood::Happy);
+        assert_eq!(mood(100.0, Some(150.0), false, 0), Mood::Okay);
+        assert_eq!(mood(0.0, None, false, 0), Mood::Okay);
+    }
+
+    #[test]
+    fn category_limits() {
+        let mut lim = BTreeMap::new();
+        lim.insert("drink".to_string(), 600.0);
+        lim.insert("shopping".to_string(), 1000.0);
+        let txs = vec![exp("2026-11-02", 500.0, "drink"), exp("2026-10-30", 999.0, "drink"), exp("2026-11-10", 1200.0, "shopping")];
+        let s = category_status(&lim, &txs, d("2026-11-13"));
+        assert_eq!(s[0].category, "shopping");
+        assert_eq!(s[0].level, Level::Over);
+        assert_eq!(s[1].spent, 500.0); // ไม่นับเดือนที่แล้ว
+        assert_eq!(s[1].level, Level::Near);
+        assert_eq!(crossed(600.0, 400.0, 500.0), Some(Level::Near));
+        assert_eq!(crossed(600.0, 500.0, 650.0), Some(Level::Over));
+        assert_eq!(crossed(600.0, 100.0, 200.0), None);
+    }
+
+    #[test]
+    fn challenges() {
+        let week = d("2026-11-09"); // จันทร์
+        assert_eq!(week_start(d("2026-11-13")), week);
+        let txs = vec![exp("2026-11-09", 50.0, "food"), exp("2026-11-11", 80.0, "drink")];
+        // งดใช้เงิน 2 วัน: วันที่ 10, 12 ไม่ได้ใช้ (วันนี้ 13 ยังไม่นับ)
+        let c = Challenge { kind: ChallengeKind::NoSpendDays, week, target: 2.0, category: None };
+        let p = challenge_progress(&c, &txs, d("2026-11-13"), 200.0);
+        assert_eq!((p.value, p.won, p.days_left), (2.0, Some(true), 3));
+        // เครื่องดื่มไม่เกิน 60 → แพ้แล้ว
+        let c = Challenge { kind: ChallengeKind::CategoryCap, week, target: 60.0, category: Some("drink".into()) };
+        assert_eq!(challenge_progress(&c, &txs, d("2026-11-13"), 200.0).won, Some(false));
+        // ไม่ช้อปปิ้ง: จบสัปดาห์แล้วไม่ได้ช้อป → ชนะ
+        let c = Challenge { kind: ChallengeKind::NoShopping, week, target: 0.0, category: None };
+        let p = challenge_progress(&c, &txs, d("2026-11-16"), 200.0);
+        assert!(p.finished);
+        assert_eq!(p.won, Some(true));
+        // อยู่ในงบทุกวัน: งบ 60 วันที่ 11 ใช้ 80 → แพ้
+        let c = Challenge { kind: ChallengeKind::StayInBudget, week, target: 7.0, category: None };
+        assert_eq!(challenge_progress(&c, &txs, d("2026-11-13"), 60.0).won, Some(false));
+    }
+
+    #[test]
+    fn goals_and_wishes() {
+        let g = SavingsGoal { id: "g".into(), name: "iPhone".into(), target: 30000.0, saved: 6000.0, deadline: Some(d("2027-02-28")), icon: "phone".into() };
+        // เหลือ 24000 ใน 108 วัน (13 พ.ย. ถึง 28 ก.พ.)
+        let per = goal_per_day(&g, d("2026-11-13")).unwrap();
+        assert!((per - 24000.0 / 108.0).abs() < 1e-9);
+        let dis = Discipline { goals: vec![g], ..Default::default() };
+        assert_eq!(savings_total(&dis), 6000.0);
+        let w = Wish { id: "w".into(), name: "รองเท้า".into(), price: 1500.0, category: "shopping".into(), added_ms: 0.0, status: WishStatus::Waiting };
+        assert!(!wish_ready(&w, WISH_WAIT_MS - 1.0));
+        assert!(wish_ready(&w, WISH_WAIT_MS));
+        assert!(validate(&dis).is_ok());
+        let mut bad = dis.clone();
+        bad.category_limits.insert("rockets".into(), 5.0);
+        assert!(validate(&bad).is_err());
+    }
+
+    #[test]
+    fn json_roundtrip_and_defaults() {
+        let d0: Discipline = serde_json::from_str("{}").unwrap();
+        assert_eq!(d0, Discipline::default());
+        let c = Challenge { kind: ChallengeKind::NoSpendDays, week: d("2026-11-09"), target: 2.0, category: None };
+        let s = serde_json::to_string(&c).unwrap();
+        assert!(s.contains("\"no_spend_days\""));
+    }
+}

@@ -1,0 +1,348 @@
+//! โค้ชหมู — เมื่อแนวโน้มเงินจะไม่พอ บอก "แผน" ที่ทำตามได้จริง ไม่ใช่แค่ "ลดหมวดนี้วันละ X"
+//!
+//! แผนประกอบด้วยขั้นย่อยที่รวมกันแล้วปิดช่องว่างได้มากที่สุด เรียงจากทำง่าย → ทำยาก:
+//! 1. **ซื้อของที่ซื้อซ้ำให้น้อยครั้งลง** (เช่น ชานมสัปดาห์ละ 7 แก้ว → 4 แก้ว) — ง่ายสุด เพราะเป็นการตัดสินใจครั้งละเรื่อง
+//! 2. **ลดหมวดไม่จำเป็นที่เหลือ** ไม่เกินครึ่งหนึ่ง (ให้ยังมีความสุขได้บ้าง แผนที่โหดเกินไปคนเลิกทำ)
+//! 3. **จ่ายต่อครั้งให้ถูกลงในหมวดจำเป็น** (เช่น ข้าวมื้อละ ฿85 → ฿65) ไม่เกิน 25% — ไม่ได้ให้อด แค่เลือกร้าน
+//!
+//! ถ้าทำครบแล้วยังไม่พอ จะบอกตรงๆ ว่าขาดอีกเท่าไหร่ และเสนอทางอื่น: ใช้เงินในกระปุกออม, ทวงเงินที่ให้ยืม,
+//! หารายได้เพิ่ม — พร้อมบอกว่าถ้าทำตามแผนอย่างเดียว เงินจะพอถึงวันไหน
+
+use crate::model::{Kind, Tx};
+use crate::plan::ESSENTIAL;
+use chrono::{Duration, NaiveDate};
+use std::collections::HashMap;
+
+/// ดูพฤติกรรมย้อนหลังกี่วัน
+const WINDOW: i64 = 14;
+/// หมวดจำเป็นที่ "เลือกจ่ายถูกลงได้" (ค่าหอ ค่าเน็ต ค่ารักษา ลดไม่ได้ด้วยการเลือกร้าน)
+const NEGOTIABLE: [&str; 2] = ["food", "travel"];
+
+/// หนึ่งขั้นของแผน — เก็บเป็นข้อมูล หน้าจอค่อยแปลเป็นประโยคไทย/อังกฤษ
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    /// ซื้อ `label` ให้น้อยลง: จากสัปดาห์ละ `from_week` ครั้ง เหลือ `to_week` ครั้ง (ครั้งละราว `price`)
+    Fewer { label: String, category: String, price: f64, from_week: u32, to_week: u32, save_per_day: f64 },
+    /// ลดทั้งหมวด: ตอนนี้ใช้วันละ `now_per_day`
+    Trim { category: String, now_per_day: f64, save_per_day: f64 },
+    /// จ่ายต่อครั้งให้ถูกลง: เฉลี่ยครั้งละ `from` → `to`
+    Cheaper { category: String, from: f64, to: f64, save_per_day: f64 },
+}
+
+impl Step {
+    pub fn save_per_day(&self) -> f64 {
+        match self {
+            Step::Fewer { save_per_day, .. } | Step::Trim { save_per_day, .. } | Step::Cheaper { save_per_day, .. } => *save_per_day,
+        }
+    }
+}
+
+/// แผนนี้ทำยากแค่ไหน (ดูจากว่าต้องลดกี่ % ของที่ใช้อยู่)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effort {
+    /// ลดไม่ถึง 15%
+    Easy,
+    /// 15–35%
+    Medium,
+    /// 35–60%
+    Hard,
+    /// เกิน 60% หรือลดจนสุดแล้วยังไม่พอ — ต้องใช้ทางอื่นช่วย
+    NotEnough,
+}
+
+/// ทางเลือกอื่นนอกจากการลดรายจ่าย
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rescue {
+    /// ดึงจากกระปุกออม `amount` บาท
+    UseSavings { amount: f64 },
+    /// ทวงเงินที่ให้คนอื่นยืมไว้ (รวม `amount`)
+    CollectLoans { amount: f64 },
+    /// หารายได้เพิ่ม / ขอค่าขนมเพิ่ม `amount` บาท
+    ExtraIncome { amount: f64 },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    /// วันที่อยากให้เงินพอ
+    pub target: NaiveDate,
+    /// เหลืออีกกี่วัน (นับจากพรุ่งนี้)
+    pub days: i64,
+    /// ใช้ได้วันละเท่าไหร่ถึงจะพอ
+    pub allowed_per_day: f64,
+    /// ตอนนี้ใช้วันละเท่าไหร่
+    pub current_per_day: f64,
+    /// ต้องลดรวมวันละเท่าไหร่
+    pub need_cut: f64,
+    /// ถ้าไม่ทำอะไรเลย จะขาดรวมกี่บาทก่อนถึงวันเป้าหมาย
+    pub shortfall: f64,
+    pub steps: Vec<Step>,
+    /// ทำครบทุกขั้นแล้วประหยัดได้วันละเท่าไหร่ (ไม่เกิน need_cut)
+    pub covered: f64,
+    /// ทำครบแล้วยังขาดวันละเท่าไหร่
+    pub still_short: f64,
+    pub effort: Effort,
+    /// ถ้าทำตามแผน (อย่างเดียว) เงินจะพอถึงวันไหน
+    pub reach: NaiveDate,
+    /// ทางเลือกเสริมเมื่อยังขาด
+    pub rescue: Vec<Rescue>,
+}
+
+impl Plan {
+    /// แผนปิดช่องว่างได้กี่ % (0–1)
+    pub fn coverage(&self) -> f64 {
+        if self.need_cut <= 0.0 { 1.0 } else { (self.covered / self.need_cut).clamp(0.0, 1.0) }
+    }
+}
+
+/// ข้อมูลเสริมที่ช่วยให้แผนตรงกับสถานการณ์จริง
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Context {
+    /// สมองหมูคาดว่าจะใช้วันละเท่าไหร่ (ถ้ามี ใช้แทนค่าเฉลี่ย 14 วัน ให้ตรงกับการ์ด "พอใช้ถึง")
+    pub expected_per_day: Option<f64>,
+    /// เงินในกระปุกออม
+    pub savings: f64,
+    /// เงินที่คนอื่นยังไม่คืนเรา
+    pub owed_to_me: f64,
+}
+
+fn round5_down(v: f64) -> f64 {
+    (v / 5.0).floor() * 5.0
+}
+
+/// วางแผนให้เงินพอถึง `target` — คืน None ถ้าไม่ต้องลดอะไร
+/// `money` = เงินที่ใช้ได้จนถึงวันเป้าหมาย (รวมรายรับที่จะเข้า หักรายจ่ายประจำและหนี้แล้ว)
+pub fn plan(txs: &[Tx], today: NaiveDate, target: NaiveDate, money: f64, ctx: Context) -> Option<Plan> {
+    let manual = |t: &&Tx| t.kind == Kind::Expense && !t.is_auto();
+    let first = txs.iter().filter(manual).map(|t| t.date).min()?;
+    let start = first.max(today - Duration::days(WINDOW - 1));
+    if start > today {
+        return None;
+    }
+    let data_days = ((today - start).num_days() + 1) as f64;
+    let recent: Vec<&Tx> = txs.iter().filter(manual).filter(|t| t.date >= start && t.date <= today).collect();
+    let observed: f64 = recent.iter().map(|t| t.amount).sum::<f64>() / data_days;
+    let current = ctx.expected_per_day.filter(|e| *e > 0.0).unwrap_or(observed);
+
+    let days = (target - today).num_days().max(1);
+    let allowed = (money / days as f64).max(0.0);
+    let need_cut = current - allowed;
+    // ต่างกันนิดเดียว (ไม่ถึง 2%) ไม่ต้องเตือนให้รำคาญ
+    if need_cut <= 1.0 || need_cut < current * 0.02 {
+        return None;
+    }
+
+    let mut steps: Vec<Step> = Vec::new();
+    let mut remaining = need_cut;
+
+    // ยอดต่อวันของแต่ละหมวด (จะหักส่วนที่ขั้น 1 จัดการไปแล้วออก กันนับซ้ำ)
+    let mut cat_per_day: HashMap<&str, f64> = HashMap::new();
+    for t in &recent {
+        *cat_per_day.entry(t.category.as_str()).or_default() += t.amount / data_days;
+    }
+
+    // ── ขั้น 1: ของไม่จำเป็นที่ซื้อซ้ำ → ซื้อให้น้อยครั้งลง (ไม่เกินครึ่ง) ──
+    struct Group<'a> {
+        label: String,
+        category: &'a str,
+        count: u32,
+        total: f64,
+    }
+    let mut groups: HashMap<(String, &str), Group> = HashMap::new();
+    for t in recent.iter().filter(|t| !ESSENTIAL.contains(&t.category.as_str())) {
+        let Some(label) = t.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) else { continue };
+        let g = groups
+            .entry((label.to_lowercase(), t.category.as_str()))
+            .or_insert_with(|| Group { label: label.to_string(), category: t.category.as_str(), count: 0, total: 0.0 });
+        g.count += 1;
+        g.total += t.amount;
+    }
+    let mut repeats: Vec<Group> = groups.into_values().filter(|g| g.count >= 3).collect();
+    repeats.sort_by(|a, b| b.total.total_cmp(&a.total).then(a.label.cmp(&b.label)));
+    for g in repeats.into_iter().take(2) {
+        if remaining < 1.0 {
+            break;
+        }
+        let price = g.total / g.count as f64;
+        let from_week = (g.count as f64 / data_days * 7.0).round() as u32;
+        if from_week < 2 || price <= 0.0 {
+            continue;
+        }
+        // ลดเท่าที่จำเป็น แต่ไม่เกินครึ่งหนึ่งของที่เคยซื้อ
+        let needed = (remaining * 7.0 / price).ceil() as u32;
+        let cut = needed.clamp(1, from_week - from_week / 2);
+        let save = cut as f64 * price / 7.0;
+        *cat_per_day.entry(g.category).or_default() -= g.total / data_days;
+        steps.push(Step::Fewer { label: g.label, category: g.category.to_string(), price, from_week, to_week: from_week - cut, save_per_day: save });
+        remaining -= save;
+    }
+
+    // ── ขั้น 2: หมวดไม่จำเป็นที่เหลือ → ลดไม่เกินครึ่ง ──
+    let mut flex: Vec<(&str, f64)> =
+        cat_per_day.iter().filter(|(c, v)| !ESSENTIAL.contains(*c) && **v >= 5.0).map(|(c, v)| (*c, *v)).collect();
+    flex.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+    for (c, v) in flex.into_iter().take(2) {
+        let save = (v * 0.5).min(remaining);
+        if save < 3.0 {
+            continue;
+        }
+        steps.push(Step::Trim { category: c.to_string(), now_per_day: v, save_per_day: save });
+        remaining -= save;
+    }
+
+    // ── ขั้น 3: หมวดจำเป็นที่เลือกร้านได้ → จ่ายต่อครั้งถูกลง (ไม่เกิน 25%) ──
+    for c in NEGOTIABLE {
+        if remaining < 3.0 {
+            break;
+        }
+        let of_cat: Vec<&&Tx> = recent.iter().filter(|t| t.category == c).collect();
+        let per_day = of_cat.iter().map(|t| t.amount).sum::<f64>() / data_days;
+        if of_cat.len() < 3 || per_day <= 0.0 {
+            continue;
+        }
+        let from = of_cat.iter().map(|t| t.amount).sum::<f64>() / of_cat.len() as f64;
+        let times_per_day = of_cat.len() as f64 / data_days;
+        let pct = (remaining / per_day).min(0.25);
+        // ปัดเป้าลงเป็นเลขจำง่าย (ลงท้าย 0 หรือ 5)
+        let mut to = round5_down(from * (1.0 - pct)).max(5.0);
+        // การปัดลงต้องไม่ทำให้ลดเกิน 25% (เช่น 73 → 50 แรงไป ให้เป็น 55)
+        if to < from * 0.75 {
+            to += 5.0;
+        }
+        if from - to < 3.0 {
+            continue;
+        }
+        let save = ((from - to) * times_per_day).min(remaining);
+        steps.push(Step::Cheaper { category: c.to_string(), from, to, save_per_day: save });
+        remaining -= save;
+    }
+
+    let still_short = remaining.max(0.0);
+    let covered = need_cut - still_short;
+    let ratio = need_cut / current.max(0.01);
+    let effort = if still_short > 1.0 || ratio > 0.6 {
+        Effort::NotEnough
+    } else if ratio > 0.35 {
+        Effort::Hard
+    } else if ratio > 0.15 {
+        Effort::Medium
+    } else {
+        Effort::Easy
+    };
+    // ทำตามแผนแล้วเงินอยู่ได้ถึงวันไหน
+    let pace = current - covered;
+    let reach = if still_short <= 1.0 || pace <= 0.0 {
+        target
+    } else {
+        today + Duration::days(((money.max(0.0) / pace).floor() as i64).clamp(0, days))
+    };
+    let gap = still_short * days as f64;
+    let mut rescue = Vec::new();
+    if gap >= 1.0 {
+        if ctx.savings >= 1.0 {
+            rescue.push(Rescue::UseSavings { amount: ctx.savings.min(gap) });
+        }
+        if ctx.owed_to_me >= 1.0 {
+            rescue.push(Rescue::CollectLoans { amount: ctx.owed_to_me });
+        }
+        rescue.push(Rescue::ExtraIncome { amount: gap });
+    }
+    Some(Plan {
+        target,
+        days,
+        allowed_per_day: allowed,
+        current_per_day: current,
+        need_cut,
+        shortfall: need_cut * days as f64,
+        steps,
+        covered,
+        still_short,
+        effort,
+        reach,
+        rescue,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+    fn exp(date: &str, amount: f64, cat: &str, note: Option<&str>) -> Tx {
+        Tx { id: "x".into(), kind: Kind::Expense, amount, category: cat.into(), note: note.map(String::from), date: d(date), created_at: None, source_key: None }
+    }
+    /// 7 วัน: ข้าว 2 มื้อ มื้อละ 80, ชานมวันละแก้ว 50, ช้อปปิ้งวันละ 40 → รวมวันละ 250
+    fn week() -> Vec<Tx> {
+        let mut txs = Vec::new();
+        for day in 8..=14 {
+            let date = format!("2026-11-{day:02}");
+            txs.push(exp(&date, 80.0, "food", Some("ข้าว")));
+            txs.push(exp(&date, 80.0, "food", None));
+            txs.push(exp(&date, 50.0, "drink", Some("ชานม")));
+            txs.push(exp(&date, 40.0, "shopping", None));
+        }
+        txs
+    }
+
+    #[test]
+    fn small_gap_is_closed_by_buying_less_often() {
+        // 16 วัน มีเงิน 3,680 → ได้วันละ 230 ต้องลดวันละ 20
+        let p = plan(&week(), d("2026-11-14"), d("2026-11-30"), 3680.0, Context::default()).unwrap();
+        assert_eq!((p.days, p.allowed_per_day, p.current_per_day, p.need_cut), (16, 230.0, 250.0, 20.0));
+        assert_eq!(p.shortfall, 320.0);
+        // ชานมสัปดาห์ละ 7 แก้ว → ลด 3 แก้ว (3×50/7 = 21.4 ≥ 20) ก็พอ ไม่ต้องแตะอย่างอื่น
+        assert_eq!(p.steps.len(), 1);
+        assert!(matches!(&p.steps[0], Step::Fewer { label, from_week: 7, to_week: 4, .. } if label == "ชานม"));
+        assert_eq!((p.still_short, p.effort, p.reach), (0.0, Effort::Easy, d("2026-11-30")));
+        assert!(p.rescue.is_empty());
+        assert_eq!(p.coverage(), 1.0);
+    }
+
+    #[test]
+    fn bigger_gap_adds_trim_then_cheaper_meals() {
+        // ได้วันละ 180 → ต้องลด 70
+        let p = plan(&week(), d("2026-11-14"), d("2026-11-30"), 2880.0, Context::default()).unwrap();
+        assert_eq!(p.need_cut, 70.0);
+        // 1) ชานมลดได้สูงสุด 4 แก้ว (ครึ่งหนึ่ง) = 28.6/วัน  2) ช้อปปิ้งลดครึ่ง = 20  3) ข้าวมื้อละ 80 → ถูกลง
+        assert!(matches!(&p.steps[0], Step::Fewer { from_week: 7, to_week: 3, .. }));
+        assert!(matches!(&p.steps[1], Step::Trim { category, save_per_day, .. } if category == "shopping" && *save_per_day == 20.0));
+        let Step::Cheaper { category, from, to, save_per_day } = &p.steps[2] else { panic!("{:?}", p.steps) };
+        assert_eq!((category.as_str(), *from, *to), ("food", 80.0, 65.0));
+        // เหลือต้องลด 21.4 → ข้าวถูกลงมื้อละ 15 × 2 มื้อ = 30 แต่นับแค่ที่ต้องใช้
+        assert!((save_per_day - (70.0 - 4.0 * 50.0 / 7.0 - 20.0)).abs() < 1e-9);
+        assert!(p.still_short < 1e-9 && p.effort == Effort::Medium);
+        // ไม่มีขั้นไหนให้ลดหมวดจำเป็นที่เลือกไม่ได้
+        assert!(p.steps.iter().all(|s| !matches!(s, Step::Trim { category, .. } if ESSENTIAL.contains(&category.as_str()))));
+    }
+
+    #[test]
+    fn says_so_honestly_when_cutting_is_not_enough() {
+        // ได้วันละ 50 → ต้องลด 200 จาก 250: ลดจนสุดก็ไม่พอ
+        let ctx = Context { savings: 500.0, owed_to_me: 110.0, expected_per_day: None };
+        let p = plan(&week(), d("2026-11-14"), d("2026-11-30"), 800.0, ctx).unwrap();
+        assert_eq!(p.effort, Effort::NotEnough);
+        assert!(p.still_short > 100.0 && p.coverage() < 0.5);
+        // ทำตามแผนแล้วอยู่ได้ไม่ถึงเป้า
+        assert!(p.reach > d("2026-11-14") && p.reach < d("2026-11-30"));
+        let gap = p.still_short * 16.0;
+        assert_eq!(p.rescue, vec![Rescue::UseSavings { amount: 500.0 }, Rescue::CollectLoans { amount: 110.0 }, Rescue::ExtraIncome { amount: gap }]);
+        // ข้าวลดไม่เกิน 25%: 80 → 60
+        assert!(p.steps.iter().any(|s| matches!(s, Step::Cheaper { to, .. } if *to == 60.0)));
+        // มื้อละ 73 → เป้า 55 (ไม่ปัดลงไปถึง 50 ซึ่งเกิน 25%)
+        let odd: Vec<Tx> = week().into_iter().map(|mut t| { if t.category == "food" { t.amount = 73.0; } t }).collect();
+        let p = plan(&odd, d("2026-11-14"), d("2026-11-30"), 800.0, ctx).unwrap();
+        assert!(p.steps.iter().any(|s| matches!(s, Step::Cheaper { to, .. } if *to == 55.0)));
+    }
+
+    #[test]
+    fn no_plan_when_money_is_enough_and_uses_brain_pace() {
+        assert!(plan(&week(), d("2026-11-14"), d("2026-11-20"), 100_000.0, Context::default()).is_none());
+        // ต่างกันไม่ถึง 2% → ไม่เตือน
+        assert!(plan(&week(), d("2026-11-14"), d("2026-11-30"), 3950.0, Context::default()).is_none());
+        // สมองคาดว่าจะใช้ 300/วัน (เช่น ใกล้สุดสัปดาห์) → ใช้ค่านั้นแทนค่าเฉลี่ย 250
+        let ctx = Context { expected_per_day: Some(300.0), ..Default::default() };
+        assert_eq!(plan(&week(), d("2026-11-14"), d("2026-11-30"), 3680.0, ctx).unwrap().need_cut, 70.0);
+        assert!(plan(&[], d("2026-11-14"), d("2026-11-30"), 10.0, Context::default()).is_none());
+    }
+}

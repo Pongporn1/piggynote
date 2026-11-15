@@ -1,0 +1,18 @@
+[package]
+name = "piggy-frontend"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+piggy-core = { path = "../core" }
+leptos = { version = "0.8", features = ["csr"] }
+gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
+gloo-storage = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Location", "History", "Document", "Element", "HtmlElement", "HtmlAnchorElement", "Navigator", "Clipboard", "DomTokenList", "MediaQueryList", "File", "FileList", "Blob", "Url", "HtmlInputElement", "HtmlImageElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "EventTarget", "Event", "HtmlSelectElement"] }
+console_error_panic_hook = "0.1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }

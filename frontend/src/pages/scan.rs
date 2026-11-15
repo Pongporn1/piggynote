@@ -1,0 +1,265 @@
+//! สแกนใบเสร็จทีละหลายใบ
+//!
+//! ขั้นตอน: เลือก/ถ่ายรูป → ย่อรูปในเครื่อง → ส่งให้ AI อ่านทีละใบ → ผู้ใช้ตรวจ/แก้ → บันทึก
+//! รูปไม่ถูกเก็บที่ไหนเลย: ส่งไปอ่านแล้วทิ้ง ส่วนรูปย่อที่โชว์ในหน้าจอจะถูกล้างทันทีหลังบันทึกหรือยกเลิก
+
+use super::{cat_name, parse_money, SubHeader};
+use crate::api;
+use crate::i18n::{self, money, tr};
+use crate::icons;
+use crate::state::{use_app, Modal, Tab};
+use chrono::NaiveDate;
+use js_sys::Promise;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use piggy_core::category::{self, BLUE};
+use piggy_core::{Kind, NewTx};
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+
+#[derive(Clone, PartialEq)]
+enum Status {
+    Waiting,
+    Reading,
+    Done,
+    Failed,
+}
+
+/// ใบเสร็จหนึ่งใบที่กำลังตรวจ — ทุกช่องเป็น signal เพื่อให้พิมพ์แก้ได้โดยหน้าจอไม่กระพริบ
+#[derive(Clone)]
+struct Item {
+    key: u32,
+    thumb: String,
+    status: RwSignal<Status>,
+    merchant: RwSignal<String>,
+    amount: RwSignal<String>,
+    category: RwSignal<String>,
+    date: RwSignal<String>,
+    include: RwSignal<bool>,
+}
+
+/// ย่อรูปด้วย canvas แล้วคืนเป็น data URL แบบ JPEG
+async fn shrink(file: &web_sys::File, max_side: f64, quality: f64) -> Result<String, JsValue> {
+    let url = web_sys::Url::create_object_url_with_blob(file)?;
+    let img = web_sys::HtmlImageElement::new()?;
+    let loaded = Promise::new(&mut |resolve, reject| {
+        img.set_onload(Some(&resolve));
+        img.set_onerror(Some(&reject));
+    });
+    img.set_src(&url);
+    let result = JsFuture::from(loaded).await;
+    web_sys::Url::revoke_object_url(&url)?;
+    result?;
+    let (w, h) = (img.natural_width() as f64, img.natural_height() as f64);
+    let scale = (max_side / w.max(h)).min(1.0);
+    let (cw, ch) = ((w * scale).round().max(1.0), (h * scale).round().max(1.0));
+    let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
+    let canvas: web_sys::HtmlCanvasElement = doc.create_element("canvas")?.dyn_into()?;
+    canvas.set_width(cw as u32);
+    canvas.set_height(ch as u32);
+    let ctx: web_sys::CanvasRenderingContext2d = canvas.get_context("2d")?.ok_or("no 2d")?.dyn_into()?;
+    ctx.draw_image_with_html_image_element_and_dw_and_dh(&img, 0.0, 0.0, cw, ch)?;
+    canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &JsValue::from_f64(quality))
+}
+
+#[component]
+pub fn ScanPage() -> impl IntoView {
+    let st = use_app();
+    let items = RwSignal::new(Vec::<Item>::new());
+    let busy = RwSignal::new(false);
+    let saving = RwSignal::new(false);
+    let next_key = StoredValue::new(0u32);
+
+    // เลือกไฟล์แล้ว: ย่อรูป สร้างรายการ แล้วส่งให้ AI อ่านทีละใบ
+    let on_files = move |ev: leptos::ev::Event| {
+        let Some(input) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+        let Some(list) = input.files() else { return };
+        let files: Vec<web_sys::File> = (0..list.length()).filter_map(|i| list.get(i)).take(20).collect();
+        input.set_value(""); // เลือกรูปเดิมซ้ำได้
+        if files.is_empty() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            let today = i18n::today().format("%Y-%m-%d").to_string();
+            let mut queue = Vec::new();
+            for f in files {
+                let (Ok(full), Ok(thumb)) = (shrink(&f, 1280.0, 0.8).await, shrink(&f, 160.0, 0.6).await) else {
+                    st.notify(tr(st.lang.get_untracked(), "เปิดรูปนี้ไม่ได้", "Couldn't open an image"));
+                    continue;
+                };
+                let key = next_key.get_value();
+                next_key.set_value(key + 1);
+                let it = Item {
+                    key,
+                    thumb,
+                    status: RwSignal::new(Status::Waiting),
+                    merchant: RwSignal::new(String::new()),
+                    amount: RwSignal::new(String::new()),
+                    category: RwSignal::new("food".into()),
+                    date: RwSignal::new(today.clone()),
+                    include: RwSignal::new(true),
+                };
+                items.update(|v| v.push(it.clone()));
+                queue.push((it, full));
+            }
+            for (it, full) in queue {
+                it.status.set(Status::Reading);
+                match api::scan_receipt(st, full).await {
+                    Ok(g) => {
+                        if let Some(m) = g.merchant { it.merchant.set(m); }
+                        if let Some(t) = g.total { it.amount.set(format!("{t}")); }
+                        if let Some(c) = g.category { it.category.set(c); }
+                        if let Some(d) = g.date { it.date.set(d.format("%Y-%m-%d").to_string()); }
+                        it.include.set(g.total.is_some());
+                        it.status.set(if g.total.is_some() { Status::Done } else { Status::Failed });
+                    }
+                    Err(e) => {
+                        it.status.set(Status::Failed);
+                        st.notify(e);
+                    }
+                }
+                // `full` (รูปขนาดใหญ่) หมดขอบเขตตรงนี้ → ถูกลบออกจากหน่วยความจำ
+            }
+            busy.set(false);
+        });
+    };
+
+    let clear = move || items.set(Vec::new());
+
+    let save_all = move |_| {
+        let l = st.lang.get_untracked();
+        let mut txs = Vec::new();
+        for it in items.get_untracked() {
+            if !it.include.get_untracked() {
+                continue;
+            }
+            let Some(a) = parse_money(&it.amount.get_untracked()).filter(|a| *a > 0.0) else { continue };
+            let date = NaiveDate::parse_from_str(&it.date.get_untracked(), "%Y-%m-%d").unwrap_or_else(|_| i18n::today());
+            let note: String = it.merchant.get_untracked().trim().chars().take(80).collect();
+            txs.push(NewTx { kind: Kind::Expense, amount: a, category: it.category.get_untracked(), note: Some(note).filter(|n| !n.is_empty()), date });
+        }
+        if txs.is_empty() {
+            st.notify(tr(l, "ยังไม่มีใบไหนที่มียอดเงิน", "No receipts with an amount yet"));
+            return;
+        }
+        let was_over = super::snapshot(st).over_today();
+        saving.set(true);
+        spawn_local(async move {
+            let mut ok = 0;
+            for tx in txs {
+                match api::add_tx(st, &tx).await {
+                    Ok(saved) => {
+                        st.txs.update(|v| {
+                            v.push(saved);
+                            v.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
+                        });
+                        ok += 1;
+                    }
+                    Err(e) => st.notify(e),
+                }
+            }
+            st.persist_cache();
+            saving.set(false);
+            clear(); // ล้างรูปย่อทั้งหมดทิ้ง
+            st.tab.set(Tab::Home);
+            let snap = super::snapshot(st);
+            if snap.over_today() && !was_over {
+                st.modal.set(Some(Modal::Overspend(snap.advice)));
+            } else {
+                let msg = match st.lang.get_untracked() {
+                    i18n::Lang::Th => format!("จดจากใบเสร็จแล้ว {ok} รายการ · ลบรูปทิ้งแล้ว"),
+                    i18n::Lang::En => format!("Saved {ok} receipts · photos discarded"),
+                };
+                st.notify(msg);
+            }
+        });
+    };
+
+    let total = move || {
+        items.with(|v| {
+            v.iter()
+                .filter(|i| i.include.get())
+                .filter_map(|i| parse_money(&i.amount.get()))
+                .sum::<f64>()
+        })
+    };
+
+    view! {
+        <SubHeader th="สแกนใบเสร็จ" en="Scan receipts" icon="camera" color=BLUE/>
+        <label class="card drop pop" style="--i:0">
+            <input type="file" accept="image/*" multiple class="hidden-input" on:change=on_files/>
+            <span class="bob" inner_html=icons::svg("camera", 64, BLUE)></span>
+            <b class="hand">{move || tr(st.lang.get(), "แตะเพื่อถ่ายรูปหรือเลือกใบเสร็จ", "Tap to snap or pick receipts")}</b>
+            <small class="muted">{move || tr(st.lang.get(),
+                "เลือกได้ทีละหลายใบ (สูงสุด 20) AI จะอ่านร้าน ยอดเงิน และหมวดให้ รูปจะไม่ถูกเก็บไว้",
+                "Pick up to 20 at once. AI reads the shop, total and category. Photos are never stored")}</small>
+        </label>
+
+        <Show when=move || items.with(|v| !v.is_empty())>
+            <div class="row between section-head">
+                <h3 class="hand">{move || tr(st.lang.get(), "ตรวจก่อนบันทึก", "Check before saving")}</h3>
+                <Show when=move || busy.get()>
+                    <span class="chip">{move || tr(st.lang.get(), "กำลังอ่าน...", "Reading...")}</span>
+                </Show>
+            </div>
+            <For each=move || items.get() key=|it| it.key let:it>
+                <ReceiptCard it=it/>
+            </For>
+            <div class="card scan-total">
+                <span class="label">{move || tr(st.lang.get(), "รวมที่จะบันทึก", "Total to save")}</span>
+                <b class="mid">{move || money(total())}</b>
+            </div>
+            <div class="row">
+                <button class="btn" on:click=move |_| clear()>{move || tr(st.lang.get(), "ยกเลิกทั้งหมด", "Discard all")}</button>
+                <button class="btn primary" disabled=move || busy.get() || saving.get() on:click=save_all>
+                    {move || tr(st.lang.get(), "บันทึกทั้งหมด", "Save all")}
+                </button>
+            </div>
+        </Show>
+    }
+}
+
+#[component]
+fn ReceiptCard(it: Item) -> impl IntoView {
+    let st = use_app();
+    let Item { thumb, status, merchant, amount, category: cat, date, include, .. } = it;
+    view! {
+        <div class="card receipt pop" class:off=move || !include.get()>
+            <div class="receipt-top">
+                <img class="thumb" src=thumb alt=""/>
+                <div class="receipt-main">
+                    {move || match status.get() {
+                        Status::Waiting => view! { <span class="chip">{tr(st.lang.get(), "รอคิว", "Queued")}</span> }.into_any(),
+                        Status::Reading => view! { <span class="chip reading">{tr(st.lang.get(), "AI กำลังอ่าน...", "AI reading...")}</span> }.into_any(),
+                        Status::Done => view! { <span class="chip ok">{tr(st.lang.get(), "อ่านแล้ว ✓", "Read ✓")}</span> }.into_any(),
+                        Status::Failed => view! { <span class="chip warn">{tr(st.lang.get(), "อ่านยอดไม่ได้ ใส่เองได้", "Couldn't read — type it")}</span> }.into_any(),
+                    }}
+                    <input type="text" maxlength="60" placeholder=move || tr(st.lang.get(), "ร้าน / โน้ต", "Shop / note")
+                        prop:value=move || merchant.get() on:input=move |e| merchant.set(event_target_value(&e))/>
+                    <div class="money-input"><span>"฿"</span>
+                        <input type="number" inputmode="decimal" placeholder="0"
+                            prop:value=move || amount.get() on:input=move |e| { amount.set(event_target_value(&e)); include.set(true); }/>
+                    </div>
+                </div>
+                <label class="check include">
+                    <input type="checkbox" prop:checked=move || include.get() on:change=move |e| include.set(event_target_checked(&e))/>
+                </label>
+            </div>
+            <div class="mini-cats">
+                {move || {
+                    let l = st.lang.get();
+                    category::list(Kind::Expense).iter().map(|c| {
+                        let id = c.id;
+                        view! {
+                            <button class="mini-cat" class:on=move || cat.get() == id on:click=move |_| cat.set(id.to_string()) title=cat_name(l, c)>
+                                <span inner_html=icons::svg(c.icon, 26, c.color)></span>
+                            </button>
+                        }
+                    }).collect_view()
+                }}
+            </div>
+            <input type="date" prop:value=move || date.get() on:input=move |e| date.set(event_target_value(&e))/>
+        </div>
+    }
+}

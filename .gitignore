@@ -1,0 +1,12 @@
+/target
+/frontend/dist
+/worker/build
+/worker/.wrangler
+node_modules
+.DS_Store
+
+# ไฟล์ความลับ (ห้ามขึ้น git)
+.dev.vars
+.env
+.env.*
+*.log

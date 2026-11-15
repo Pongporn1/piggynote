@@ -1,0 +1,258 @@
+//! แจ้งเตือนบนมือถือ (Web Push) — ไม่ต้องใช้บริการเสริม ส่งตรงไปที่ Apple/Google เอง
+//!
+//! ภาพรวม:
+//! 1. หน้าเว็บขออนุญาต แล้วได้ "subscription" (ที่อยู่ endpoint + กุญแจของเครื่อง p256dh/auth)
+//!    → ส่งมาเก็บในตาราง push_subscriptions
+//! 2. ตอนจะส่ง เราต้อง
+//!    - เข้ารหัสข้อความด้วยกุญแจของเครื่อง (RFC 8291) — Apple/Google อ่านเนื้อหาไม่ได้
+//!    - แนบลายเซ็น VAPID (RFC 8292) เพื่อยืนยันว่ามาจากเซิร์ฟเวอร์เราจริง
+//! 3. กุญแจ VAPID สร้างครั้งเดียวอัตโนมัติ แล้วเก็บในตาราง app_keys (อ่านได้เฉพาะ service role)
+//!    → ไม่ต้องตั้ง secret เพิ่ม ใช้ SUPABASE_SERVICE_ROLE_KEY ตัวเดียวกับอีเมลเตือน
+
+use crate::supa::Supa;
+use aes_gcm::aead::Aead;
+use aes_gcm::{Aes128Gcm, KeyInit, Nonce};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use base64::Engine;
+use hkdf::Hkdf;
+use p256::ecdsa::signature::Signer;
+use p256::ecdsa::{Signature, SigningKey};
+use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::{PublicKey, SecretKey};
+use serde::Deserialize;
+use sha2::Sha256;
+use worker::*;
+
+/// หนึ่งเครื่องที่ลงทะเบียนรับแจ้งเตือนไว้
+#[derive(Debug, Clone, Deserialize)]
+pub struct Sub {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    #[serde(default)]
+    pub user_id: Option<String>,
+}
+
+/// สุ่มกุญแจลับ P-256 (โอกาสได้ค่าที่ใช้ไม่ได้ต่ำมาก แต่วนซ้ำกันไว้)
+fn random_secret() -> SecretKey {
+    loop {
+        let mut b = [0u8; 32];
+        getrandom::getrandom(&mut b).expect("random");
+        if let Ok(k) = SecretKey::from_slice(&b) {
+            return k;
+        }
+    }
+}
+
+/// จุดบนกราฟ (public key) แบบไม่บีบอัด 65 ไบต์: 0x04 | x | y
+fn raw_public(pk: &PublicKey) -> Vec<u8> {
+    pk.to_encoded_point(false).as_bytes().to_vec()
+}
+
+// ───────────────────────── กุญแจ VAPID ─────────────────────────
+
+pub struct Vapid {
+    key: SigningKey,
+    /// public key แบบ base64url — หน้าเว็บต้องใช้ตอนลงทะเบียน
+    pub public_b64: String,
+}
+
+impl Vapid {
+    fn from_secret(sk: &SecretKey) -> Self {
+        Self { public_b64: B64.encode(raw_public(&sk.public_key())), key: SigningKey::from(sk) }
+    }
+
+    /// หัวข้อ Authorization: "vapid t=<JWT>, k=<public key>"
+    /// JWT บอกว่า "ข้อความนี้สำหรับเซิร์ฟเวอร์ push เจ้านี้ (aud) หมดอายุเมื่อไหร่ (exp) ติดต่อใคร (sub)"
+    fn header(&self, endpoint: &str, now_s: u64) -> Option<String> {
+        let aud = Url::parse(endpoint).ok()?.origin().ascii_serialization();
+        let head = B64.encode(br#"{"typ":"JWT","alg":"ES256"}"#);
+        let claims = serde_json::json!({ "aud": aud, "exp": now_s + 12 * 3600, "sub": "mailto:piggynote@example.com" });
+        let body = B64.encode(claims.to_string());
+        let signing_input = format!("{head}.{body}");
+        // ES256 = ECDSA P-256 + SHA-256; ลายเซ็นแบบ r||s 64 ไบต์ (ไม่ใช่ DER)
+        let sig: Signature = self.key.sign(signing_input.as_bytes());
+        Some(format!("vapid t={signing_input}.{}, k={}", B64.encode(sig.to_bytes()), self.public_b64))
+    }
+}
+
+/// อ่านกุญแจจากตาราง app_keys — ถ้ายังไม่มี สร้างใหม่แล้วบันทึก
+/// (ถ้าสองคำขอสร้างพร้อมกัน ใช้ ignore-duplicates แล้วอ่านซ้ำ → ทุกคนได้กุญแจตัวเดียวกัน)
+pub async fn vapid(supa: &Supa, service: &str) -> Result<Vapid> {
+    let url = format!("{}/rest/v1/app_keys?select=value&name=eq.vapid_private", supa.url);
+    for _ in 0..2 {
+        let (st, body) = supa.raw(Method::Get, &url, service, service, None, None).await?;
+        if st != 200 {
+            return Err(Error::RustError(format!("app_keys {st}: {body}")));
+        }
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&body)?;
+        if let Some(v) = rows.first().and_then(|r| r.get("value")?.as_str().map(String::from)) {
+            let bytes = B64.decode(v).map_err(|e| Error::RustError(e.to_string()))?;
+            let sk = SecretKey::from_slice(&bytes).map_err(|e| Error::RustError(e.to_string()))?;
+            return Ok(Vapid::from_secret(&sk));
+        }
+        let fresh = B64.encode(random_secret().to_bytes());
+        supa.raw(
+            Method::Post,
+            &format!("{}/rest/v1/app_keys", supa.url),
+            service,
+            service,
+            Some(serde_json::json!({ "name": "vapid_private", "value": fresh }).to_string()),
+            Some("resolution=ignore-duplicates"),
+        )
+        .await?;
+    }
+    Err(Error::RustError("could not create VAPID key".into()))
+}
+
+// ───────────────────────── เข้ารหัสข้อความ (RFC 8291) ─────────────────────────
+
+/// เข้ารหัส `payload` สำหรับเครื่องที่มีกุญแจ p256dh/auth
+/// ผลลัพธ์ = salt(16) | ขนาดก้อน(4) | ความยาวกุญแจ(1) | กุญแจชั่วคราวของเรา(65) | ข้อความเข้ารหัส
+pub fn encrypt(payload: &[u8], p256dh_b64: &str, auth_b64: &str) -> Option<Vec<u8>> {
+    let ua_public_raw = B64.decode(p256dh_b64.trim_end_matches('=')).ok()?;
+    let auth_secret = B64.decode(auth_b64.trim_end_matches('=')).ok()?;
+    let ua_public = PublicKey::from_sec1_bytes(&ua_public_raw).ok()?;
+
+    // 1) กุญแจชั่วคราวฝั่งเรา ใช้ครั้งเดียวทิ้ง แล้วทำ ECDH ได้ "ความลับร่วม" กับเครื่องผู้ใช้
+    let as_secret = random_secret();
+    let as_public_raw = raw_public(&as_secret.public_key());
+    let shared = p256::ecdh::diffie_hellman(as_secret.to_nonzero_scalar(), ua_public.as_affine());
+
+    // 2) ผสมความลับร่วมกับ auth secret ของเครื่อง → IKM
+    let mut key_info = b"WebPush: info\0".to_vec();
+    key_info.extend_from_slice(&ua_public_raw);
+    key_info.extend_from_slice(&as_public_raw);
+    let mut ikm = [0u8; 32];
+    Hkdf::<Sha256>::new(Some(&auth_secret), shared.raw_secret_bytes()).expand(&key_info, &mut ikm).ok()?;
+
+    // 3) salt สุ่ม → ได้กุญแจ AES (16 ไบต์) และ nonce (12 ไบต์)
+    let mut salt = [0u8; 16];
+    getrandom::getrandom(&mut salt).ok()?;
+    let hk = Hkdf::<Sha256>::new(Some(&salt), &ikm);
+    let mut cek = [0u8; 16];
+    let mut nonce = [0u8; 12];
+    hk.expand(b"Content-Encoding: aes128gcm\0", &mut cek).ok()?;
+    hk.expand(b"Content-Encoding: nonce\0", &mut nonce).ok()?;
+
+    // 4) เข้ารหัส: ต่อท้ายด้วย 0x02 = "ก้อนสุดท้าย"
+    let mut plain = payload.to_vec();
+    plain.push(2);
+    let cipher = Aes128Gcm::new_from_slice(&cek).ok()?.encrypt(Nonce::from_slice(&nonce), plain.as_ref()).ok()?;
+
+    let mut out = Vec::with_capacity(86 + cipher.len());
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&4096u32.to_be_bytes());
+    out.push(as_public_raw.len() as u8);
+    out.extend_from_slice(&as_public_raw);
+    out.extend_from_slice(&cipher);
+    Some(out)
+}
+
+/// ผลการส่งหนึ่งครั้ง
+#[derive(Debug, PartialEq)]
+pub enum Sent {
+    Ok,
+    /// เครื่องนี้ยกเลิกแล้ว (ลบแอป/ปิดสิทธิ์) → ควรลบออกจากตาราง
+    Gone,
+    Failed,
+}
+
+/// ส่งข้อความ JSON {title, body, url} ไปยังเครื่องหนึ่ง
+pub async fn send(v: &Vapid, sub: &Sub, payload: &serde_json::Value) -> Result<Sent> {
+    let now_s = (Date::now().as_millis() / 1000) as u64;
+    let (Some(auth), Some(body)) =
+        (v.header(&sub.endpoint, now_s), encrypt(payload.to_string().as_bytes(), &sub.p256dh, &sub.auth))
+    else {
+        return Ok(Sent::Gone); // ข้อมูลเครื่องเสีย ใช้ต่อไม่ได้
+    };
+    let headers = Headers::new();
+    headers.set("Authorization", &auth)?;
+    headers.set("Content-Encoding", "aes128gcm")?;
+    headers.set("Content-Type", "application/octet-stream")?;
+    headers.set("TTL", "43200")?; // ถ้าเครื่องปิดอยู่ เก็บไว้ส่งได้ถึง 12 ชม.
+    headers.set("Urgency", "normal")?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post)
+        .with_headers(headers)
+        .with_body(Some(js_sys::Uint8Array::from(body.as_slice()).into()));
+    let req = Request::new_with_init(&sub.endpoint, &init)?;
+    let mut resp = Fetch::Request(req).send().await?;
+    Ok(match resp.status_code() {
+        200..=299 => Sent::Ok,
+        404 | 410 => Sent::Gone,
+        s => {
+            console_error!("push {s}: {}", resp.text().await.unwrap_or_default());
+            Sent::Failed
+        }
+    })
+}
+
+/// ลบเครื่องที่ใช้ไม่ได้แล้ว
+pub async fn forget(supa: &Supa, service: &str, endpoint: &str) {
+    let url = format!("{}/rest/v1/push_subscriptions?endpoint=eq.{}", supa.url, js_sys::encode_uri_component(endpoint));
+    let _ = supa.raw(Method::Delete, &url, service, service, None, None).await;
+}
+
+/// ข้อความเตือนให้จด (ภาษาตามที่ผู้ใช้ตั้ง)
+pub fn reminder(th: bool, name: &str) -> serde_json::Value {
+    let (title, body) = if th {
+        (
+            if name.is_empty() { "วันนี้ยังไม่ได้จดเลยนะ 🐷".to_string() } else { format!("{name} วันนี้ยังไม่ได้จดเลยนะ 🐷") },
+            "ใช้อะไรไปบ้าง? จดสั้นๆ ไม่ถึงนาที ให้สตรีคไม่ขาด",
+        )
+    } else {
+        (
+            if name.is_empty() { "Nothing logged today 🐷".to_string() } else { format!("{name}, nothing logged today 🐷") },
+            "Spent anything? A 10-second note keeps your streak alive.",
+        )
+    };
+    serde_json::json!({ "title": title, "body": body, "url": "/?tab=add" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aes_gcm::aead::Aead;
+
+    /// ลองเป็น "เครื่องผู้ใช้": สร้างกุญแจ, ให้เราเข้ารหัส, แล้วถอดรหัสกลับตามสเปกเอง
+    #[test]
+    fn encrypt_roundtrip() {
+        let ua = random_secret();
+        let ua_pub = raw_public(&ua.public_key());
+        let auth = [7u8; 16];
+        let out = encrypt(b"hello piggy", &B64.encode(&ua_pub), &B64.encode(auth)).unwrap();
+
+        let salt = &out[..16];
+        assert_eq!(u32::from_be_bytes(out[16..20].try_into().unwrap()), 4096);
+        assert_eq!(out[20], 65);
+        let as_pub = PublicKey::from_sec1_bytes(&out[21..86]).unwrap();
+        let shared = p256::ecdh::diffie_hellman(ua.to_nonzero_scalar(), as_pub.as_affine());
+        let mut info = b"WebPush: info\0".to_vec();
+        info.extend_from_slice(&ua_pub);
+        info.extend_from_slice(&out[21..86]);
+        let mut ikm = [0u8; 32];
+        Hkdf::<Sha256>::new(Some(&auth), shared.raw_secret_bytes()).expand(&info, &mut ikm).unwrap();
+        let hk = Hkdf::<Sha256>::new(Some(salt), &ikm);
+        let (mut cek, mut nonce) = ([0u8; 16], [0u8; 12]);
+        hk.expand(b"Content-Encoding: aes128gcm\0", &mut cek).unwrap();
+        hk.expand(b"Content-Encoding: nonce\0", &mut nonce).unwrap();
+        let plain = Aes128Gcm::new_from_slice(&cek).unwrap().decrypt(Nonce::from_slice(&nonce), &out[86..]).unwrap();
+        assert_eq!(&plain, b"hello piggy\x02");
+    }
+
+    #[test]
+    fn vapid_jwt_verifies() {
+        use p256::ecdsa::signature::Verifier;
+        let v = Vapid::from_secret(&random_secret());
+        let h = v.header("https://web.push.apple.com/abc/def", 1_000).unwrap();
+        let t = h.strip_prefix("vapid t=").unwrap().split(", k=").next().unwrap();
+        let parts: Vec<&str> = t.split('.').collect();
+        let claims: serde_json::Value = serde_json::from_slice(&B64.decode(parts[1]).unwrap()).unwrap();
+        assert_eq!(claims["aud"], "https://web.push.apple.com");
+        assert_eq!(claims["exp"], 1_000 + 43_200);
+        let sig = Signature::from_slice(&B64.decode(parts[2]).unwrap()).unwrap();
+        v.key.verifying_key().verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig).unwrap();
+        assert!(h.ends_with(&v.public_b64));
+    }
+}

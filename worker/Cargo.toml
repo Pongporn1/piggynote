@@ -1,0 +1,21 @@
+[package]
+name = "piggy-worker"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+piggy-core = { path = "../core" }
+worker = "0.9"
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+# Web Push: เข้ารหัสข้อความ + เซ็น VAPID (เขียนเองด้วย RustCrypto ทำงานบน wasm ได้)
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa", "std"] }
+hkdf = "0.12"
+sha2 = "0.10"
+aes-gcm = "0.10"
+base64 = "0.22"
+getrandom = { version = "0.2", features = ["js"] }

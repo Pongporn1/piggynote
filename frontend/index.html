@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <!-- viewport-fit=cover: ให้แอปเต็มจอ iPhone (มีระยะกันรอยบากใน style.css) -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>กระปุกจด · PiggyNote</title>
+
+  <!-- ให้ "เพิ่มไปยังหน้าจอโฮม" บน iPhone เปิดแบบเต็มจอเหมือนแอปจริง -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="กระปุกจด" />
+  <meta name="theme-color" content="#fffaf0" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#17141f" media="(prefers-color-scheme: dark)" />
+  <meta name="color-scheme" content="light dark" />
+  <script>
+    // ตั้งธีมก่อนหน้าเว็บวาด (กันจอกระพริบขาวตอนใช้ธีมมืด)
+    try {
+      var t = localStorage.getItem("piggynote.theme");
+      if (t === "\"dark\"" || t === "\"light\"") document.documentElement.setAttribute("data-theme", JSON.parse(t));
+    } catch (e) {}
+    // iPhone: กันการถ่างสองนิ้วซูม (แตะสองครั้งซูมกันด้วย CSS touch-action ใน style.css)
+    ["gesturestart", "gesturechange", "gestureend"].forEach(function (n) {
+      document.addEventListener(n, function (e) { e.preventDefault(); }, { passive: false });
+    });
+    document.addEventListener("touchmove", function (e) { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+
+    // iPhone จะแสดงสถานะ "กำลังกด" (:active ใน CSS) ก็ต่อเมื่อหน้าเว็บมีตัวฟัง touchstart
+    document.addEventListener("touchstart", function () {}, { passive: true });
+
+    // Service worker: เปิดแอปตอนไม่มีเน็ตได้ + รับแจ้งเตือน
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(function () {});
+
+    // สะพานให้โค้ด Rust เรียกใช้แจ้งเตือน (Rust เรียก window.piggyPush.*)
+    window.piggyPush = {
+      // "on" | "off" | "denied" | "install" (iPhone ต้องเพิ่มลงหน้าจอโฮมก่อน) | "unsupported"
+      status: async function () {
+        var ios = /iP(hone|ad|od)/.test(navigator.userAgent);
+        if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+          return ios && !navigator.standalone ? "install" : "unsupported";
+        }
+        if (Notification.permission === "denied") return "denied";
+        // รอ service worker ไม่เกิน 4 วินาที (ถ้าติดตั้งไม่สำเร็จ จะได้ไม่ค้าง)
+        var reg = await Promise.race([navigator.serviceWorker.ready, new Promise(function (r) { setTimeout(function () { r(null); }, 4000); })]);
+        if (!reg) return "unsupported";
+        return (await reg.pushManager.getSubscription()) ? "on" : "off";
+      },
+      // ต้องเรียกตรงจากการกดปุ่ม (iPhone บังคับ) — คืน subscription เป็น JSON
+      enable: async function (key) {
+        var perm = await Notification.requestPermission();
+        if (perm !== "granted") throw new Error(perm === "denied" ? "denied" : "dismissed");
+        var raw = atob(key.replace(/-/g, "+").replace(/_/g, "/"));
+        var bytes = new Uint8Array(raw.length);
+        for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        var reg = await navigator.serviceWorker.ready;
+        var sub = (await reg.pushManager.getSubscription()) ||
+          (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes }));
+        return JSON.stringify(sub.toJSON());
+      },
+      // คืน endpoint ที่ยกเลิก (หรือ null)
+      disable: async function () {
+        var reg = await navigator.serviceWorker.ready;
+        var sub = await reg.pushManager.getSubscription();
+        if (!sub) return null;
+        var ep = sub.endpoint;
+        await sub.unsubscribe();
+        return ep;
+      }
+    };
+
+    // บันทึกไฟล์: iPhone เปิดเมนูแชร์ (บันทึกลง "ไฟล์" / ส่ง LINE ได้) ส่วนคอมพิวเตอร์ดาวน์โหลดตรงๆ
+    window.piggySaveFile = async function (name, text, mime) {
+      var file = new File([text], name, { type: mime });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: name }); return "shared"; }
+        catch (e) { if (e && e.name === "AbortError") return "cancelled"; }
+      }
+      var url = URL.createObjectURL(file);
+      var a = document.createElement("a");
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+      return "downloaded";
+    };
+  </script>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" href="/icons/icon-192.png" />
+
+  <!-- ฟอนต์ลายมือภาษาไทย: Mali (ตัวหนังสือทั่วไป) + Sriracha (หัวข้อ) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Mali:wght@400;500;600;700&family=Sriracha&display=swap" rel="stylesheet" />
+
+  <!-- คำสั่งให้ Trunk: คัดลอกไฟล์ + คอมไพล์ Rust เป็น wasm -->
+  <link data-trunk rel="css" href="style.css" />
+  <link data-trunk rel="copy-file" href="public/manifest.webmanifest" />
+  <link data-trunk rel="copy-file" href="public/privacy.html" />
+  <link data-trunk rel="copy-file" href="public/sw.js" />
+  <link data-trunk rel="copy-dir" href="public/icons" />
+  <link data-trunk rel="rust" data-wasm-opt="z" />
+</head>
+<body>
+  <!-- ฟิลเตอร์และลายที่ทุกไอคอน/กราฟใช้ร่วมกัน -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <!-- #wob: บิดเส้นให้สั่นนิดๆ เหมือนวาดมือ -->
+      <filter id="wob" x="-10%" y="-10%" width="120%" height="120%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="2" seed="7" result="n" />
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="2.2" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+      <!-- #hatch: ลายเส้นเฉียงเหมือนแรเงาด้วยดินสอ -->
+      <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(40)">
+        <line x1="0" y1="0" x2="0" y2="6" stroke="#7a7396" stroke-width="1.2" opacity=".45" />
+      </pattern>
+    </defs>
+  </svg>
+</body>
+</html>
