@@ -460,7 +460,7 @@ pub fn HomePig() -> impl IntoView {
     let st = use_app();
     if use_context::<Current>().is_none() { return ().into_any() }
     view! {
-        <span class="home-pig" aria-hidden="true">{move || crate::cast::sticker(W::Pig, st.lang.get(), 68)}</span>
+        <span class="home-pig" aria-hidden="true">{move || crate::cast::sticker(W::Pig, st.lang.get(), 140)}</span>
     }
     .into_any()
 }

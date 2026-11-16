@@ -1442,8 +1442,8 @@ button.owl-pick { font-family: inherit; }
   font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
 }
 .balance-card > .huge.balance-long { font-size: clamp(1.65rem, 7.4vw, 2.7rem); }
-.balance-card .home-pig { right: 10px; top: -26px; opacity: 1; }
-.balance-card .home-pig > .buddy-pic { width: 120px; }
+.balance-card .home-pig { right: -6px; top: -38px; opacity: 1; }
+.balance-card .home-pig > .buddy-pic { --bd: 140px !important; width: 140px; }
 .balance-card .home-pig * { animation: none !important; }
 .balance-card > .habit-row {
   margin-top: 14px; padding: 10px 0; border: 0; background: transparent;
@@ -1482,5 +1482,6 @@ button.owl-pick { font-family: inherit; }
 }
 @media (max-width: 360px) {
   .balance-card > .huge { padding-right: 0; font-size: 2.65rem; }
-  .balance-card .home-pig { top: -26px; right: 6px; }
+  .balance-card .home-pig { top: -32px; right: -6px; }
+  .balance-card .home-pig > .buddy-pic { --bd: 120px !important; width: 120px; }
 }

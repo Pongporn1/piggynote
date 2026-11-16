@@ -2,7 +2,7 @@
 // 1) เก็บไฟล์ของแอปไว้ในเครื่อง → เปิดแอปได้แม้ไม่มีเน็ต
 // 2) รับแจ้งเตือน (push) แล้วแสดงบนจอ + กดแล้วเปิดแอปไปหน้าที่ถูกต้อง
 
-const CACHE = "piggynote-v2";
+const CACHE = "piggynote-v3";
 
 self.addEventListener("install", (e) => {
   self.skipWaiting();
@@ -53,7 +53,9 @@ self.addEventListener("fetch", (e) => {
       c.match(req).then((hit) => {
         const update = fetch(req)
           .then((r) => {
-            if (r.ok || r.type === "opaque") c.put(req, r.clone());
+            const ct = r.headers.get("content-type") || "";
+            const spaFallback = url.origin === location.origin && ct.includes("text/html");
+            if ((r.ok || r.type === "opaque") && !spaFallback) c.put(req, r.clone());
             return r;
           })
           .catch(() => hit);
