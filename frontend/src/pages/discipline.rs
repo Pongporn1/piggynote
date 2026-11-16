@@ -87,7 +87,7 @@ pub fn DisciplinePage() -> impl IntoView {
     };
 
     view! {
-        <SubHeader th="วินัยการเงิน" en="Money habits" icon="flame" color="#ffb27a"/>
+        <SubHeader th="วินัยการเงิน" en="Money habits" icon="flame" color="#ffb27a" buddy=crate::cast::Who::Shiba/>
 
         // ── สตรีค + หมู + เหรียญ ──
         {move || {

@@ -17,14 +17,19 @@
 <h2>เราเก็บข้อมูลอะไร</h2>
 <ul>
   <li>เมื่อคุณเข้าสู่ระบบด้วย Google เราได้รับเพียง <b>อีเมล ชื่อ และรูปโปรไฟล์</b> เพื่อระบุว่าเป็นบัญชีของคุณ</li>
+  <li>ข้อมูลที่คุณเลือกกรอกเพิ่ม: รายจ่ายที่วางแผนล่วงหน้า และ "เกี่ยวกับฉัน" (เรียน/ทำงาน ที่อยู่ รายได้ต่อเดือนโดยประมาณ) — ใช้เพื่อทำนายเงินของคุณเท่านั้น และเวลาที่จดแต่ละรายการ (ใช้ดูว่าปกติใช้เงินช่วงไหนของวัน)</li>
   <li>ข้อมูลที่คุณบันทึกเอง: รายรับ รายจ่าย หมวดหมู่ โน้ต วันที่ ยอดเงินตั้งต้น วันเป้าหมาย งบต่อวัน ชื่อเล่น และภาษาที่เลือก</li>
 </ul>
 
 <h2>เราใช้ข้อมูลอย่างไร</h2>
 <p>ใช้เพื่อแสดงเงินคงเหลือ พยากรณ์วันที่เงินจะหมด และสถิติการใช้เงินให้คุณเท่านั้น เราไม่ขาย ไม่แชร์ และไม่ใช้ข้อมูลของคุณเพื่อโฆษณา</p>
 
+<h2>รูปโปรไฟล์</h2>
+<p>ถ้าคุณตั้งรูปโปรไฟล์ รูปจะถูกย่อในเครื่องของคุณก่อน แล้วเก็บไว้ในที่เก็บไฟล์ของ Cloudflare (R2) รูปไม่มีลิงก์สาธารณะ เปิดได้เฉพาะบัญชีของคุณ และลบได้ที่ ตั้งค่า → ลบรูป หรือลบพร้อมข้อมูลทั้งหมด</p>
+
 <h2>การใช้ AI</h2>
-<p>แอปใช้ AI ของ Cloudflare (Workers AI) ใน 2 กรณี: <b>อ่านรูปใบเสร็จ</b> (รูปถูกใช้ครั้งเดียวแล้วทิ้ง ไม่เก็บ) และ <b>เขียนสรุปการใช้เงินรายสัปดาห์</b> โดยส่งเฉพาะตัวเลขสรุปของสัปดาห์นั้น (ยอดรวม หมวด และโน้ตของรายการที่ซื้อบ่อย) ไม่ส่งอีเมลหรือชื่อบัญชี สรุปที่ได้เก็บไว้ในบัญชีของคุณและลบได้พร้อมข้อมูลอื่น</p>
+<p>แอปใช้ AI ของ Cloudflare (Workers AI) ใน 2 กรณี: <b>อ่านรูปใบเสร็จ</b> (รูปถูกใช้ครั้งเดียวแล้วทิ้ง ไม่เก็บ) และ <b>เขียนสรุปการใช้เงินรายสัปดาห์</b> โดยส่งเฉพาะตัวเลขสรุปของสัปดาห์นั้น (ยอดรวม หมวด โน้ตของรายการที่ซื้อบ่อย และถ้ากรอก "เกี่ยวกับฉัน" ไว้ จะส่งแค่ว่าเรียน/ทำงาน และอยู่หอ/บ้าน — ไม่ส่งรายได้) ไม่ส่งอีเมลหรือชื่อบัญชี สรุปที่ได้เก็บไว้ในบัญชีของคุณและลบได้พร้อมข้อมูลอื่น</p>
+<p><b>แชตกับแม่หมอเหมียว:</b> เมื่อคุณพิมพ์ถาม แอปจะส่งคำถาม ข้อความก่อนหน้าในแชตไม่เกิน 6 ข้อความ และ <b>ตัวเลขสรุป</b> ที่แอปคิดไว้ในเครื่อง (ยอดรายจ่าย/รายรับรวมของวันนี้ 7 วัน เดือนนี้และเดือนก่อน ยอดต่อหมวด ชื่อรายการที่ซื้อบ่อยพร้อมยอดรวม เงินคงเหลือ วันที่คาดว่าเงินจะพอใช้ งบวันนี้ ชื่อเล่นที่ตั้งไว้ เพื่อให้เรียกชื่อคุณได้ และอาชีพ/ที่อยู่ถ้ากรอกไว้) ไปให้ Workers AI เรียบเรียงคำตอบ ไม่ส่งรายการดิบทีละรายการ ไม่ส่งอีเมลหรือชื่อบัญชี บทสนทนาไม่ถูกเก็บบนเซิร์ฟเวอร์ (อยู่ในหน้าแอปจนกว่าจะปิดแอปหรือกด "เริ่มใหม่") และ AI แก้ไขหรือลบข้อมูลของคุณไม่ได้</p>
 
 <h2>เก็บไว้ที่ไหน</h2>
 <p>ข้อมูลเก็บในฐานข้อมูล Supabase และส่งผ่าน Cloudflare Workers โดยเข้ารหัส HTTPS ระบบ Row Level Security ทำให้แต่ละบัญชีเห็นได้เฉพาะข้อมูลของตัวเอง</p>
@@ -37,7 +42,9 @@
 <p>Last updated: 15 November 2026</p>
 <p><b>What we collect:</b> when you sign in with Google we receive only your email, name and profile picture to identify your account, plus the entries and settings you save yourself (income, expenses, categories, notes, dates, balance, goal date, daily budget, nickname, language).</p>
 <p><b>How we use it:</b> only to show your balance, forecast and spending stats to you. We never sell or share your data or use it for advertising.</p>
-<p><b>AI:</b> the app uses Cloudflare Workers AI to read receipt photos (used once, never stored) and to write your weekly spending summary from that week's summary figures (totals, categories and notes of frequent purchases — never your email or account name). Summaries are stored in your account and are deleted with the rest of your data.</p>
+<p><b>Profile picture:</b> if you set one, it is resized on your device and stored in Cloudflare R2. It has no public link, only your account can load it, and you can remove it in Settings or by deleting all data.</p>
+<p><b>AI:</b> the app uses Cloudflare Workers AI to read receipt photos (used once, never stored) and to write your weekly spending summary from that week's summary figures (totals, categories, notes of frequent purchases and, if you filled in "About me", only your occupation and living situation — never your income, email or account name). Summaries are stored in your account and are deleted with the rest of your data.</p>
+<p><b>Chat with Madam Meow:</b> when you type a question, the app sends the question, up to 6 previous chat messages, and <b>summary figures</b> computed on your device (spending and income totals for today, 7 days, this and last month; totals per category; frequently bought item names with totals; current balance; forecast run-out date; today's budget; your nickname so it can address you by name; and occupation/living if you filled them in) to Workers AI to phrase a reply. Individual entries, your email and account name are not sent. Chats are not stored on the server (they stay in the app until you close it or tap "New chat"), and the AI cannot change or delete your data.</p>
 <p><b>Where it is stored:</b> in a Supabase database, accessed through Cloudflare Workers over HTTPS. Row Level Security ensures each account can only access its own data.</p>
 <p><b>Deleting your data:</b> use <b>Settings → Delete all data</b> in the app to permanently remove everything.</p>
 

@@ -10,7 +10,7 @@ use crate::state::{use_app, Modal, Theme};
 use chrono::NaiveDate;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use piggy_core::{budget, category, discipline, plan};
+use piggy_core::{budget, category, discipline};
 use piggy_core::{Kind, Profile};
 
 #[component]
@@ -22,7 +22,7 @@ pub fn SettingsPage() -> impl IntoView {
     // ค่าเริ่มต้นของฟอร์ม = ค่าปัจจุบัน
     let loans_now = st.loans.get_untracked();
     let balance = RwSignal::new(fmt_num(
-        budget::balance(&p, &st.txs.get_untracked()) + plan::loans_cash_effect(&loans_now) - discipline::savings_total(&p.discipline),
+        piggy_core::cash::balance_as_of(&p, &st.txs.get_untracked(), &loans_now, discipline::savings_total(&p.discipline), i18n::today()),
     ));
     let reminders = RwSignal::new(p.email_reminders.unwrap_or(true));
     let goal = RwSignal::new(p.goal_date.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default());
@@ -52,9 +52,8 @@ pub fn SettingsPage() -> impl IntoView {
         let current = st.profile.get_untracked().unwrap_or_default();
         let p = Profile {
             // เงินในมือ = ยอดตั้งต้น + รายรับ − รายจ่าย + ผลของยืม/ให้ยืม → ย้อนหายอดตั้งต้น
-            start_balance: budget::start_balance_for(
-                b - plan::loans_cash_effect(&st.loans.get_untracked()) + discipline::savings_total(&current.discipline),
-                &st.txs.get_untracked(),
+            start_balance: piggy_core::cash::start_balance_for(
+                b, &st.txs.get_untracked(), &st.loans.get_untracked(), discipline::savings_total(&current.discipline), i18n::today(),
             ),
             goal_date: NaiveDate::parse_from_str(&goal.get_untracked(), "%Y-%m-%d").ok(),
             daily_budget,
@@ -113,6 +112,7 @@ pub fn SettingsPage() -> impl IntoView {
     let email = move || st.session.with(|s| s.as_ref().and_then(|s| s.email.clone())).unwrap_or_default();
 
     view! {
+        <ProfileCard/>
         <div class="card tape">
             <h3 class="hand">{move || tr(st.lang.get(), "เงินและเป้าหมาย", "Money & goal")}</h3>
             <label>{move || tr(st.lang.get(), "ตอนนี้มีเงินเท่าไหร่", "Current balance")}</label>
@@ -164,6 +164,8 @@ pub fn SettingsPage() -> impl IntoView {
             </div>
         </div>
 
+        <AboutCard/>
+        <crate::cast::TeamCard/>
         <PushCard/>
         <QuickLinkCard/>
 
@@ -337,5 +339,126 @@ fn QuickLinkCard() -> impl IntoView {
                 <li>{move || tr(st.lang.get(), "คำสั่งลัดจะเปิดใน Safari — ล็อกอินใน Safari ไว้ครั้งเดียวก็พอ", "Shortcuts open Safari — sign in there once")}</li>
             </ol>
         </details>
+    }
+}
+
+/// การ์ดโปรไฟล์: รูป + ชื่อ — แตะรูปเพื่อเลือกรูปใหม่ (ย่อในเครื่องก่อน แล้วอัปโหลดไปเก็บบน Cloudflare)
+#[component]
+fn ProfileCard() -> impl IntoView {
+    use wasm_bindgen::JsCast;
+    let st = use_app();
+    let busy = RwSignal::new(false);
+    let pick = move |e: leptos::ev::Event| {
+        let Some(input) = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+        let file = input.files().and_then(|f| f.get(0));
+        input.set_value(""); // ล้างค่า จะได้เลือกไฟล์เดิมซ้ำได้
+        let Some(file) = file else { return };
+        busy.set(true);
+        spawn_local(async move {
+            let l = st.lang.get_untracked();
+            // ตัดจัตุรัสตรงกลาง ย่อเหลือ 320 พิกเซล (คมพอสำหรับจอมือถือ ไฟล์ราว 30 KB)
+            match crate::img::square_jpeg(&file, 320.0, 0.85).await {
+                Ok(image) => match api::upload_avatar(st, image).await {
+                    Ok(_) => st.notify(tr(l, "เปลี่ยนรูปโปรไฟล์แล้ว", "Profile picture updated")),
+                    Err(e) if e == "offline" => st.notify(tr(l, "ไม่มีเน็ต ลองใหม่อีกครั้งเมื่อออนไลน์", "You're offline — try again later")),
+                    Err(e) => st.notify(e),
+                },
+                Err(_) => st.notify(tr(l, "เปิดรูปนี้ไม่ได้ ลองรูปอื่น", "Couldn't open that image — try another")),
+            }
+            busy.set(false);
+        });
+    };
+    let remove = move |_| {
+        busy.set(true);
+        spawn_local(async move {
+            match api::delete_avatar(st).await {
+                Ok(_) => st.notify(tr(st.lang.get_untracked(), "ลบรูปแล้ว", "Picture removed")),
+                Err(e) => st.notify(e),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <div class="card profile-card">
+            <label class="avatar-pick" class:busy=move || busy.get()>
+                <input type="file" accept="image/*" class="hidden-input" disabled=move || busy.get() on:change=pick/>
+                <span class="avatar big">
+                    {move || match st.avatar.get() {
+                        Some(src) => view! { <img src=src alt=""/> }.into_any(),
+                        None => view! { <span inner_html=icons::svg("pig-happy", 60, "#ffc2d1")></span> }.into_any(),
+                    }}
+                </span>
+                <span class="avatar-badge" inner_html=icons::svg("camera", 22, "#b5dcf7")></span>
+            </label>
+            <div class="profile-text">
+                <b class="hand">{move || {
+                    let l = st.lang.get();
+                    st.profile.with(|p| p.as_ref().and_then(|p| p.nickname.clone())).unwrap_or_else(|| tr(l, "โปรไฟล์ของฉัน", "My profile").to_string())
+                }}</b>
+                <small class="muted">{move || if busy.get() {
+                    tr(st.lang.get(), "กำลังบันทึก…", "Saving…")
+                } else {
+                    tr(st.lang.get(), "แตะรูปเพื่อเปลี่ยนรูปโปรไฟล์", "Tap the picture to change it")
+                }}</small>
+                <Show when=move || st.avatar.with(|a| a.is_some())>
+                    <button class="link-btn" disabled=move || busy.get() on:click=remove>{move || tr(st.lang.get(), "ลบรูป", "Remove picture")}</button>
+                </Show>
+            </div>
+        </div>
+    }
+}
+
+/// การ์ด "เกี่ยวกับฉัน": ข้อมูลสั้นๆ ที่ช่วยให้สมองหมูทำนายได้ตั้งแต่วันแรกๆ — ทุกช่องไม่บังคับ บันทึกทันทีที่เลือก
+#[component]
+fn AboutCard() -> impl IntoView {
+    let st = use_app();
+    let about = move || st.profile.with(|p| p.as_ref().map(|p| p.discipline.about.clone()).unwrap_or_default());
+    let income = RwSignal::new(about().monthly_income.map(|v| v.to_string()).unwrap_or_default());
+    // ปุ่มตัวเลือกหนึ่งแถว: กดซ้ำที่อันเดิม = ยกเลิกการเลือก
+    let choice = move |options: &'static [(&'static str, &'static str, &'static str)], is_job: bool| {
+        options.iter().map(|(id, th, en)| {
+            let id = *id;
+            let on = move || { let a = about(); (if is_job { a.occupation } else { a.living }).as_deref() == Some(id) };
+            view! {
+                <button class="chip" class:on=on on:click=move |_| {
+                    let was = on();
+                    st.update_discipline(move |d| {
+                        let slot = if is_job { &mut d.about.occupation } else { &mut d.about.living };
+                        *slot = (!was).then(|| id.to_string());
+                    });
+                }>{move || tr(st.lang.get(), th, en)}</button>
+            }
+        }).collect_view()
+    };
+    let save_income = move |_| {
+        let l = st.lang.get_untracked();
+        let raw = income.get_untracked();
+        let v = if raw.trim().is_empty() { None } else {
+            match raw.trim().replace(',', "").parse::<f64>() {
+                Ok(v) if v > 0.0 && v <= 100_000_000.0 => Some(v),
+                _ => { st.notify(tr(l, "จำนวนเงินไม่ถูกต้อง", "Invalid amount")); return; }
+            }
+        };
+        st.update_discipline(move |d| d.about.monthly_income = v);
+        st.notify(tr(l, "บันทึกแล้ว", "Saved"));
+    };
+    view! {
+        <div class="card about-card">
+            <h3 class="hand">{move || tr(st.lang.get(), "เกี่ยวกับฉัน", "About me")}</h3>
+            <p class="muted small">{move || tr(st.lang.get(),
+                "ไม่บังคับ — ช่วยให้สมองหมูทำนายได้ดีขึ้นในช่วงแรกที่ข้อมูลยังน้อย และให้คำแนะนำตรงกับชีวิตคุณ",
+                "Optional — helps Piggy Brain forecast while data is still thin, and tailor its advice")}</p>
+            <label>{move || tr(st.lang.get(), "ตอนนี้ฉัน", "Right now I'm")}</label>
+            <div class="chips">{choice(&[("student", "เรียนอยู่", "A student"), ("employee", "ทำงานประจำ", "Employed"), ("freelance", "ฟรีแลนซ์", "Freelance"), ("other", "อื่นๆ", "Other")], true)}</div>
+            <label>{move || tr(st.lang.get(), "ที่อยู่", "I live")}</label>
+            <div class="chips">{choice(&[("dorm", "หอ / เช่า", "Renting"), ("family", "กับครอบครัว", "With family"), ("own", "บ้านตัวเอง", "My own place")], false)}</div>
+            <label>{move || tr(st.lang.get(), "เงินที่ได้ใช้ต่อเดือนโดยประมาณ", "Roughly what I get per month")}</label>
+            <div class="row">
+                <div class="money-input grow"><span>"฿"</span>
+                    <input type="number" inputmode="decimal" placeholder="—" prop:value=move || income.get() on:input=move |e| income.set(event_target_value(&e))/>
+                </div>
+                <button class="btn inline" on:click=save_income>{move || tr(st.lang.get(), "บันทึก", "Save")}</button>
+            </div>
+        </div>
     }
 }

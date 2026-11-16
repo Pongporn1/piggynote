@@ -30,6 +30,45 @@ pub struct Discipline {
     pub history: Vec<ChallengeResult>,
     #[serde(default)]
     pub wishlist: Vec<Wish>,
+    /// รายจ่ายก้อนที่รู้ล่วงหน้า (ทริป ของขวัญ ค่าเทอม) — สมองหักไว้ในคำทำนายตามวันที่
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planned: Vec<Planned>,
+    /// ข้อมูลเกี่ยวกับตัวผู้ใช้ (กรอกหรือไม่ก็ได้) — ช่วยทำนายช่วงแรกที่ข้อมูลยังน้อย
+    #[serde(default, skip_serializing_if = "About::is_empty")]
+    pub about: About,
+}
+
+/// รายจ่ายครั้งเดียวที่รู้ล่วงหน้าว่าจะเกิดวันไหน
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Planned {
+    pub id: String,
+    pub name: String,
+    pub amount: f64,
+    pub date: NaiveDate,
+    pub category: String,
+}
+
+/// ข้อมูลเกี่ยวกับตัวผู้ใช้ — ทุกช่องไม่บังคับ
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct About {
+    /// "student" | "employee" | "freelance" | "other"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occupation: Option<String>,
+    /// "dorm" (หอ/เช่า) | "family" (อยู่กับครอบครัว) | "own" (บ้านตัวเอง)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub living: Option<String>,
+    /// รายได้/เงินที่ได้ใช้ต่อเดือนโดยประมาณ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly_income: Option<f64>,
+}
+
+pub const OCCUPATIONS: [&str; 4] = ["student", "employee", "freelance", "other"];
+pub const LIVINGS: [&str; 3] = ["dorm", "family", "own"];
+
+impl About {
+    pub fn is_empty(&self) -> bool {
+        self.occupation.is_none() && self.living.is_none() && self.monthly_income.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122,6 +161,18 @@ pub fn validate(d: &Discipline) -> Result<(), &'static str> {
     }
     if d.wishlist.iter().any(|w| !ok_name(&w.name) || !ok_money(w.price) || w.id.len() > 40) {
         return Err("invalid wish");
+    }
+    if d.planned.len() > 40
+        || d.planned.iter().any(|p| !ok_name(&p.name) || !ok_money(p.amount) || p.amount == 0.0 || p.id.len() > 40 || crate::category::find(Kind::Expense, &p.category).is_none())
+    {
+        return Err("invalid planned expense");
+    }
+    let a = &d.about;
+    if a.occupation.as_deref().is_some_and(|o| !OCCUPATIONS.contains(&o))
+        || a.living.as_deref().is_some_and(|o| !LIVINGS.contains(&o))
+        || a.monthly_income.is_some_and(|m| !ok_money(m))
+    {
+        return Err("invalid about info");
     }
     if let Some(c) = &d.challenge {
         if !ok_money(c.target) || c.category.as_deref().is_some_and(|x| crate::category::find(Kind::Expense, x).is_none()) {

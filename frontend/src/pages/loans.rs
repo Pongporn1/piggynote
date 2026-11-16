@@ -117,7 +117,7 @@ pub fn LoansPage() -> impl IntoView {
     };
 
     view! {
-        <SubHeader th="ยืม / ให้ยืม" en="Borrow / Lend" icon="loan" color=PINK/>
+        <SubHeader th="ยืม / ให้ยืม" en="Borrow / Lend" icon="loan" color=PINK buddy=crate::cast::Who::Fox/>
 
         {move || {
             let l = st.lang.get();

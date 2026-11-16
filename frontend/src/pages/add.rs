@@ -104,6 +104,7 @@ pub fn AddPage() -> impl IntoView {
     };
 
     view! {
+        <crate::cast::Buddy who=crate::cast::Who::Rabbit/>
         <button class="scan-cta" on:click=move |_| st.tab.set(Tab::Scan)>
             <span inner_html=icons::svg("camera", 30, "#b5dcf7")></span>
             {move || tr(st.lang.get(), "มีใบเสร็จ? ถ่ายรูปให้แอปจดให้", "Got receipts? Snap them instead")}

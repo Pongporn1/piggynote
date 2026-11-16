@@ -73,7 +73,7 @@ pub fn WishlistPage() -> impl IntoView {
     };
 
     view! {
-        <SubHeader th="พักก่อนซื้อ" en="Wait before buying" icon="hourglass" color=PINK/>
+        <SubHeader th="พักก่อนซื้อ" en="Wait before buying" icon="hourglass" color=PINK buddy=crate::cast::Who::Sloth/>
         <p class="muted small">{move || tr(st.lang.get(),
             "อยากได้อะไร จดไว้ก่อน รอ 24 ชั่วโมงแล้วค่อยตัดสินใจ ส่วนใหญ่พอผ่านไปจะไม่อยากได้แล้ว",
             "Park anything you want to buy. After 24 hours, decide — most cravings fade")}</p>

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 /// จำนวนวันย้อนหลังที่ใช้หาค่าเฉลี่ยสำหรับพยากรณ์ (ใช้ล่าสุดจะแม่นกว่าใช้ทั้งหมด)
 pub const FORECAST_WINDOW_DAYS: i64 = 14;
 
-/// เงินคงเหลือตอนนี้ = ยอดตั้งต้น + รายรับ − รายจ่าย
+/// All-entry ledger total (including future entries). For cash now use cash::balance_as_of.
 pub fn balance(profile: &Profile, txs: &[Tx]) -> f64 {
     profile.start_balance + net(txs)
 }
@@ -121,9 +121,7 @@ pub fn goal_plan(balance: f64, spent_today: f64, today: NaiveDate, goal: NaiveDa
     if goal < today {
         return None;
     }
-    let days = (goal - today).num_days() + 1;
-    let per_day = ((balance + spent_today) / days as f64).max(0.0);
-    Some(GoalPlan { days, per_day, left_today: per_day - spent_today })
+    Some(crate::cash::Schedule::new(balance, today, goal, &[], &[], &[], &[]).allowance(spent_today))
 }
 
 /// ช่วงเวลาของหน้าสถิติ

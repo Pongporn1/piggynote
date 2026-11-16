@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 [dependencies]
 piggy-core = { path = "../core" }
 worker = "0.9"
+futures-util = "0.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }

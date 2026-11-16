@@ -19,6 +19,7 @@ const CACHE_KEY: &str = "piggynote.cache";
 const CONFIG_KEY: &str = "piggynote.config";
 const QUEUE_KEY: &str = "piggynote.queue";
 const BRAIN_KEY: &str = "piggynote.brain";
+const AVATAR_KEY: &str = "piggynote.avatar";
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Config {
@@ -113,6 +114,7 @@ pub fn clear_local() {
     LocalStorage::delete(CACHE_KEY);
     LocalStorage::delete(QUEUE_KEY);
     LocalStorage::delete(BRAIN_KEY);
+    LocalStorage::delete(AVATAR_KEY);
 }
 pub fn load_cache() -> Option<Cache> {
     LocalStorage::get(CACHE_KEY).ok()
@@ -213,6 +215,8 @@ pub async fn logout(st: AppState) {
     }
     clear_local();
     st.session.set(None);
+    st.avatar.set(None);
+    st.weeks.set(Vec::new());
     st.profile.set(None);
     st.txs.set(Vec::new());
     st.recurring.set(Vec::new());
@@ -306,6 +310,23 @@ pub async fn fetch_txs(st: AppState) -> Result<Vec<Tx>, String> {
 pub async fn add_tx(st: AppState, tx: &NewTx) -> Result<Tx, String> {
     call(st, M::Post, "/api/transactions", to_json(tx)?).await
 }
+/// แก้ไขรายการ — รายการที่ยังรอส่ง (จดตอนไม่มีเน็ต) แก้ในคิวในเครื่อง
+pub async fn update_tx(st: AppState, id: &str, tx: &NewTx) -> Result<Tx, String> {
+    if id.starts_with(LOCAL_PREFIX) {
+        let mut q = load_queue();
+        let item = q.iter_mut().find(|t| t.id == id).ok_or_else(|| "not found".to_string())?;
+        item.kind = tx.kind;
+        item.amount = (tx.amount * 100.0).round() / 100.0;
+        item.category = tx.category.clone();
+        item.note = tx.note.clone();
+        item.date = tx.date;
+        let out = item.clone();
+        save_queue(&q);
+        return Ok(out);
+    }
+    call(st, M::Patch, &format!("/api/transactions/{id}"), to_json(tx)?).await
+}
+
 pub async fn delete_tx(st: AppState, id: &str) -> Result<(), String> {
     // รายการที่ยังรอส่ง (จดตอนไม่มีเน็ต) → ลบจากคิวในเครื่องอย่างเดียว
     if id.starts_with(LOCAL_PREFIX) {
@@ -440,6 +461,67 @@ pub async fn push_test(st: AppState) -> Result<usize, String> {
     call::<R>(st, M::Post, &path, None).await.map(|r| r.sent)
 }
 
+// ───────────────────────── รูปโปรไฟล์ ─────────────────────────
+//
+// รูปจริงอยู่บน Cloudflare R2 — ในเครื่องเก็บสำเนาไว้ (เปิดแอปแล้วเห็นทันที และใช้ได้ตอนไม่มีเน็ต)
+// พร้อม etag = "ลายนิ้วมือ" ของรูป ไว้ถามเซิร์ฟเวอร์ว่า "รูปเปลี่ยนไหม" โดยไม่ต้องโหลดรูปซ้ำ
+
+#[derive(Serialize, Deserialize)]
+struct AvatarCache {
+    etag: String,
+    image: String,
+}
+
+pub fn load_avatar() -> Option<String> {
+    LocalStorage::get::<AvatarCache>(AVATAR_KEY).ok().map(|c| c.image)
+}
+
+/// เช็กกับเซิร์ฟเวอร์ว่ารูปเปลี่ยนไหม (เช่น เปลี่ยนจากอีกเครื่อง) แล้วอัปเดตสำเนาในเครื่อง
+pub async fn sync_avatar(st: AppState) {
+    #[derive(Deserialize)]
+    struct R {
+        #[serde(default)]
+        none: bool,
+        #[serde(default)]
+        etag: Option<String>,
+        #[serde(default)]
+        image: Option<String>,
+    }
+    let have = LocalStorage::get::<AvatarCache>(AVATAR_KEY).map(|c| c.etag).unwrap_or_default();
+    let path = format!("/api/avatar?have={}", js_sys::encode_uri_component(&have));
+    let Ok(r) = call::<R>(st, M::Get, &path, None).await else { return };
+    if r.none {
+        LocalStorage::delete(AVATAR_KEY);
+        st.avatar.set(None);
+    } else if let (Some(etag), Some(image)) = (r.etag, r.image) {
+        // รับเฉพาะรูป JPEG แบบ data URL (กันค่าแปลกปลอมไปโผล่ใน <img>)
+        if image.starts_with("data:image/jpeg;base64,") {
+            let _ = LocalStorage::set(AVATAR_KEY, &AvatarCache { etag, image: image.clone() });
+            st.avatar.set(Some(image));
+        }
+    } // ไม่งั้น = unchanged ใช้ของเดิม
+}
+
+/// อัปโหลดรูปใหม่ (data URL ที่ย่อแล้ว)
+pub async fn upload_avatar(st: AppState, image: String) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct R {
+        etag: String,
+    }
+    let body = serde_json::json!({ "image": image }).to_string();
+    let r: R = call(st, M::Post, "/api/avatar", Some(body)).await?;
+    let _ = LocalStorage::set(AVATAR_KEY, &AvatarCache { etag: r.etag, image: image.clone() });
+    st.avatar.set(Some(image));
+    Ok(())
+}
+
+pub async fn delete_avatar(st: AppState) -> Result<(), String> {
+    authed(st, M::Delete, "/api/avatar", None).await?;
+    LocalStorage::delete(AVATAR_KEY);
+    st.avatar.set(None);
+    Ok(())
+}
+
 // ───────────────────────── สมองหมู: สรุปรายสัปดาห์ ─────────────────────────
 
 /// สรุปหนึ่งสัปดาห์ที่เซิร์ฟเวอร์คำนวณและเก็บไว้ (ตัวเลข + คำแนะนำจาก AI)
@@ -572,6 +654,7 @@ async fn reload_inner(st: AppState) {
             st.phase.set(Phase::Ready);
             // สมองหมู: ทำเบื้องหลัง ไม่ให้หน้าจอรอ (AI ใช้เวลาหลายวินาที)
             leptos::task::spawn_local(sync_brain(st));
+            leptos::task::spawn_local(sync_avatar(st));
             let lang = st.lang.get_untracked();
             if added > 0 {
                 st.notify(match lang {
@@ -596,4 +679,17 @@ async fn reload_inner(st: AppState) {
             }
         }
     }
+}
+
+/// The endpoint interprets a question only. Transactions stay on the device.
+pub async fn interpret_question(st: AppState, question: &str) -> Result<piggy_core::ask::Intent, String> {
+    call(st, M::Post, "/api/ask/interpret", to_json(&serde_json::json!({"question":question}))?).await
+}
+
+/// คุยกับแม่หมอเหมียว: ส่งคำถาม + สรุปตัวเลข (ไม่ใช่รายการดิบ) ให้ AI ตอบเป็นภาษาคน
+pub async fn chat(st: AppState, body: &serde_json::Value) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Reply { reply: String }
+    let r: Reply = call(st, M::Post, "/api/ask/chat", to_json(body)?).await?;
+    Ok(r.reply)
 }

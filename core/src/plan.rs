@@ -2,6 +2,7 @@
 //!
 //! ต่อยอดจาก budget.rs — budget.rs ดู "อดีต" (ใช้ไปเท่าไหร่) ส่วนไฟล์นี้ดู "อนาคต"
 
+use crate::discipline::Planned;
 use crate::model::{Kind, Loan, LoanDir, Recurring, Tx};
 use chrono::{Datelike, Duration, NaiveDate};
 use std::collections::HashMap;
@@ -144,20 +145,9 @@ pub enum Projection {
 }
 
 /// เงินก้อนที่รู้ล่วงหน้าว่าจะเข้า/ออกในแต่ละวันระหว่าง (today, horizon]:
-/// รายรับประจำ (+), รายจ่ายประจำ (−), หนี้ที่ต้องคืน (−)
-pub fn cash_events(recs: &[Recurring], loans: &[Loan], today: NaiveDate, horizon: NaiveDate) -> HashMap<NaiveDate, f64> {
-    let mut events: HashMap<NaiveDate, f64> = HashMap::new();
-    for (d, a) in upcoming(recs, today, horizon) {
-        *events.entry(d).or_default() += a;
-    }
-    for l in loans.iter().filter(|l| !l.settled && l.direction == LoanDir::Borrow) {
-        if let Some(d) = l.due_date {
-            // หนี้ที่เลยกำหนดแล้ว ถือว่าต้องคืนพรุ่งนี้
-            let d = d.max(today + Duration::days(1));
-            *events.entry(d).or_default() -= l.outstanding();
-        }
-    }
-    events
+/// รายรับประจำ (+), รายจ่ายประจำ (−), หนี้ที่ต้องคืน (−), รายจ่ายก้อนที่วางแผนไว้ (−)
+pub fn cash_events(recs: &[Recurring], loans: &[Loan], planned: &[Planned], today: NaiveDate, horizon: NaiveDate) -> HashMap<NaiveDate, f64> {
+    crate::cash::Schedule::new(0.0, today, horizon, &[], recs, loans, planned).events().collect()
 }
 
 /// จำลองทีละวัน: หักค่าใช้จ่ายเฉลี่ย, บวกรายรับ/หักรายจ่ายประจำตามวัน, หักหนี้ที่ต้องคืนตามวันนัด
@@ -168,31 +158,12 @@ pub fn project(
     today: NaiveDate,
     recs: &[Recurring],
     loans: &[Loan],
+    planned: &[Planned],
     horizon_days: i64,
 ) -> Projection {
-    if balance <= 0.0 {
-        return Projection::Broke;
-    }
-    let Some(per_day) = per_day.filter(|p| *p > 0.0) else {
-        return Projection::NeedData;
-    };
-    let horizon = today + Duration::days(horizon_days);
-    let events = cash_events(recs, loans, today, horizon);
-    // เงินคงเหลือตอนนี้หักของวันนี้ไปแล้ว → เริ่มจำลองจากพรุ่งนี้
-    let mut money = balance;
-    let mut day = today;
-    loop {
-        let next = day + Duration::days(1);
-        if next > horizon {
-            return Projection::Beyond { horizon };
-        }
-        money += events.get(&next).copied().unwrap_or(0.0);
-        money -= per_day;
-        if money < 0.0 {
-            return Projection::Until { until: day, days: (day - today).num_days() };
-        }
-        day = next;
-    }
+    // Compatibility API: its balance is after today's full discretionary spend.
+    let horizon = today + Duration::days(horizon_days.clamp(1, 3650));
+    crate::cash::Schedule::new(balance, today, horizon, &[], recs, loans, planned).project(per_day, per_day.unwrap_or(0.0))
 }
 
 // ───────────────────────── คำแนะนำเมื่อใช้เกิน ─────────────────────────
@@ -228,16 +199,11 @@ pub fn target_date(goal: Option<NaiveDate>, recs: &[Recurring], today: NaiveDate
     pay_date(today.year(), today.month(), 31)
 }
 
-/// เงินที่ใช้ได้จนถึงวันเป้าหมาย = เงินตอนนี้ + รายรับประจำ − รายจ่ายประจำ (ก่อนถึงวันนั้น) − หนี้ที่ต้องคืนก่อนวันนั้น
-pub fn money_until(balance: f64, today: NaiveDate, target: NaiveDate, recs: &[Recurring], loans: &[Loan]) -> f64 {
-    let income: f64 = upcoming(recs, today, target).iter().map(|x| x.1).sum();
-    let debts: f64 = loans
-        .iter()
-        .filter(|l| !l.settled && l.direction == LoanDir::Borrow)
-        .filter(|l| l.due_date.is_some_and(|d| d <= target))
-        .map(|l| l.outstanding())
-        .sum();
-    balance + income - debts
+/// Accounting total only; for a spendable daily budget use cash::Schedule::allowance.
+/// เงินที่ใช้ได้จนถึงวันเป้าหมาย = เงินตอนนี้ + รายรับประจำ − รายจ่ายประจำ − หนี้ที่ต้องคืน − รายจ่ายก้อนที่วางแผนไว้ (ก่อนถึงวันนั้น)
+pub fn money_until(balance: f64, today: NaiveDate, target: NaiveDate, recs: &[Recurring], loans: &[Loan], planned: &[Planned]) -> f64 {
+    let schedule = crate::cash::Schedule::new(balance, today, target, &[], recs, loans, planned);
+    crate::cash::baht(crate::cash::satang(balance) + schedule.events().map(|(_, a)| crate::cash::satang(a)).sum::<i64>())
 }
 
 // ───────────────────────── อ่านผล AI ─────────────────────────
@@ -330,27 +296,27 @@ mod tests {
     fn projection_counts_salary_and_debt() {
         let t = d("2026-11-13");
         // ไม่มีรายรับ: 1000 / 100 = อยู่ได้ 10 วัน
-        assert_eq!(project(1000.0, Some(100.0), t, &[], &[], 365), Projection::Until { until: d("2026-11-23"), days: 10 });
+        assert_eq!(project(1000.0, Some(100.0), t, &[], &[], &[], 365), Projection::Until { until: d("2026-11-23"), days: 10 });
         // เงินเดือน 3000 เข้าวันที่ 20 → อยู่ได้นานขึ้นอีก 30 วัน
         let r = rec(20, 3000.0, "2026-01-01");
-        assert_eq!(project(1000.0, Some(100.0), t, &[r.clone()], &[], 40), Projection::Beyond { horizon: d("2026-12-23") });
+        assert_eq!(project(1000.0, Some(100.0), t, &[r.clone()], &[], &[], 40), Projection::Beyond { horizon: d("2026-12-23") });
         // ใช้วันละ 300: วันที่ 14-19 หมด 1800 > 1000 → หมดก่อนเงินเดือนเข้า (16 พ.ย. ยังเหลือ 100)
-        assert_eq!(project(1000.0, Some(300.0), t, &[r], &[], 40), Projection::Until { until: d("2026-11-16"), days: 3 });
+        assert_eq!(project(1000.0, Some(300.0), t, &[r], &[], &[], 40), Projection::Until { until: d("2026-11-16"), days: 3 });
         // ต้องคืนหนี้ 500 วันที่ 15 → หมดเร็วขึ้น
         let debt = loan(LoanDir::Borrow, 500.0, 0.0, Some("2026-11-15"));
-        assert_eq!(project(1000.0, Some(100.0), t, &[], &[debt], 365), Projection::Until { until: d("2026-11-18"), days: 5 });
-        assert_eq!(project(0.0, Some(1.0), t, &[], &[], 10), Projection::Broke);
-        assert_eq!(project(10.0, None, t, &[], &[], 10), Projection::NeedData);
+        assert_eq!(project(1000.0, Some(100.0), t, &[], &[debt], &[], 365), Projection::Until { until: d("2026-11-18"), days: 5 });
+        assert_eq!(project(0.0, Some(1.0), t, &[], &[], &[], 10), Projection::Broke);
+        assert_eq!(project(10.0, None, t, &[], &[], &[], 10), Projection::NeedData);
     }
 
     #[test]
     fn recurring_bills_are_deducted_once() {
         let t = d("2026-11-13");
         // ค่าหอ 500 วันที่ 15 → หมดเร็วขึ้น (เหมือนหนี้)
-        assert_eq!(project(1000.0, Some(100.0), t, &[bill(15, 500.0)], &[], 365), Projection::Until { until: d("2026-11-18"), days: 5 });
+        assert_eq!(project(1000.0, Some(100.0), t, &[bill(15, 500.0)], &[], &[], 365), Projection::Until { until: d("2026-11-18"), days: 5 });
         assert_eq!(upcoming(&[bill(15, 500.0)], t, d("2026-11-30")), vec![(d("2026-11-15"), -500.0)]);
         assert!(upcoming_income(&[bill(15, 500.0)], t, d("2026-11-30")).is_empty());
-        assert_eq!(money_until(1000.0, t, d("2026-11-30"), &[bill(15, 500.0)], &[]), 500.0);
+        assert_eq!(money_until(1000.0, t, d("2026-11-30"), &[bill(15, 500.0)], &[], &[]), 500.0);
         // วันจ่ายค่าหอไม่ใช่ "วันเงินเข้า"
         assert_eq!(target_date(None, &[bill(15, 1.0)], t), d("2026-11-30"));
         assert_eq!(monthly_fixed_cost(&[bill(15, 500.0), rec(1, 9.0, "2026-01-01")]), 500.0);
@@ -361,6 +327,18 @@ mod tests {
         let avg = crate::budget::daily_average(&txs, t, 14).unwrap();
         assert_eq!(avg.per_day, 100.0);
         assert_eq!(crate::budget::spent_on(&txs, t), 100.0);
+    }
+
+    #[test]
+    fn planned_expense_is_deducted_on_its_date() {
+        let t = d("2026-11-13");
+        let trip = Planned { id: "p".into(), name: "ทริป".into(), amount: 500.0, date: d("2026-11-15"), category: "fun".into() };
+        // เหมือนมีค่าหอ 500 วันที่ 15: หมดเร็วขึ้น 5 วัน
+        assert_eq!(project(1000.0, Some(100.0), t, &[], &[], &[trip.clone()], 365), Projection::Until { until: d("2026-11-18"), days: 5 });
+        assert_eq!(money_until(1000.0, t, d("2026-11-30"), &[], &[], &[trip.clone()]), 500.0);
+        // Pending today stays reserved; entries after the target are excluded.
+        let past = Planned { date: d("2026-11-13"), ..trip.clone() };
+        assert_eq!(money_until(1000.0, t, d("2026-11-14"), &[], &[], &[trip, past]), 500.0);
     }
 
     #[test]

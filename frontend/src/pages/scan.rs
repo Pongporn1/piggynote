@@ -186,7 +186,7 @@ pub fn ScanPage() -> impl IntoView {
     };
 
     view! {
-        <SubHeader th="สแกนใบเสร็จ" en="Scan receipts" icon="camera" color=BLUE/>
+        <SubHeader th="สแกนใบเสร็จ" en="Scan receipts" icon="camera" color=BLUE buddy=crate::cast::Who::Raccoon/>
         <label class="card drop pop" style="--i:0">
             <input type="file" accept="image/*" multiple class="hidden-input" on:change=on_files/>
             <span class="bob" inner_html=icons::svg("camera", 64, BLUE)></span>

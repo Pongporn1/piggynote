@@ -169,6 +169,12 @@ fn get(name: &str) -> Icon {
             lines: "M8 14 L40 14 M19 14 L20 7 L28 7 L29 14 M20 21 L21 35 M28 21 L27 35",
             dots: &[],
         },
+        // ดินสอ (แก้ไข)
+        "pencil" => Icon {
+            shapes: &[("M30 9 L39 18 L18 39 L8 41 L10 31 Z", None)],
+            lines: "M26 13 L35 22 M10 31 L18 39 M13 36 L8 41",
+            dots: &[],
+        },
         // หมูอารมณ์ต่างๆ (ตัวเดียวกับ piggy แต่ต่างกันที่หน้า)
         "pig-happy" => Icon {
             shapes: &[(PIG_BODY, Some("#ffc2d1"))],

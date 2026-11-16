@@ -5,6 +5,8 @@
 //! Worker ส่ง token ของผู้ใช้ต่อไปให้ Supabase เสมอ (ไม่ใช้ service key ในคำขอของผู้ใช้)
 //! Supabase จึงรู้ว่าใครเรียก และ Row Level Security จะกันไม่ให้เห็นข้อมูลคนอื่น
 
+mod ask;
+mod avatar;
 mod brain;
 mod cron;
 mod push;
@@ -118,6 +120,10 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             }
             json_response(200, first_row(&b)?)
         })
+        // ───── รูปโปรไฟล์ (เก็บใน Cloudflare R2) ─────
+        .get_async("/api/avatar", avatar::get)
+        .post_async("/api/avatar", avatar::put)
+        .delete_async("/api/avatar", avatar::delete)
         // ───── รายการรับ-จ่าย ─────
         .get_async("/api/transactions", |req, ctx| async move {
             let (token, s) = auth!(req, ctx);
@@ -157,6 +163,32 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 return forward(st, b);
             }
             json_response(201, first_row(&b)?)
+        })
+        // แก้ไขรายการ (จำนวนเงิน / หมวด / โน้ต / วันที่ / รับ-จ่าย) — RLS ให้แก้ได้แค่ของตัวเอง
+        .patch_async("/api/transactions/:id", |mut req, ctx| async move {
+            let (token, s) = auth!(req, ctx);
+            let id = ctx.param("id").cloned().unwrap_or_default();
+            if !is_uuid(&id) {
+                return error(400, "bad id");
+            }
+            let mut tx = body!(req, NewTx);
+            tx.note = tx.note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+            tx.amount = (tx.amount * 100.0).round() / 100.0;
+            if let Err(e) = model::validate_new_tx(&tx) {
+                return error(400, e);
+            }
+            let (st, b) = s
+                .rest(Method::Patch, &format!("transactions?id=eq.{id}&select={TX_COLS}"), &token, Some(serde_json::to_string(&tx)?), Some("return=representation"))
+                .await?;
+            if !(200..300).contains(&st) {
+                return forward(st, b);
+            }
+            // ไม่เจอแถว (ไม่ใช่ของผู้ใช้นี้ หรือถูกลบไปแล้ว)
+            let row = first_row(&b)?;
+            if row == "null" {
+                return error(404, "not found");
+            }
+            json_response(200, row)
         })
         .delete_async("/api/transactions/:id", |req, ctx| async move {
             let (token, s) = auth!(req, ctx);
@@ -309,6 +341,8 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             json_response(200, "{\"ok\":true}".into())
         })
         // ───── สแกนใบเสร็จ ─────
+        .post_async("/api/ask/interpret", ask::interpret)
+        .post_async("/api/ask/chat", ask::chat)
         .post_async("/api/receipts/scan", receipt::scan)
         // ───── สมองหมู: สรุปนิสัยการใช้เงินรายสัปดาห์ ─────
         .get_async("/api/brain", brain::list)
@@ -388,6 +422,10 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                     return forward(st, b);
                 }
             }
+            // รูปโปรไฟล์ใน R2 (ลบไม่สำเร็จก็ไม่ให้ทั้งคำสั่งล้ม — ข้อมูลหลักลบไปแล้ว)
+            if let Err(e) = avatar::remove(&ctx.env, &uid).await {
+                console_error!("avatar delete: {e}");
+            }
             json_response(200, "{\"ok\":true}".into())
         })
         .or_else_any_method("/api/*path", |_, _| error(404, "not found"))
@@ -404,7 +442,7 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     if let Err(e) = r {
         console_error!("cron failed: {e}");
     }
-    // เช้าวันจันทร์: สมองหมูสรุปสัปดาห์ที่ผ่านมาให้ทุกคน (ฟังก์ชันเช็กวันเอง วันอื่นไม่ทำอะไร)
+    // เช้าวันเสาร์: ม้วนคัมภีร์ประจำสัปดาห์ใหม่ให้ทุกคน (ฟังก์ชันเช็กวันเอง วันอื่นไม่ทำอะไร)
     if event.cron() != "0 13 * * *" {
         if let Err(e) = brain::weekly_all(&env).await {
             console_error!("brain weekly failed: {e}");

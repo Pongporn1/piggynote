@@ -101,7 +101,7 @@ pub fn SavingsPage() -> impl IntoView {
     };
 
     view! {
-        <SubHeader th="เป้าออมเงิน" en="Savings goals" icon="jar" color=MINT/>
+        <SubHeader th="เป้าออมเงิน" en="Savings goals" icon="jar" color=MINT buddy=crate::cast::Who::Squirrel/>
         {move || {
             let l = st.lang.get();
             let snap = super::snapshot(st);

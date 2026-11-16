@@ -28,3 +28,8 @@ binding = "AI"
 # เช็กวันนัดคืนเงินทุกวัน 01:00 UTC = 08:00 เวลาไทย แล้วส่งอีเมลเตือน
 [triggers]
 crons = ["0 1 * * *", "0 13 * * *"]  # 08:00 อีเมลเตือนหนี้ · 20:00 แจ้งเตือนให้จด (เวลาไทย)
+
+# Profile pictures (Cloudflare R2 object storage)
+[[r2_buckets]]
+binding = "AVATARS"
+bucket_name = "piggynote-avatars"

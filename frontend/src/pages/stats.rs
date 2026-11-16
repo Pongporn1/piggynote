@@ -22,7 +22,10 @@ pub fn StatsPage() -> impl IntoView {
     };
 
     view! {
+        // ม้วนคัมภีร์ประจำสัปดาห์ (ออกทุกวันเสาร์) — ดู scroll.rs
+        <crate::scroll::WeeklyScroll/>
         <BrainCard/>
+        <crate::cast::Buddy who=crate::cast::Who::Owl/>
         <MonthRecap/>
         <div class="seg">
             {tab(Range::Week, "7 วัน", "7 days")}
@@ -251,6 +254,10 @@ fn insight_line(l: Lang, i: &Insight) -> (&'static str, &'static str, String) {
                 Lang::En => format!("\"{label}\" {times} times in {days} days, {} total — about {} a year at this rate", money(total.round()), money(yearly.round())),
             })
         }
+        Insight::LateNight { pct, times, total } => ("hourglass", "#d9c8f5", match l {
+            Lang::Th => format!("ของไม่จำเป็น {:.0}% ซื้อช่วงดึก (หลัง 3 ทุ่ม) — {times} ครั้ง รวม {} ลองรอถึงเช้าค่อยตัดสินใจ", pct, money(total.round())),
+            Lang::En => format!("{:.0}% of your non-essentials are bought late at night (after 9 pm) — {times} times, {} — try sleeping on it", pct, money(total.round())),
+        }),
         Insight::Subscription { label, category, amount, day } => {
             let c = cat(category);
             (c.icon, c.color, match l {
@@ -267,23 +274,23 @@ fn model_name(l: Lang, k: ModelKind) -> &'static str {
         ModelKind::Steady => tr(l, "ค่าเฉลี่ยระยะยาว", "long-run average"),
         ModelKind::Smooth => tr(l, "เน้นพฤติกรรมล่าสุด", "recent-weighted"),
         ModelKind::Weekly => tr(l, "จังหวะรายสัปดาห์", "weekly rhythm"),
+        ModelKind::Monthly => tr(l, "จังหวะรายสัปดาห์ + ช่วงของเดือน", "weekly + time-of-month rhythm"),
         ModelKind::WeeklyCalm => tr(l, "จังหวะรายสัปดาห์ (กรองวันจ่ายก้อนใหญ่)", "weekly rhythm (big one-offs filtered)"),
     }
 }
 
-/// การ์ดสมองหมู: เรียนรู้ถึงไหนแล้ว แม่นแค่ไหน, สรุปสัปดาห์จาก AI, คาดการณ์ 7 วัน, นิสัยที่จับได้
+/// การ์ดสมองหมู: เรียนรู้ถึงไหนแล้ว แม่นแค่ไหน, คาดการณ์ 7 วัน, นิสัยที่จับได้
 #[component]
 fn BrainCard() -> impl IntoView {
     let st = use_app();
     move || {
         let l = st.lang.get();
-        let today = i18n::today();
-        let week = st.weeks.with(|w| w.first().cloned());
+        let today = st.clock.get().today;
         let Some(m) = st.mind.get() else {
             return view! {
                 <div class="card tape brain">
-                    <h3 class="hand"><span inner_html=icons::svg("pig-okay", 34, "#fff")></span>{tr(l, "สมองหมู", "Piggy Brain")}</h3>
-                    <p class="muted small">{tr(l, "จดรายจ่ายให้ครบ 3 วัน แล้วสมองหมูจะเริ่มเรียนรู้นิสัยการใช้เงินของคุณ ยิ่งจดนานยิ่งทายแม่น",
+                    <h3 class="hand with-buddy">{crate::cast::sticker(crate::cast::Who::Cat, l, 72)}{tr(l, "ลูกแก้วของแม่หมอเหมียว", "Madam Meow's crystal ball")}</h3>
+                    <p class="muted small">{tr(l, "จดรายจ่ายให้ครบ 3 วัน แล้วแม่หมอเหมียวจะเริ่มเห็นนิสัยการใช้เงินของคุณในลูกแก้ว ยิ่งจดนานยิ่งทายแม่น",
                         "Log 3 days of spending and Piggy Brain starts learning your habits — the longer you log, the sharper it gets")}</p>
                 </div>
             }.into_any();
@@ -295,7 +302,7 @@ fn BrainCard() -> impl IntoView {
             14..=27 => (tr(l, "เริ่มจับทางได้", "Finding the pattern"), Some(brain::BACKTEST_DAYS)),
             28..=55 => (tr(l, "สอบตัวเองได้แล้ว", "Self-testing"), Some(56)),
             56..=89 => (tr(l, "รู้จักนิสัยคุณดี", "Knows your habits"), Some(90)),
-            _ => (tr(l, "เชี่ยวชาญ", "Expert"), None),
+            _ => (tr(l, "มีประวัติระยะยาว", "Longer history"), None),
         };
         let learn_line = match (next, l) {
             (Some(x), Lang::Th) => format!("เรียนรู้แล้ว {n} วัน · อีก {} วันจะฉลาดขึ้นอีกขั้น", x - n),
@@ -306,10 +313,10 @@ fn BrainCard() -> impl IntoView {
         let accuracy = m.learned.mape.map(|mape| {
             let better = m.learned.baseline_mape.filter(|b| *b > 0.0).map(|b| (1.0 - mape / b) * 100.0).filter(|g| *g >= 1.0);
             let t = match (l, better) {
-                (Lang::Th, Some(g)) => format!("ย้อนสอบกับข้อมูลจริงของคุณ: ทายยอดใช้ล่วงหน้า 1 สัปดาห์พลาดเฉลี่ย ±{mape:.0}% — แม่นกว่าวิธีเฉลี่ยธรรมดา {g:.0}%"),
-                (Lang::Th, None) => format!("ย้อนสอบกับข้อมูลจริงของคุณ: ทายยอดใช้ล่วงหน้า 1 สัปดาห์พลาดเฉลี่ย ±{mape:.0}%"),
-                (Lang::En, Some(g)) => format!("Back-tested on your own data: a week ahead it's off by ±{mape:.0}% on average — {g:.0}% better than a plain average"),
-                (Lang::En, None) => format!("Back-tested on your own data: a week ahead it's off by ±{mape:.0}% on average"),
+                (Lang::Th, Some(g)) => format!("ย้อนสอบกับข้อมูลจริงของคุณ: ความคลาดเคลื่อนสัมบูรณ์ของยอดสะสม 1–7 วัน เทียบกับยอดจริงเฉลี่ย {mape:.0}% — แม่นกว่าวิธีเฉลี่ยธรรมดา {g:.0}%"),
+                (Lang::Th, None) => format!("ย้อนสอบกับข้อมูลจริงของคุณ: ความคลาดเคลื่อนสัมบูรณ์ของยอดสะสม 1–7 วัน เทียบกับยอดจริงเฉลี่ย {mape:.0}%"),
+                (Lang::En, Some(g)) => format!("Back-tested on your own data: normalized absolute error of cumulative 1–7 day spending: {mape:.0}% — {g:.0}% better than a plain average"),
+                (Lang::En, None) => format!("Back-tested on your own data: normalized absolute error of cumulative 1–7 day spending: {mape:.0}%"),
             };
             view! { <p class="small">{t}</p> }
         });
@@ -317,36 +324,6 @@ fn BrainCard() -> impl IntoView {
             Lang::Th => format!("วิธีที่เข้ากับคุณที่สุดตอนนี้: {}", model_name(l, m.learned.kind)),
             Lang::En => format!("Best-fitting method for you: {}", model_name(l, m.learned.kind)),
         };
-
-        // สรุปสัปดาห์ (ตัวเลขจากเซิร์ฟเวอร์ + คำแนะนำจาก AI)
-        let weekly = week.map(|w| {
-            let r = &w.report;
-            let title = match l {
-                Lang::Th => format!("สรุปสัปดาห์ {} – {}{}", i18n::date_short(l, w.week_start), i18n::date_short(l, w.through), if r.is_final() { "" } else { " (ยังไม่ครบสัปดาห์)" }),
-                Lang::En => format!("Week of {} – {}{}", i18n::date_short(l, w.week_start), i18n::date_short(l, w.through), if r.is_final() { "" } else { " (so far)" }),
-            };
-            let mut facts = match l {
-                Lang::Th => format!("ใช้ไป {} (วันละ {})", money(r.spent.round()), money(r.per_day.round())),
-                Lang::En => format!("Spent {} ({}/day)", money(r.spent.round()), money(r.per_day.round())),
-            };
-            if let (Some(p), Some(miss)) = (r.predicted, r.miss_pct()) {
-                facts += &match l {
-                    Lang::Th => format!(" · สมองทายไว้ {} (พลาด {miss:.0}%)", money(p.round())),
-                    Lang::En => format!(" · forecast was {} ({miss:.0}% off)", money(p.round())),
-                };
-            }
-            let note = w.ai_text.clone().map(|t| {
-                let paras = t.split('\n').map(str::trim).filter(|p| !p.is_empty()).map(|p| view! { <p>{p.to_string()}</p> }).collect_view();
-                view! { <div class="brain-note">{paras}<small class="muted">{tr(l, "เขียนโดย AI จากตัวเลขด้านบน", "Written by AI from the numbers above")}</small></div> }
-            });
-            view! {
-                <div class="brain-week">
-                    <b>{title}</b>
-                    <p class="small muted">{facts}</p>
-                    {note}
-                </div>
-            }
-        });
 
         // คาดการณ์ 7 วันข้างหน้า
         let total7: f64 = m.next7.iter().map(|x| x.1).sum();
@@ -375,12 +352,14 @@ fn BrainCard() -> impl IntoView {
 
         view! {
             <div class="card tape brain">
-                <h3 class="hand"><span inner_html=icons::svg("pig-happy", 34, "#fff")></span>{tr(l, "สมองหมู", "Piggy Brain")}<span class="chip">{level}</span></h3>
+                <h3 class="hand with-buddy">{crate::cast::sticker(crate::cast::Who::Cat, l, 72)}{tr(l, "ลูกแก้วของแม่หมอเหมียว", "Madam Meow's crystal ball")}<span class="chip">{level}</span></h3>
                 <span class="w100" inner_html=sketch::progress(n as f64 / 90.0, "#bfe8d2", "brain")></span>
                 <p class="small muted">{learn_line}</p>
                 {accuracy}
                 <p class="small muted">{method}</p>
-                {weekly}
+                {m.used_prior.then(|| view! { <p class="small muted">{tr(l,
+                    "ช่วงนี้ข้อมูลยังน้อย เลยใช้ข้อมูล \"เกี่ยวกับฉัน\" ช่วยตั้งต้น — ยิ่งจดนานจะยิ่งเชื่อข้อมูลจริงมากขึ้น",
+                    "Data is still thin, so your \"About me\" info seeds the forecast — real data takes over as you log")}</p> })}
                 {chart}
                 {habits}
             </div>

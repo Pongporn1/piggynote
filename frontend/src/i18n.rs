@@ -138,6 +138,17 @@ pub fn today() -> NaiveDate {
         .unwrap_or_default()
 }
 
+/// "ตอนนี้" สำหรับสมองหมู: วันที่ + นาทีของวัน + เขตเวลาของเครื่อง
+pub fn clock() -> piggy_core::brain::Clock {
+    let now = js_sys::Date::new_0();
+    piggy_core::brain::Clock {
+        today: today(),
+        minute: now.get_hours() * 60 + now.get_minutes(),
+        // getTimezoneOffset คืน "UTC − เวลาท้องถิ่น" เป็นนาที (ไทย = −420) → กลับเครื่องหมาย
+        tz_offset_min: -(now.get_timezone_offset() as i32),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

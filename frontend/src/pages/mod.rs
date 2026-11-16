@@ -1,10 +1,12 @@
 //! หน้าต่างๆ ของแอป + ชิ้นส่วนที่ใช้ซ้ำหลายหน้า
 
+pub mod ask;
 pub mod add;
 pub mod discipline;
 pub mod history;
 pub mod home;
 pub mod loans;
+pub mod owl;
 pub mod recurring;
 pub mod savings;
 pub mod scan;
@@ -25,7 +27,7 @@ use piggy_core::budget::{self, DailyAverage};
 use piggy_core::discipline::{self as dis, CategoryStatus, Challenge, Mood, Progress, Streak};
 use piggy_core::coach::{self, Effort, Plan as Advice, Rescue, Step};
 use piggy_core::plan::{self, Projection};
-use piggy_core::{Kind, Tx};
+use piggy_core::{Kind, NewTx, Tx};
 
 pub fn cat_of(tx: &Tx) -> &'static Category {
     category::find_or_other(tx.kind, &tx.category)
@@ -75,6 +77,7 @@ pub fn tx_detail(st: AppState, l: Lang, tx: Tx) -> impl IntoView {
     let c = cat_of(&tx);
     let id = tx.id.clone();
     let deleting = RwSignal::new(false);
+    let editing = RwSignal::new(false);
     let del = move |_| {
         let id = id.clone();
         deleting.set(true);
@@ -93,15 +96,124 @@ pub fn tx_detail(st: AppState, l: Lang, tx: Tx) -> impl IntoView {
             }
         });
     };
+    let tx_edit = tx.clone();
     view! {
-        <span inner_html=icons::svg(c.icon, 72, c.color)></span>
-        <h3>{tx_title(l, &tx)}</h3>
-        <p class="big-amt" class:income=tx.kind == Kind::Income>{signed_money(&tx)}</p>
-        <p class="muted">{format!("{} · {}", cat_name(l, c), i18n::date_long(l, tx.date))}</p>
+        <Show when=move || !editing.get() fallback=move || view! { <TxEdit tx=tx_edit.clone() on_done=move || editing.set(false)/> }>
+            <span inner_html=icons::svg(c.icon, 72, c.color)></span>
+            <h3>{tx_title(l, &tx)}</h3>
+            <p class="big-amt" class:income=tx.kind == Kind::Income>{signed_money(&tx)}</p>
+            <p class="muted">{format!("{} · {}", cat_name(l, c), i18n::date_long(l, tx.date))}</p>
+            <div class="row">
+                <button class="btn" on:click=move |_| editing.set(true)>
+                    <span inner_html=icons::svg("pencil", 22, "#fff")></span>
+                    {tr(l, "แก้ไข", "Edit")}
+                </button>
+                <button class="btn danger" disabled=move || deleting.get() on:click=del.clone()>
+                    <span inner_html=icons::svg("trash", 22, "#fff")></span>
+                    {tr(l, "ลบรายการนี้", "Delete")}
+                </button>
+            </div>
+        </Show>
+    }
+}
+
+/// ฟอร์มแก้ไขรายการ (ในป๊อปอัปรายละเอียด) — แก้จำนวนเงิน รับ/จ่าย หมวด โน้ต วันที่
+#[component]
+fn TxEdit(tx: Tx, on_done: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
+    let st = use_app();
+    let id = tx.id.clone();
+    let kind = RwSignal::new(tx.kind);
+    let amount = RwSignal::new(format!("{}", tx.amount));
+    let cat = RwSignal::new(tx.category.clone());
+    let note = RwSignal::new(tx.note.clone().unwrap_or_default());
+    let date = RwSignal::new(tx.date.format("%Y-%m-%d").to_string());
+    let saving = RwSignal::new(false);
+    // เปลี่ยนรับ ↔ จ่าย: หมวดเดิมใช้ไม่ได้ → เลือกหมวดแรกของฝั่งใหม่ให้
+    let set_kind = move |k: Kind| {
+        if kind.get_untracked() != k {
+            kind.set(k);
+            if category::find(k, &cat.get_untracked()).is_none() {
+                cat.set(category::list(k)[0].id.to_string());
+            }
+        }
+    };
+    let save = move |_| {
+        let l = st.lang.get_untracked();
+        let Some(amt) = parse_money(&amount.get_untracked()).filter(|v| *v > 0.0 && *v <= 10_000_000.0) else {
+            st.notify(tr(l, "ใส่จำนวนเงินให้ถูกต้อง (มากกว่า 0)", "Enter a valid amount (more than 0)"));
+            return;
+        };
+        let Ok(d) = NaiveDate::parse_from_str(&date.get_untracked(), "%Y-%m-%d") else {
+            st.notify(tr(l, "เลือกวันที่ให้ถูกต้อง", "Pick a valid date"));
+            return;
+        };
+        let new = NewTx {
+            kind: kind.get_untracked(),
+            amount: amt,
+            category: cat.get_untracked(),
+            note: Some(note.get_untracked().trim().to_string()).filter(|n| !n.is_empty()),
+            date: d,
+        };
+        let id = id.clone();
+        saving.set(true);
+        spawn_local(async move {
+            match api::update_tx(st, &id, &new).await {
+                Ok(t) => {
+                    st.txs.update(|v| {
+                        if let Some(x) = v.iter_mut().find(|x| x.id == id) {
+                            *x = t;
+                        }
+                        // วันที่อาจเปลี่ยน → เรียงใหม่ (ใหม่ → เก่า) ให้หน้าประวัติจัดกลุ่มถูก
+                        v.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.created_at.cmp(&a.created_at)));
+                    });
+                    st.persist_cache();
+                    st.modal.set(None);
+                    st.notify(tr(st.lang.get_untracked(), "แก้ไขแล้ว", "Saved"));
+                }
+                Err(e) => {
+                    saving.try_set(false);
+                    st.notify(e);
+                }
+            }
+        });
+    };
+    view! {
+        <h3>{move || tr(st.lang.get(), "แก้ไขรายการ", "Edit entry")}</h3>
+        <div class="tx-edit">
+            <div class="seg">
+                <button class:on=move || kind.get() == Kind::Expense on:click=move |_| set_kind(Kind::Expense)>{move || tr(st.lang.get(), "รายจ่าย", "Expense")}</button>
+                <button class:on=move || kind.get() == Kind::Income class="inc" on:click=move |_| set_kind(Kind::Income)>{move || tr(st.lang.get(), "รายรับ", "Income")}</button>
+            </div>
+            <label>{move || tr(st.lang.get(), "จำนวนเงิน", "Amount")}</label>
+            <div class="money-input big">
+                <span>"฿"</span>
+                <input type="number" inputmode="decimal" step="0.01" min="0"
+                    prop:value=move || amount.get() on:input=move |e| amount.set(event_target_value(&e))/>
+            </div>
+            <label>{move || tr(st.lang.get(), "หมวดหมู่", "Category")}</label>
+            <div class="cat-grid">
+                {move || {
+                    let l = st.lang.get();
+                    category::list(kind.get()).iter().map(|c| {
+                        let id = c.id;
+                        view! {
+                            <button class="cat" class:on=move || { cat.get() == id } on:click=move |_| cat.set(id.to_string())>
+                                <span inner_html=icons::svg(c.icon, 34, c.color)></span>
+                                <small>{cat_name(l, c)}</small>
+                            </button>
+                        }
+                    }).collect_view()
+                }}
+            </div>
+            <label>{move || tr(st.lang.get(), "ซื้ออะไร / โน้ต", "What for? (note)")}</label>
+            <input type="text" maxlength="80" prop:value=move || note.get() on:input=move |e| note.set(event_target_value(&e))/>
+            <label>{move || tr(st.lang.get(), "วันที่", "Date")}</label>
+            <input type="date" prop:value=move || date.get() on:input=move |e| date.set(event_target_value(&e))/>
+        </div>
         <div class="row">
-            <button class="btn danger" disabled=move || deleting.get() on:click=del>
-                <span inner_html=icons::svg("trash", 22, "#fff")></span>
-                {tr(l, "ลบรายการนี้", "Delete")}
+            <button class="btn" disabled=move || saving.get() on:click=move |_| on_done()>{move || tr(st.lang.get(), "ยกเลิก", "Cancel")}</button>
+            <button class="btn primary" disabled=move || saving.get() on:click=save>
+                {move || if saving.get() { tr(st.lang.get(), "กำลังบันทึก...", "Saving...") } else { tr(st.lang.get(), "บันทึก", "Save") }}
             </button>
         </div>
     }
@@ -119,6 +231,7 @@ pub struct Snapshot {
     pub projection: Projection,
     /// งบวันนี้ (ตั้งเอง หรือคิดจากวันเป้าหมาย)
     pub today_budget: Option<f64>,
+    pub goal_budget: Option<budget::GoalPlan>,
     /// คำแนะนำถ้าแนวโน้มจะไม่พอ
     pub advice: Option<Advice>,
     /// เงินที่แบ่งไว้ในกระปุกออม
@@ -172,35 +285,31 @@ impl Snapshot {
 }
 
 pub fn snapshot(st: AppState) -> Snapshot {
-    let today = i18n::today();
+    let today = st.clock.get().today;
     let profile = st.profile.get().unwrap_or_default();
     let recs = st.recurring.get();
     let loans = st.loans.get();
     st.txs.with(|txs| {
         let savings = dis::savings_total(&profile.discipline);
         // เงินในมือ = ยอดตั้งต้น + รับ − จ่าย + ผลของยืม/ให้ยืม − เงินที่แบ่งไปออม
-        let balance = budget::balance(&profile, txs) + plan::loans_cash_effect(&loans) - savings;
+        let balance = piggy_core::cash::balance_as_of(&profile, txs, &loans, savings, today);
         let spent_today = budget::spent_on(txs, today);
         let avg = budget::daily_average(txs, today, budget::FORECAST_WINDOW_DAYS);
         // ถ้าสมองเรียนรู้แล้ว ใช้คำทำนายของสมอง (รู้จังหวะรายวัน + นิสัยล่าสุด) แทนค่าเฉลี่ยคงที่
         let mind = st.mind.get();
         let projection = match &mind {
             Some(m) => m.projection,
-            None => plan::project(balance, avg.map(|a| a.per_day), today, &recs, &loans, 365),
+            None => piggy_core::cash::Schedule::new(balance, today, today + chrono::Duration::days(365), txs, &recs, &loans, &profile.discipline.planned).project(avg.map(|a| a.per_day), spent_today),
         };
         // วันที่อยากให้เงินพอ: เป้าหมาย / วันก่อนเงินเข้า / สิ้นเดือน
         let target = plan::target_date(profile.goal_date, &recs, today);
-        let money = plan::money_until(balance, today, target, &recs, &loans);
-        let today_budget = profile.daily_budget.or_else(|| {
-            profile.goal_date.filter(|g| *g >= today).map(|g| {
-                let m = plan::money_until(balance, today, g, &recs, &loans);
-                ((m + spent_today) / ((g - today).num_days() + 1) as f64).max(0.0)
-            })
-        });
+        let schedule = piggy_core::cash::Schedule::new(balance, today, target, txs, &recs, &loans, &profile.discipline.planned);
+        let goal_budget = profile.goal_date.filter(|g| *g >= today).map(|_| schedule.allowance(spent_today));
+        let today_budget = profile.daily_budget.or_else(|| goal_budget.map(|p| p.per_day));
         // โค้ชหมู: ถ้าแนวโน้มจะไม่พอ วางแผนเป็นขั้นๆ ว่าควรทำอะไร (ใช้จังหวะการใช้เงินจากสมองถ้ามี)
         let owed_to_me: f64 = loans.iter().filter(|l| !l.settled && l.direction == piggy_core::LoanDir::Lend).map(|l| l.outstanding()).sum();
         let ctx = coach::Context { expected_per_day: mind.as_ref().map(|m| m.per_day), savings, owed_to_me };
-        let advice = coach::plan(txs, today, target, money, ctx);
+        let advice = coach::scheduled(txs, &schedule, spent_today, ctx);
         let streak = today_budget.map(|b| dis::streak(txs, today, b));
         let mood = dis::mood(spent_today, today_budget, advice.is_some(), streak.map(|s| s.current).unwrap_or(0));
         let categories = dis::category_status(&profile.discipline.category_limits, txs, today);
@@ -208,7 +317,7 @@ pub fn snapshot(st: AppState) -> Snapshot {
             let p = dis::challenge_progress(&c, txs, today, today_budget.unwrap_or(f64::MAX));
             (c, p)
         });
-        Snapshot { today, balance, spent_today, avg, projection, today_budget, advice, savings, streak, mood, categories, challenge, mind, target }
+        Snapshot { today, balance, spent_today, avg, projection, today_budget, goal_budget, advice, savings, streak, mood, categories, challenge, mind, target }
     })
 }
 
@@ -249,8 +358,8 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
         Lang::En => format!("At this pace you'll be about {} short before {}", m(a.shortfall), i18n::date_short(l, a.target)),
     };
     let pace = match l {
-        Lang::Th => format!("ต้องใช้ไม่เกินวันละ {} (ตอนนี้ราว {})", m(a.allowed_per_day.floor()), m(a.current_per_day)),
-        Lang::En => format!("Keep it under {}/day (now about {})", m(a.allowed_per_day.floor()), m(a.current_per_day)),
+        Lang::Th => format!("ต้องใช้ไม่เกินวันละ {} (ตอนนี้ราว {})", i18n::money(a.allowed_per_day), m(a.current_per_day)),
+        Lang::En => format!("Keep it under {}/day (now about {})", i18n::money(a.allowed_per_day), m(a.current_per_day)),
     };
     let (effort, effort_cls) = match a.effort {
         Effort::Easy => (tr(l, "ปรับนิดเดียวก็พอ", "A small tweak does it"), "chip ok"),
@@ -302,8 +411,8 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
         }
     });
     // ปุ่มตั้งงบต่อวันตามแผน — ปัดลงเป็นเลขจำง่าย และโชว์เฉพาะเมื่อยังไม่ได้ตั้งไว้เท่านี้
-    let budget = { let b = (a.allowed_per_day / 5.0).floor() * 5.0; if b >= 5.0 { b } else { a.allowed_per_day.floor() } };
-    let already = st.profile.with_untracked(|p| p.as_ref().and_then(|p| p.daily_budget)).is_some_and(|b| (b - budget).abs() < 0.5);
+    let budget = a.allowed_per_day;
+    let already = st.profile.with_untracked(|p| p.as_ref().and_then(|p| p.daily_budget)).is_some_and(|b| (b - budget).abs() < 0.005);
     let saving = RwSignal::new(false);
     let set_budget = move |_| {
         let Some(mut p) = st.profile.get_untracked() else { return };
@@ -337,7 +446,7 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
             <p class="plan-head"><b>{head}</b></p>
             <p class="small">{pace}<span class=effort_cls>{effort}</span></p>
             {has_steps.then(|| view! {
-                <b class="plan-sub">{tr(l, "แผนของโค้ชหมู", "Piggy's plan")}</b>
+                <b class="plan-sub with-buddy">{crate::cast::sticker(crate::cast::Who::Shiba, l, 58)}{tr(l, "แผนของโค้ชชิบะ", "Coach Shiba's plan")}</b>
                 <ul class="plan-steps">{steps}</ul>
                 <span class="w100" inner_html=crate::sketch::progress(a.coverage(), "#bfe8d2", "plan")></span>
             })}
@@ -378,9 +487,15 @@ pub fn overspend_modal(st: AppState, l: Lang, advice: Option<Advice>) -> impl In
     }
 }
 
-/// แถบหัวของหน้าย่อย พร้อมปุ่มย้อนกลับ
+/// แถบหัวของหน้าย่อย พร้อมปุ่มย้อนกลับ + ตัวละครประจำหน้า (ถ้าระบุ)
 #[component]
-pub fn SubHeader(th: &'static str, en: &'static str, icon: &'static str, color: &'static str) -> impl IntoView {
+pub fn SubHeader(
+    th: &'static str,
+    en: &'static str,
+    icon: &'static str,
+    color: &'static str,
+    #[prop(optional)] buddy: Option<crate::cast::Who>,
+) -> impl IntoView {
     let st = use_app();
     view! {
         <div class="sub-head">
@@ -388,6 +503,7 @@ pub fn SubHeader(th: &'static str, en: &'static str, icon: &'static str, color: 
             <span inner_html=icons::svg(icon, 36, color)></span>
             <h2 class="hand">{move || tr(st.lang.get(), th, en)}</h2>
         </div>
+        {buddy.map(|who| view! { <crate::cast::Buddy who=who/> })}
     }
 }
 

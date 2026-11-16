@@ -1,12 +1,15 @@
 //! piggy-core: ตรรกะที่ใช้ร่วมกันระหว่างหน้าเว็บ (Leptos) และ API (Cloudflare Worker)
 //! เขียนครั้งเดียว ใช้ได้ทั้งสองฝั่ง และเทสต์ได้ด้วย `cargo test -p piggy-core`
 
+pub mod ask;
 pub mod brain;
 pub mod budget;
+pub mod cash;
 pub mod category;
 pub mod coach;
 pub mod discipline;
 pub mod jwt;
+pub mod lookup;
 pub mod model;
 pub mod plan;
 

@@ -3,13 +3,19 @@
 mod api;
 mod app;
 mod bridge;
+mod cast;
 mod fx;
 mod i18n;
+mod img;
 mod icons;
 mod intro;
+mod mascot;
 mod pages;
+mod scroll;
 mod sketch;
+mod skin;
 mod state;
+mod vital;
 
 fn main() {
     // ถ้าโค้ด Rust พัง ให้แสดงข้อความ error สวยๆ ใน Console ของเบราว์เซอร์

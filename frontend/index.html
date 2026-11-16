@@ -1,6 +1,7 @@
 <!DOCTYPE html>
-<html lang="th">
+<html lang="th" translate="no">
 <head>
+  <meta name="google" content="notranslate" />
   <meta charset="utf-8" />
   <!-- viewport-fit=cover: ให้แอปเต็มจอ iPhone (มีระยะกันรอยบากใน style.css) -->
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
@@ -70,6 +71,15 @@
     };
 
     // บันทึกไฟล์: iPhone เปิดเมนูแชร์ (บันทึกลง "ไฟล์" / ส่ง LINE ได้) ส่วนคอมพิวเตอร์ดาวน์โหลดตรงๆ
+    // ตัดข้อความเป็นคำ (ภาษาไทยไม่มีเว้นวรรค ต้องใช้ตัวตัดคำของเบราว์เซอร์) — ใช้กับม้วนคัมภีร์ที่ตัวหนังสือค่อยๆ ปรากฏทีละคำ
+    window.piggyWords = function (text, lang) {
+      try {
+        const seg = new Intl.Segmenter(lang, { granularity: 'word' });
+        return Array.from(seg.segment(text), function (s) { return s.segment; });
+      } catch (e) {
+        return text.split(/(\s+)/).filter(function (w) { return w.length; });
+      }
+    };
     window.piggySaveFile = async function (name, text, mime) {
       var file = new File([text], name, { type: mime });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -114,6 +124,18 @@
       <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(40)">
         <line x1="0" y1="0" x2="0" y2="6" stroke="#7a7396" stroke-width="1.2" opacity=".45" />
       </pattern>
+      <!-- สีไล่ระดับของสกิน (skin.rs) — ใช้ร่วมกันทุกตัวละคร -->
+      <linearGradient id="skGold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff3b0"/><stop offset=".45" stop-color="#ffd54f"/><stop offset="1" stop-color="#eaa823"/></linearGradient>
+      <linearGradient id="skRed" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff8f8f"/><stop offset="1" stop-color="#e2475a"/></linearGradient>
+      <linearGradient id="skBlue" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d4eaff"/><stop offset="1" stop-color="#86bdf0"/></linearGradient>
+      <linearGradient id="skSky" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c8e7ff"/><stop offset="1" stop-color="#8fc3f5"/></linearGradient>
+      <linearGradient id="skCloud" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f2fb"/><stop offset="1" stop-color="#bdb8d4"/></linearGradient>
+      <linearGradient id="skHat" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe680"/><stop offset="1" stop-color="#f7b324"/></linearGradient>
+      <linearGradient id="skShell" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f1e2c8"/></linearGradient>
+      <linearGradient id="skLeaf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#d4f5bf"/><stop offset="1" stop-color="#6cbf7a"/></linearGradient>
+      <linearGradient id="skScarf" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff8f8f"/><stop offset="1" stop-color="#e2475a"/></linearGradient>
+      <radialGradient id="skGlow"><stop offset="0" stop-color="#ffe27a" stop-opacity=".75"/><stop offset="1" stop-color="#ffe27a" stop-opacity="0"/></radialGradient>
+      <radialGradient id="skLamp"><stop offset="0" stop-color="#fff7c2" stop-opacity=".9"/><stop offset="1" stop-color="#fff7c2" stop-opacity="0"/></radialGradient>
     </defs>
   </svg>
 </body>

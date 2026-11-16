@@ -9,8 +9,7 @@ use gloo_storage::{LocalStorage, Storage};
 use leptos::prelude::*;
 use piggy_core::brain::{self, Mind};
 use piggy_core::coach::Plan as Advice;
-use piggy_core::plan;
-use piggy_core::{budget, discipline, Loan, Profile, Recurring, Tx};
+use piggy_core::{discipline, Loan, Profile, Recurring, Tx};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Phase {
@@ -68,8 +67,11 @@ pub struct AppState {
     /// สมองหมู: สิ่งที่เรียนรู้จากรายการทั้งหมด — Memo = คิดใหม่เองเฉพาะตอนข้อมูลเปลี่ยน แล้วจำผลไว้
     /// (None = ข้อมูลยังไม่ถึง 3 วัน)
     pub mind: Memo<Option<Mind>>,
+    pub clock: RwSignal<brain::Clock>,
     /// สรุปรายสัปดาห์ที่เซิร์ฟเวอร์เก็บไว้ (ใหม่สุดก่อน)
     pub weeks: RwSignal<Vec<crate::api::BrainWeek>>,
+    /// รูปโปรไฟล์ (data URL) — None = ยังไม่ได้ตั้ง
+    pub avatar: RwSignal<Option<String>>,
     /// จำนวนรายการที่จดตอนไม่มีเน็ต รอส่งอยู่
     pub pending: RwSignal<usize>,
     /// ค่าที่เติมไว้ให้หน้าจด (จากลิงก์ด่วน/แจ้งเตือน)
@@ -108,13 +110,24 @@ impl AppState {
         let txs = RwSignal::new(Vec::<Tx>::new());
         let recurring = RwSignal::new(Vec::<Recurring>::new());
         let loans = RwSignal::new(Vec::<Loan>::new());
+        let clock = RwSignal::new(crate::i18n::clock());
         // สมองคิดใหม่เมื่อ รายการ / โปรไฟล์ / รายการประจำ / หนี้ เปลี่ยน
         let mind = Memo::new(move |_| {
             let p = profile.get().unwrap_or_default();
             let (recs, loans) = (recurring.get(), loans.get());
+            let now = clock.get();
             txs.with(|t| {
-                let balance = budget::balance(&p, t) + plan::loans_cash_effect(&loans) - discipline::savings_total(&p.discipline);
-                brain::think(t, crate::i18n::today(), balance, &recs, &loans, 365)
+                let balance = piggy_core::cash::balance_as_of(&p, t, &loans, discipline::savings_total(&p.discipline), now.today);
+                brain::think(brain::World {
+                    txs: t,
+                    clock: now,
+                    balance,
+                    recs: &recs,
+                    loans: &loans,
+                    planned: &p.discipline.planned,
+                    about: &p.discipline.about,
+                    horizon_days: 365,
+                })
             })
         });
         Self {
@@ -127,7 +140,9 @@ impl AppState {
             recurring,
             loans,
             mind,
+            clock,
             weeks: RwSignal::new(crate::api::load_weeks()),
+            avatar: RwSignal::new(crate::api::load_avatar()),
             tab: RwSignal::new(Tab::Home),
             toast: RwSignal::new(None),
             modal: RwSignal::new(None),

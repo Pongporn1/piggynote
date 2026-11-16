@@ -18,6 +18,9 @@ use wasm_bindgen::prelude::*;
 pub fn App() -> impl IntoView {
     let st = AppState::new();
     provide_context(st);
+    if let Ok(timer) = set_interval_with_handle(move || st.clock.set(crate::i18n::clock()), std::time::Duration::from_secs(60)) {
+        on_cleanup(move || timer.clear());
+    }
     st.set_lang(st.lang.get_untracked());
 
     // ขั้นตอนเปิดแอป (ทำครั้งเดียว)
@@ -78,6 +81,7 @@ pub fn App() -> impl IntoView {
         }
     });
     listen_document("visibilitychange", move || {
+        st.clock.set(crate::i18n::clock());
         let visible = web_sys::window().and_then(|w| w.document()).is_some_and(|d| !d.hidden());
         if visible && st.phase.get_untracked() == Phase::Ready {
             spawn_local(api::reload(st));
@@ -130,6 +134,7 @@ fn ErrorView(msg: String) -> impl IntoView {
 
 #[component]
 fn Login() -> impl IntoView {
+    use crate::cast::{sticker, Who};
     let st = use_app();
     let go = move |_| {
         if let Some(cfg) = st.config.get_untracked() {
@@ -138,28 +143,52 @@ fn Login() -> impl IntoView {
             }
         }
     };
+    // ล็อกการเลื่อนทั้งหน้าระหว่างอยู่หน้าล็อกอิน (ใส่คลาสที่ <html>) แล้วปลดเมื่อออกจากหน้านี้
+    let root = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element());
+    if let Some(r) = &root {
+        let _ = r.class_list().add_1("lock-scroll");
+    }
+    on_cleanup(move || {
+        if let Some(r) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
+            let _ = r.class_list().remove_1("lock-scroll");
+        }
+    });
+    // ทีมที่ยืนล้อมน้องหมู 4 มุมเวที: (ตัวละคร, คลาสตำแหน่ง) — ตำแหน่งจริงอยู่ใน style.css (.pal-*)
+    const RING: [(Who, &str); 4] = [(Who::Cat, "pal-cat"), (Who::Owl, "pal-owl"), (Who::Rabbit, "pal-rabbit"), (Who::Fox, "pal-fox")];
     view! {
         <div class="center-screen login">
-            <LangSwitch/>
-            <span class="wiggle" inner_html=icons::svg("piggy", 130, "#ffc2d1")></span>
-            <h1 class="title">{move || tr(st.lang.get(), "กระปุกจด", "PiggyNote")}</h1>
-            <p class="lead">{move || tr(st.lang.get(),
-                "จดรายรับรายจ่าย แล้วรู้เลยว่าเงินจะพอใช้ถึงวันไหน",
-                "Track what you spend and see how long your money will last")}</p>
-            <div class="card tilt-l features">
-                <p><span inner_html=icons::svg("calendar", 28, "#fff")></span>{move || tr(st.lang.get(), "พยากรณ์วันที่เงินหมด", "Predicts when money runs out")}</p>
-                <p><span inner_html=icons::svg("nav-stats", 28, "#fff")></span>{move || tr(st.lang.get(), "สถิติว่าใช้วันละเท่าไหร่ ซื้ออะไรบ่อย", "Daily spending stats & top buys")}</p>
-                <p><span inner_html=icons::svg("flag", 28, "#bdebd3")></span>{move || tr(st.lang.get(), "ตั้งเป้าให้เงินพอถึงวันเงินเดือนออก", "Budget until your next payday")}</p>
+            <div class="login-top"><LangSwitch/></div>
+            // เวที: น้องหมูตรงกลาง ทีมยืนล้อม แล้วโค้ชชิบะวิ่งไล่กระรอกผ่านหน้าเวทีเป็นระยะ
+            // เวที: น้องหมูตรงกลาง + ทีม 4 ตัว — ยืดเต็มที่ว่างที่เหลือ แล้วย่อฉากข้างในให้พอดีเสมอ (container query) → ไม่ล้นจอ
+            <div class="stage" aria-hidden="true">
+                <div class="stage-in">
+                    <i class="stage-floor"></i>
+                    {move || {
+                        let l = st.lang.get();
+                        RING.iter().enumerate().map(|(i, (w, cls))| view! {
+                            <span class=format!("pal {cls}") style=format!("--i:{i}")>
+                                {sticker(*w, l, 100)}
+                            </span>
+                        }).collect_view()
+                    }}
+                    <div class="stage-pig" inner_html=move || crate::mascot::svg(st.lang.get())></div>
+                </div>
             </div>
-            <button class="btn primary big" on:click=go>
-                <span inner_html=icons::svg("key", 28, "#ffe59a")></span>
-                {move || tr(st.lang.get(), "เข้าสู่ระบบด้วย Google", "Sign in with Google")}
-            </button>
+            <div class="login-panel">
+                <h1 class="title login-title">{move || tr(st.lang.get(), "กระปุกจด", "PiggyNote")}</h1>
+                <p class="lead">{move || tr(st.lang.get(),
+                    "จดรายรับรายจ่าย แล้วรู้เลยว่าเงินจะพอใช้ถึงวันไหน",
+                    "Track what you spend and see how long your money will last")}</p>
+                <button class="btn primary big login-go" on:click=go>
+                    <span inner_html=icons::svg("key", 28, "#ffe59a")></span>
+                    {move || tr(st.lang.get(), "เข้าสู่ระบบด้วย Google", "Sign in with Google")}
+                </button>
+                <a class="login-privacy small muted" href="/privacy.html">{move || tr(st.lang.get(), "ความเป็นส่วนตัว", "Privacy")}</a>
+            </div>
         </div>
     }
 }
 
-/// ปุ่มสลับภาษา TH / EN
 #[component]
 pub fn LangSwitch() -> impl IntoView {
     let st = use_app();
@@ -178,6 +207,16 @@ fn Main() -> impl IntoView {
     // แท็บก่อนหน้า (ไว้รู้ว่าหน้าใหม่ควรเลื่อนเข้ามาจากทางไหน)
     let prev_tab = StoredValue::new(None::<Tab>);
     let enter_gen = StoredValue::new(0u32);
+    provide_context(crate::cast::AskOpen(RwSignal::new(false)));
+    provide_context(crate::pages::ask::Chat::new());
+    // พลังชีวิตของทีม: ทุกตัวอยู่ได้ด้วยเงินในกระปุก (ดู vital.rs)
+    provide_context(crate::vital::Current(Memo::new(move |_| crate::vital::Vital::pick(&pages::snapshot(st)))));
+    // สกินของทีม: คิดจากสภาพเงินตอนนี้ แล้วทุกตัวละครหยิบไปใส่ (ดู skin.rs)
+    provide_context(crate::skin::Current(Memo::new(move |_| {
+        let snap = pages::snapshot(st);
+        let income = st.txs.with(|t| crate::skin::income_today(t, snap.today));
+        crate::skin::Skin::pick(&snap, income)
+    })));
     view! {
         <header class="top">
             <span class="mood-pig" inner_html=move || icons::svg(pages::snapshot(st).mood_icon(), 42, "#ffc2d1")></span>
@@ -200,6 +239,12 @@ fn Main() -> impl IntoView {
                     }
                 }}</span>
             </Show>
+            // รูปโปรไฟล์ (ถ้าตั้งไว้) — แตะเพื่อไปหน้าตั้งค่า
+            {move || st.avatar.get().map(|src| view! {
+                <button class="avatar" aria-label=move || tr(st.lang.get(), "โปรไฟล์", "Profile") on:click=move |_| st.tab.set(Tab::Settings)>
+                    <img src=src alt=""/>
+                </button>
+            })}
             <button class="icon-btn eye-btn" aria-label=move || tr(st.lang.get(), "ซ่อน/แสดงยอดเงิน", "Hide/show amounts")
                 on:click=move |_| st.toggle_hide()
                 inner_html=move || icons::svg(if st.hide.get() { "eye-off" } else { "eye" }, 26, "#fff")></button>
@@ -249,10 +294,12 @@ fn Main() -> impl IntoView {
                     Tab::Savings => view! { <SavingsPage/> }.into_any(),
                     Tab::Wishlist => view! { <WishlistPage/> }.into_any(),
                 };
-                view! { <div class=enter>{page}</div> }
+                view! { <div class=enter data-tab=format!("{tab:?}").to_lowercase()>{page}</div> }
             }}
         </main>
         <Nav/>
+        // แม่หมอเหมียวเกาะขอบจอ: แตะเพื่อถามกระปุกได้ทุกหน้า
+        <crate::cast::AskBuddy/>
         <crate::intro::Intro/>
     }
 }
