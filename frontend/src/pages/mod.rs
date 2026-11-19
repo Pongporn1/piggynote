@@ -305,10 +305,13 @@ pub fn snapshot(st: AppState) -> Snapshot {
         let target = plan::target_date(profile.goal_date, &recs, today);
         let schedule = piggy_core::cash::Schedule::new(balance, today, target, txs, &recs, &loans, &profile.discipline.planned);
         let goal_budget = profile.goal_date.filter(|g| *g >= today).map(|_| schedule.allowance(spent_today));
-        let today_budget = profile.daily_budget.or_else(|| goal_budget.map(|p| p.per_day));
+        // งบจากวันเป้าหมาย ปัดลงเป็นบาทเต็ม (ปลอดภัยกว่า และไม่ดูแม่นเกินจริง)
+        let today_budget = profile.daily_budget.or_else(|| goal_budget.map(|p| p.per_day.floor()));
         // โค้ชหมู: ถ้าแนวโน้มจะไม่พอ วางแผนเป็นขั้นๆ ว่าควรทำอะไร (ใช้จังหวะการใช้เงินจากสมองถ้ามี)
         let owed_to_me: f64 = loans.iter().filter(|l| !l.settled && l.direction == piggy_core::LoanDir::Lend).map(|l| l.outstanding()).sum();
-        let ctx = coach::Context { expected_per_day: mind.as_ref().map(|m| m.per_day), savings, owed_to_me };
+        // ลำดับขั้นของแผน: ลองแบบที่ผู้ใช้เคยทำได้จริงก่อน (ดู smart.rs)
+        let order = crate::smart::coach_order(txs, today);
+        let ctx = coach::Context { expected_per_day: mind.as_ref().map(|m| m.per_day), savings, owed_to_me, order };
         let advice = coach::scheduled(txs, &schedule, spent_today, ctx);
         let streak = today_budget.map(|b| dis::streak(txs, today, b));
         let mood = dis::mood(spent_today, today_budget, advice.is_some(), streak.map(|s| s.current).unwrap_or(0));
@@ -358,8 +361,8 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
         Lang::En => format!("At this pace you'll be about {} short before {}", m(a.shortfall), i18n::date_short(l, a.target)),
     };
     let pace = match l {
-        Lang::Th => format!("ต้องใช้ไม่เกินวันละ {} (ตอนนี้ราว {})", i18n::money(a.allowed_per_day), m(a.current_per_day)),
-        Lang::En => format!("Keep it under {}/day (now about {})", i18n::money(a.allowed_per_day), m(a.current_per_day)),
+        Lang::Th => format!("ต้องใช้ไม่เกินวันละ {} (ตอนนี้ราว {})", i18n::money(a.allowed_per_day.floor()), m(a.current_per_day)),
+        Lang::En => format!("Keep it under {}/day (now about {})", i18n::money(a.allowed_per_day.floor()), m(a.current_per_day)),
     };
     let (effort, effort_cls) = match a.effort {
         Effort::Easy => (tr(l, "ปรับนิดเดียวก็พอ", "A small tweak does it"), "chip ok"),
@@ -379,13 +382,15 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
         }
     }).collect_view();
     let has_steps = !a.steps.is_empty();
+    // ยอดรวมที่โชว์ = ผลรวมของตัวเลขแต่ละขั้นที่ปัดแล้ว (+฿14 +฿14 +฿12 = ฿40) ไม่งั้นจะเห็นผลรวมไม่ตรง (฿39)
+    let covered_shown = if has_steps { a.steps.iter().map(|s| s.save_per_day().round()).sum::<f64>() } else { a.covered };
     let covered_line = match (a.still_short > 1.0, l) {
-        (false, Lang::Th) => format!("ทำครบ = ประหยัดวันละ {} พอถึง {} พอดี", m(a.covered), i18n::date_short(l, a.target)),
-        (false, Lang::En) => format!("Do all of it = save {}/day — enough to reach {}", m(a.covered), i18n::date_short(l, a.target)),
+        (false, Lang::Th) => format!("ทำครบ = ประหยัดวันละ {} พอถึง {} พอดี", m(covered_shown), i18n::date_short(l, a.target)),
+        (false, Lang::En) => format!("Do all of it = save {}/day — enough to reach {}", m(covered_shown), i18n::date_short(l, a.target)),
         (true, Lang::Th) => format!("ทำครบได้วันละ {} — พอถึงราว {} ยังขาดวันละ {} (รวม {})",
-            m(a.covered), i18n::date_short(l, a.reach), m(a.still_short), m(a.still_short * a.days as f64)),
+            m(covered_shown), i18n::date_short(l, a.reach), m(a.still_short), m(a.still_short * a.days as f64)),
         (true, Lang::En) => format!("All of it saves {}/day — lasts until about {}, still {}/day short ({} in total)",
-            m(a.covered), i18n::date_short(l, a.reach), m(a.still_short), m(a.still_short * a.days as f64)),
+            m(covered_shown), i18n::date_short(l, a.reach), m(a.still_short), m(a.still_short * a.days as f64)),
     };
     let rescue = (!a.rescue.is_empty()).then(|| {
         let rows = a.rescue.iter().map(|r| {
@@ -411,7 +416,9 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
         }
     });
     // ปุ่มตั้งงบต่อวันตามแผน — ปัดลงเป็นเลขจำง่าย และโชว์เฉพาะเมื่อยังไม่ได้ตั้งไว้เท่านี้
-    let budget = a.allowed_per_day;
+    // ปัดลงเป็นบาทเต็ม (฿142.01 → ฿142) ไม่ให้ดูแม่นเกินจริง
+    let budget = a.allowed_per_day.floor();
+    crate::smart::remember_plan(st.clock.get_untracked().today, &a.steps);
     let already = st.profile.with_untracked(|p| p.as_ref().and_then(|p| p.daily_budget)).is_some_and(|b| (b - budget).abs() < 0.005);
     let saving = RwSignal::new(false);
     let set_budget = move |_| {
@@ -460,8 +467,17 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
 /// ข้อความ "ถ้ายังใช้แบบนี้ต่อ เงินจะหมดวันไหน"
 pub fn projection_line(l: Lang, p: Projection) -> String {
     match (p, l) {
-        (Projection::Until { until, .. }, Lang::Th) => format!("ถ้ายังใช้แบบนี้ต่อ เงินจะหมดประมาณ {}", i18n::date_long(l, until)),
-        (Projection::Until { until, .. }, Lang::En) => format!("At this pace you'll run out around {}", i18n::date_long(l, until)),
+        // until = "วันสุดท้ายที่เงินยังพอใช้ทั้งวัน" (ไม่ใช่วันที่เงินเหลือ 0) → บอกให้ชัดว่าเริ่มไม่พอวันถัดไป
+        (Projection::Until { until, .. }, Lang::Th) => format!(
+            "ถ้ายังใช้แบบนี้ต่อ เงินพอใช้ถึง {} แล้วจะเริ่มไม่พอตั้งแต่ {}",
+            i18n::date_long(l, until),
+            i18n::date_long(l, until + chrono::Duration::days(1))
+        ),
+        (Projection::Until { until, .. }, Lang::En) => format!(
+            "At this pace your money covers you through {} and runs short from {}",
+            i18n::date_long(l, until),
+            i18n::date_long(l, until + chrono::Duration::days(1))
+        ),
         (Projection::Broke, Lang::Th) => "เงินหมดแล้ว".into(),
         (Projection::Broke, Lang::En) => "You're out of money".into(),
         _ => String::new(),
@@ -483,6 +499,111 @@ pub fn overspend_modal(st: AppState, l: Lang, advice: Option<Advice>) -> impl In
             <button class="btn primary" on:click=move |_| { st.modal.set(None); st.tab.set(Tab::Stats); }>
                 {tr(l, "ดูสถิติ", "See stats")}
             </button>
+        </div>
+    }
+}
+
+/// วันเงินเข้า: คิดแผนแบ่งเงิน (None = เงินก้อนเล็ก ไม่ต้องเสนอ)
+/// ช่วงที่คิด = วันนี้ถึงวันก่อนเงินรอบหน้า (ไม่มีรายรับประจำ = สิ้นเดือน)
+pub fn payday_split(st: AppState, income: f64) -> Option<piggy_core::payday::Split> {
+    let snap = snapshot(st);
+    if !piggy_core::payday::worth_splitting(income, snap.pace().map(|p| p.0)) {
+        return None;
+    }
+    let today = snap.today;
+    let profile = st.profile.get_untracked().unwrap_or_default();
+    let recs = st.recurring.get_untracked();
+    let loans = st.loans.get_untracked();
+    let until = plan::target_date(None, &recs, today);
+    let mut bills: Vec<piggy_core::payday::Bill> = vec![];
+    for r in recs.iter().filter(|r| r.active && r.kind == Kind::Expense) {
+        let mut d = plan::next_pay_date(r, today);
+        while d <= until {
+            bills.push(piggy_core::payday::Bill { name: r.name.clone(), amount: r.amount, date: d });
+            d = plan::next_pay_date(r, d);
+        }
+    }
+    for p in profile.discipline.planned.iter().filter(|p| p.date <= until) {
+        bills.push(piggy_core::payday::Bill { name: p.name.clone(), amount: p.amount, date: p.date.max(today) });
+    }
+    let schedule = st.txs.with_untracked(|t| piggy_core::cash::Schedule::new(snap.balance, today, until, t, &recs, &loans, &profile.discipline.planned));
+    Some(piggy_core::payday::plan(income, &schedule, bills, &profile.discipline.goals, snap.pace().map(|p| p.0), snap.spent_today))
+}
+
+/// ป๊อปอัปวันเงินเข้า: แผนเดียว ยืนยันทีเดียว (หยอดเป้า + ตั้งงบต่อวัน)
+pub fn payday_modal(st: AppState, l: Lang, s: piggy_core::payday::Split) -> impl IntoView {
+    let m = |v: f64| i18n::money(v);
+    let bills = s.bills.iter().take(3).map(|b| view! {
+        <li>
+            <span inner_html=icons::svg("calendar", 26, category::YELLOW)></span>
+            <span>{match l {
+                Lang::Th => format!("กันไว้จ่าย{} ({})", b.name, i18n::date_short(l, b.date)),
+                Lang::En => format!("Keep for {} ({})", b.name, i18n::date_short(l, b.date)),
+            }}</span>
+            <b>{m(b.amount)}</b>
+        </li>
+    }).collect_view();
+    let save = s.save.clone().map(|(_, name, amount)| view! {
+        <li>
+            <span inner_html=icons::svg("jar", 26, category::MINT)></span>
+            <span>{match l { Lang::Th => format!("หยอดเป้า \"{name}\""), Lang::En => format!("Add to \"{name}\"") }}</span>
+            <b>{m(amount)}</b>
+        </li>
+    });
+    let budget = s.per_day;
+    let saving = RwSignal::new(false);
+    let split = s.clone();
+    let apply = move |_| {
+        let Some(mut p) = st.profile.get_untracked() else { return };
+        if let Some((id, _, amount)) = &split.save {
+            if let Some(g) = p.discipline.goals.iter_mut().find(|g| &g.id == id) {
+                g.saved = ((g.saved + amount) * 100.0).round() / 100.0;
+            }
+        }
+        if budget >= 1.0 {
+            p.daily_budget = Some(budget);
+        }
+        saving.set(true);
+        spawn_local(async move {
+            let l = st.lang.get_untracked();
+            match api::save_profile(st, &p).await {
+                Ok(saved) => {
+                    st.profile.set(Some(saved));
+                    st.persist_cache();
+                    st.modal.set(None);
+                    st.notify(match l {
+                        Lang::Th => format!("แบ่งเงินแล้ว! ใช้ได้วันละ {}", i18n::money(budget)),
+                        Lang::En => format!("Done! {}/day to spend", i18n::money(budget)),
+                    });
+                }
+                Err(e) => {
+                    saving.set(false);
+                    st.notify(e);
+                }
+            }
+        });
+    };
+    let has_bills = !s.bills.is_empty();
+    view! {
+        <span class="wiggle">{crate::cast::sticker(crate::cast::Who::Pig, l, 76)}</span>
+        <h3>{match l { Lang::Th => format!("เงินเข้า {} แล้ว!", m(s.income)), Lang::En => format!("{} came in!", m(s.income)) }}</h3>
+        <p class="muted">{tr(l, "น้องหมูแบ่งให้แบบนี้ดีไหม?", "How about splitting it like this?")}</p>
+        <ul class="pay-list">
+            {bills}
+            {save}
+            <li>
+                <span inner_html=icons::svg("coin", 26, category::PINK)></span>
+                <span>{match l {
+                    Lang::Th => format!("ใช้ได้วันละ (ถึง {})", i18n::date_short(l, s.until)),
+                    Lang::En => format!("Daily budget (to {})", i18n::date_short(l, s.until)),
+                }}</span>
+                <b class="pay-day">{m(budget)}</b>
+            </li>
+        </ul>
+        {has_bills.then(|| view! { <p class="small muted">{tr(l, "บิลหักไว้ในงบต่อวันแล้ว ไม่ต้องย้ายเงินเอง", "Bills are already counted in the daily budget")}</p> })}
+        <div class="row">
+            <button class="btn" on:click=move |_| st.modal.set(None)>{tr(l, "ไม่ต้อง", "Not now")}</button>
+            <button class="btn primary" disabled=move || saving.get() on:click=apply>{tr(l, "แบ่งตามนี้", "Split it")}</button>
         </div>
     }
 }

@@ -194,20 +194,39 @@ pub async fn forget(supa: &Supa, service: &str, endpoint: &str) {
     let _ = supa.raw(Method::Delete, &url, service, service, None, None).await;
 }
 
-/// ข้อความเตือนให้จด (ภาษาตามที่ผู้ใช้ตั้ง)
-pub fn reminder(th: bool, name: &str) -> serde_json::Value {
-    let (title, body) = if th {
-        (
-            if name.is_empty() { "วันนี้ยังไม่ได้จดเลยนะ 🐷".to_string() } else { format!("{name} วันนี้ยังไม่ได้จดเลยนะ 🐷") },
-            "ใช้อะไรไปบ้าง? จดสั้นๆ ไม่ถึงนาที ให้สตรีคไม่ขาด",
-        )
-    } else {
-        (
-            if name.is_empty() { "Nothing logged today 🐷".to_string() } else { format!("{name}, nothing logged today 🐷") },
-            "Spent anything? A 10-second note keeps your streak alive.",
-        )
+fn items(th: bool, missing: &[piggy_core::routine::Habit]) -> String {
+    missing
+        .iter()
+        .map(|h| if th { format!("{} ฿{}", h.note, h.amount.round()) } else { format!("{} ฿{}", h.note, h.amount.round()) })
+        .collect::<Vec<_>>()
+        .join(if th { " กับ " } else { " and " })
+}
+
+/// ข้อความเตือนให้จด (ภาษาตามที่ผู้ใช้ตั้ง) — ถ้ารู้ว่าปกติวันนี้ซื้ออะไร บอกด้วย
+pub fn reminder(th: bool, name: &str, missing: &[piggy_core::routine::Habit]) -> serde_json::Value {
+    let title = match (th, name.is_empty()) {
+        (true, true) => "วันนี้ยังไม่ได้จดเลยนะ 🐷".to_string(),
+        (true, false) => format!("{name} วันนี้ยังไม่ได้จดเลยนะ 🐷"),
+        (false, true) => "Nothing logged today 🐷".to_string(),
+        (false, false) => format!("{name}, nothing logged today 🐷"),
     };
-    serde_json::json!({ "title": title, "body": body, "url": "/?tab=add" })
+    let body = match (th, missing.is_empty()) {
+        (true, true) => "ใช้อะไรไปบ้าง? จดสั้นๆ ไม่ถึงนาที ให้สตรีคไม่ขาด".to_string(),
+        (true, false) => format!("วันนี้ซื้อ{}เหมือนทุกวันไหม? แตะเดียวจดได้เลย", items(true, missing)),
+        (false, true) => "Spent anything? A 10-second note keeps your streak alive.".to_string(),
+        (false, false) => format!("Had your usual {} today? One tap logs it.", items(false, missing)),
+    };
+    serde_json::json!({ "title": title, "body": body, "url": "/?tab=home" })
+}
+
+/// จดแล้วบางส่วน แต่ของประจำยังไม่เห็น
+pub fn forgot(th: bool, missing: &[piggy_core::routine::Habit]) -> serde_json::Value {
+    let (title, body) = if th {
+        ("ลืมจดอะไรไปหรือเปล่า? 🐰".to_string(), format!("ยังไม่เห็น{}ของวันนี้ แตะเดียวจดได้ที่หน้าแรก", items(true, missing)))
+    } else {
+        ("Forgot one? 🐰".to_string(), format!("No {} yet today — one tap on the home screen logs it", items(false, missing)))
+    };
+    serde_json::json!({ "title": title, "body": body, "url": "/?tab=home" })
 }
 
 #[cfg(test)]

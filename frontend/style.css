@@ -139,7 +139,7 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 /* ---------- ฟอร์ม ---------- */
 label { display: block; font-weight: 600; margin: 12px 0 6px; }
 label:first-of-type { margin-top: 0; }
-input[type="text"], input[type="number"], input[type="date"] {
+input[type="text"], input[type="number"], input[type="date"], input[type="search"] {
   width: 100%; min-height: 46px; padding: 9px 12px;
   font: inherit; font-size: 16px; /* 16px กัน iPhone ซูมเข้าเวลาแตะช่องกรอก */
   color: var(--ink); background: var(--field);
@@ -1008,6 +1008,8 @@ input[type="date"] { min-height: 44px; }
   margin-bottom: 0;
 }
 .login-top { align-self: stretch; display: flex; justify-content: flex-end; z-index: 3; }
+/* แถวบนกว้างเต็มจอแต่มีแค่ปุ่มภาษา: ปล่อยให้แตะทะลุแถวไปโดนปุ่มข้ามของหนังที่อยู่ใต้ได้ */
+.login-top { pointer-events: none; } .login-top > * { pointer-events: auto; }
 .login .lang-switch { align-self: auto; }
 
 /* เวที */
@@ -1043,6 +1045,8 @@ input[type="date"] { min-height: 44px; }
 .login .lead { font-size: clamp(.92rem, 2.1dvh, 1.08rem); margin: 0 6px; color: var(--ink-soft); animation: lg-rise .7s .5s var(--ease-out) backwards; }
 .login-go { margin: 0; max-width: 360px; animation: lg-rise .6s .7s var(--ease-out) backwards; }
 .login-privacy { text-decoration: underline; }
+/* แผงลอยอยู่บนฉาก: พื้นการ์ดโปร่งแสงนิดๆ ให้อ่านออกทั้งตอนฉากกลางวันและกลางคืน */
+.login:has(.film) .login-panel { box-sizing: border-box; max-width: 440px; padding: 16px 18px 14px; background: color-mix(in srgb, var(--card) 82%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); border: 2.5px solid var(--border); border-radius: var(--wobbly); box-shadow: 4px 5px 0 var(--shadow); }
 
 /* จอเตี้ย: ซ่อนป้ายคุณสมบัติ */
 @media (max-height: 560px) { .login .lead { display: none; } }
@@ -1050,6 +1054,7 @@ input[type="date"] { min-height: 44px; }
 @media (min-width: 900px) and (min-height: 500px) {
   .login { display: grid; grid-template-columns: 1.15fr 1fr; grid-template-rows: auto 1fr; align-items: center; justify-items: center; padding: 20px clamp(24px, 5vw, 80px); column-gap: 3vw; }
   .login-top { grid-column: 1 / -1; justify-self: stretch; }
+  .login-panel { grid-column: 2; grid-row: 2; }
   .stage { align-self: stretch; height: min(82vh, 720px); }
   .stage-in { --s: min(100cqw, 116cqh, 680px); }
   .login-panel { align-items: flex-start; text-align: left; max-width: 480px; justify-self: start;
@@ -1103,6 +1108,138 @@ input[type="date"] { min-height: 44px; }
 .chat-note { margin: 0; font-size: .74rem; line-height: 1.4; }
 .ask-sheet .chat { margin: 0; border-radius: 24px 24px 0 0; }
 @media (prefers-reduced-motion: reduce) { .chat-row, .typing i { animation: none; } }
+/* ไฮไลต์คำตอบสำคัญ — เหมือนปากกาเมจิกขีดทับ ค่อยๆ ปาดตอนคำนั้นโผล่ */
+.chat-bubble mark.hl {
+  color: inherit; font-weight: 700; padding: 0 3px; margin: 0 -1px; border-radius: 3px;
+  background: linear-gradient(100deg, transparent 0 2%, var(--hl, #ffe59a) 4% 96%, transparent 98%) 0 60% / 100% 62% no-repeat;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+.chat-row.live mark.hl { animation: hl-sweep .55s cubic-bezier(.3,.7,.3,1) backwards; animation-delay: calc(var(--i) * 42ms + 260ms); }
+@keyframes hl-sweep { from { background-size: 0% 62%; } }
+/* ตัวเลขสำคัญที่แอปหาเจอเอง (ยอดเงิน วันที่ จำนวนวัน) — เน้นเบากว่าจุดที่ AI เลือก */
+.chat-bubble mark.hl.short { white-space: nowrap; }
+.chat-bubble mark.hl.fact { font-weight: 650; background-image: linear-gradient(100deg, transparent 0 2%, color-mix(in srgb, var(--hl, #ffe59a) 55%, transparent) 4% 96%, transparent 98%); background-size: 100% 42%; background-position: 0 88%; }
+.chat-row.live mark.hl.fact { animation-name: hl-sweep-soft; }
+@keyframes hl-sweep-soft { from { background-size: 0% 42%; } }
+:root[data-theme="dark"] .chat-bubble mark.hl.fact { color: #f3e3bd; background-image: linear-gradient(100deg, transparent 0 2%, rgba(255, 196, 92, .16) 4% 96%, transparent 98%); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .chat-bubble mark.hl.fact { color: #f3e3bd; background-image: linear-gradient(100deg, transparent 0 2%, rgba(255, 196, 92, .16) 4% 96%, transparent 98%); } }
+:root[data-theme="dark"] .chat-bubble mark.hl { color: #ffe6a8; background-image: linear-gradient(100deg, transparent 0 2%, rgba(255, 196, 92, .28) 4% 96%, transparent 98%); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .chat-bubble mark.hl { color: #ffe6a8; background-image: linear-gradient(100deg, transparent 0 2%, rgba(255, 196, 92, .28) 4% 96%, transparent 98%); } }
+
+/* รูปในแชต */
+.chat-photo { display: block; min-width: 96px; min-height: 72px; max-width: min(220px, 100%); max-height: 260px; background: var(--field); margin: 2px 0 6px; border-radius: 12px; border: 2px solid var(--border); object-fit: cover; }
+.chat-photo-gone { display: block; font-size: .78rem; opacity: .7; margin-bottom: 2px; }
+.chat-photos { margin: 2px 0 6px; }
+.chat-photos .chat-photo { margin: 0; }
+/* หลายรูปในข้อความเดียว → ตาราง 2 คอลัมน์ รูปจัตุรัส */
+.chat-photos.many { display: grid; grid-template-columns: repeat(2, minmax(0, 104px)); gap: 6px; }
+.chat-photos.many .chat-photo { width: 100%; min-width: 0; height: auto; aspect-ratio: 1; }
+.chat-attach { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; border: 2px dashed var(--border); border-radius: 16px; background: color-mix(in srgb, var(--blue) 25%, var(--card)); animation: chat-in .3s var(--spring) backwards; }
+.chat-attach-strip { display: flex; gap: 8px; overflow-x: auto; padding: 6px 6px 2px 0; scrollbar-width: none; }
+.chat-attach-strip::-webkit-scrollbar { display: none; }
+.chat-attach-item { position: relative; flex: 0 0 auto; animation: chat-in .3s var(--spring) backwards; }
+.chat-attach-item img { display: block; width: 58px; height: 58px; object-fit: cover; border-radius: 10px; border: 2px solid var(--border); }
+.chat-attach-wait, .chat-attach-more { width: 58px; height: 58px; display: grid; place-items: center; flex: 0 0 auto; text-align: center; border-radius: 10px; border: 2px dashed var(--border); }
+.chat-attach-wait { font-size: .62rem; }
+.chat-attach-more { font-size: 1.6rem; line-height: 1; cursor: pointer; color: var(--ink-soft); background: var(--card); }
+.chat-attach-hint { font-size: .78rem; line-height: 1.35; color: var(--ink-soft); }
+/* ปุ่มลบรูปเล็กๆ มุมขวาบนของแต่ละรูป (พื้นที่กดจริงใหญ่กว่าที่เห็น) */
+.chat-attach-x { position: absolute; top: -7px; right: -7px; width: 24px; height: 24px; padding: 0; display: grid; place-items: center; border-radius: 50%; border: 2px solid var(--border); background: var(--card); color: inherit; font-size: .7rem; line-height: 1; }
+.chat-attach-x::after { content: ""; position: absolute; inset: -8px; }
+.chat-cam { flex: 0 0 auto; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; border: 2px solid var(--border); background: color-mix(in srgb, var(--blue) 55%, var(--card)); color: var(--on-pastel); box-shadow: 2px 2px 0 var(--shadow); cursor: pointer; transition: transform .15s var(--spring); }
+.chat-cam:active { transform: scale(.88); }
+.chat-cam.busy { opacity: .5; pointer-events: none; }
+:root[data-theme="dark"] .chat-cam { background: #2f4a5e; color: var(--ink); }
+
+/* ป้ายบอกว่าใช้สมองแบบไหนตอบ */
+.model-chip { display: inline-block; margin-top: 6px; padding: 1px 8px; font-size: .7rem; font-weight: 600; border-radius: 999px; border: 1.5px solid color-mix(in srgb, var(--border) 45%, transparent); color: var(--ink-soft); }
+
+/* การ์ดงานที่แม่หมอเตรียมให้ — ต้องกดยืนยันก่อนทุกครั้ง */
+.agent-cards { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.agent-title { margin: 0; font-size: .78rem; font-weight: 700; color: var(--ink-soft); }
+.agent-card { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px; border: 2px solid var(--border); border-radius: 14px; background: color-mix(in srgb, var(--mint) 30%, var(--card)); animation: chat-in .35s var(--spring) backwards; }
+.agent-card.danger { background: color-mix(in srgb, var(--pink) 35%, var(--card)); border-style: dashed; }
+.agent-card.done { background: color-mix(in srgb, var(--mint) 55%, var(--card)); }
+.agent-card.cancelled { opacity: .55; }
+.agent-card.failed { border-color: var(--red); }
+.agent-text { flex: 1 1 160px; font-size: .88rem; font-weight: 600; line-height: 1.35; white-space: pre-line; }
+.agent-btns { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-left: auto; }
+.agent-btns .btn.small, .agent-all { width: auto; margin: 0; padding: 5px 14px; font-size: .85rem; background: var(--pink); color: var(--on-pastel); }
+.agent-card.danger .btn.small { background: color-mix(in srgb, var(--red) 30%, var(--card)); }
+.agent-btns .link.small { font-size: .85rem; color: inherit; }
+.agent-status { font-size: .8rem; font-weight: 600; }
+.agent-status.ok { color: var(--green); }
+.agent-status.bad { color: var(--red); }
+.agent-all { align-self: flex-start; }
+:root[data-theme="dark"] .agent-card { background: #24352e; }
+:root[data-theme="dark"] .agent-card.danger { background: #3d2533; }
+:root[data-theme="dark"] .agent-card.done { background: #1f4032; }
+:root[data-theme="dark"] .agent-card.danger .btn.small { background: #e79ab0; color: #2a1a24; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .agent-card.danger .btn.small { background: #e79ab0; color: #2a1a24; } }
+@media (prefers-reduced-motion: reduce) { .chat-row.live mark.hl, .agent-card, .chat-attach { animation: none; } }
+/* ── ทีมกระปุกในแชต ─────────────────────────────────────────── */
+/* ฟองของแขกรับเชิญ: เล็กกว่าแม่หมอนิด มีแถบสีประจำตัวทางซ้าย + ชื่อ/หน้าที่ */
+.chat-row.guest .chat-bubble { border-left-width: 5px; border-left-color: var(--who, var(--border)); font-size: .95em; }
+.chat-row.who-pig { --who: #f39bb4; } .chat-row.who-owl { --who: #b08a5a; } .chat-row.who-shiba { --who: #f0a35e; }
+.chat-row.who-rabbit { --who: #b9a3ef; } .chat-row.who-squirrel { --who: #c98b4f; } .chat-row.who-sloth { --who: #a59882; }
+.chat-row.who-fox { --who: #f07f3c; } .chat-row.who-turtle { --who: #6cc79a; } .chat-row.who-raccoon { --who: #8a8fa3; }
+.chat-who { display: flex; align-items: baseline; gap: 6px; margin-bottom: 2px; font-size: .78rem; font-weight: 700; color: var(--who, var(--ink-soft)); }
+.chat-who small { font-weight: 500; opacity: .75; color: var(--ink-soft); }
+:root[data-theme="dark"] .chat-who { filter: brightness(1.25); }
+/* รีแอ็กชันของตัวละครบนข้อความเรา */
+.chat-row.me .chat-bubble { position: relative; }
+.chat-row.me:has(.chat-react) { margin-bottom: 16px; }
+.chat-react { position: absolute; left: -18px; bottom: -19px; display: inline-flex; align-items: center; gap: 1px; padding: 1px 7px 1px 1px; border-radius: 999px; border: 2px solid var(--border); background: var(--card); box-shadow: 1px 2px 0 var(--shadow); line-height: 1; animation: react-pop .5s var(--spring) .35s backwards; }
+.chat-react i { font-style: normal; font-size: .95rem; }
+@keyframes react-pop { from { transform: scale(0) rotate(-20deg); opacity: 0; } }
+/* ใครถือการ์ด */
+.agent-boss { flex: 0 0 auto; line-height: 0; margin-left: -2px; }
+/* แถบทีมกำลังทำงาน */
+.work-face { animation: work-bob 1s ease-in-out infinite; transform-origin: 50% 100%; }
+@keyframes work-bob { 0%, 100% { transform: translateY(0) rotate(0); } 25% { transform: translateY(-4px) rotate(-4deg); } 75% { transform: translateY(-2px) rotate(4deg); } }
+.work-bubble { display: flex; flex-direction: column; gap: 6px; min-width: 180px; background: color-mix(in srgb, var(--lav) 22%, var(--card)); }
+:root[data-theme="dark"] .work-bubble { background: #2c2740; }
+.work-text { font-size: .9rem; font-weight: 600; animation: chat-in .35s var(--spring); }
+.work-dots { display: inline-flex; gap: 3px; margin-left: 4px; vertical-align: middle; }
+.work-dots b { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .35; animation: work-dot 1.1s ease-in-out infinite; }
+.work-dots b:nth-child(2) { animation-delay: .18s; } .work-dots b:nth-child(3) { animation-delay: .36s; }
+@keyframes work-dot { 0%, 70%, 100% { opacity: .25; transform: translateY(0); } 35% { opacity: 1; transform: translateY(-3px); } }
+.work-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.work-crew { display: inline-flex; gap: 2px; }
+.work-crew > span { line-height: 0; opacity: .38; filter: grayscale(.6); transition: opacity .25s, transform .25s var(--spring), filter .25s; }
+.work-crew > span.on { opacity: 1; filter: none; transform: translateY(-3px) scale(1.15); }
+.work-pips { display: inline-flex; gap: 4px; margin-left: auto; }
+.work-pips i { width: 16px; height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--border) 25%, transparent); overflow: hidden; position: relative; }
+.work-pips i.done { background: var(--green); }
+.work-pips i.on::after { content: ""; position: absolute; inset: 0; background: var(--pink); animation: pip-fill 2.4s linear forwards; transform-origin: left; }
+@keyframes pip-fill { from { transform: scaleX(0); } }
+/* ลูกแก้วตอนคิด (SVG ใน pages/ask.rs ORB_SVG): ควันจริงจาก noise (feTurbulence) บิดก้อนสีพาสเทลที่หมุนวนอยู่ข้างใน
+   ยิ่งคิดนาน (--p 0→1) ควันยิ่งสว่าง แสงรอบลูกแก้วยิ่งเรือง */
+.work-main { display: flex; align-items: center; gap: 11px; }
+.work-orb { position: relative; flex: 0 0 auto; width: 38px; height: 38px; border-radius: 50%; line-height: 0; --p: 0;
+  box-shadow: 0 0 calc(5px + 14px * var(--p)) calc(4px * var(--p)) rgba(196, 168, 255, calc(.22 + .5 * var(--p)));
+  transition: box-shadow .8s ease; }
+.work-orb svg { width: 100%; height: 100%; display: block; overflow: hidden; border-radius: 50%; }
+.work-orb .orb-smoke { opacity: calc(.6 + .4 * var(--p)); transition: opacity .8s ease; }
+.work-orb .orb-swirl { transform-box: view-box; transform-origin: 50px 50px; animation: smoke-spin 9s linear infinite; }
+.work-orb .orb-swirl.rev { animation-duration: 13s; animation-direction: reverse; }
+.work-orb .orb-swirl.slow { animation-duration: 19s; }
+.work-orb .orb-stars { animation: orb-sparkle 2.2s ease-in-out infinite alternate; }
+@keyframes smoke-spin { to { transform: rotate(360deg); } }
+@keyframes orb-sparkle { from { opacity: .2; } to { opacity: .9; } }
+@media (prefers-reduced-motion: reduce) { .work-orb .orb-swirl, .work-orb .orb-stars, .work-orb animate { animation: none; } }
+.work-note { font-size: .74rem; color: var(--ink-soft); line-height: 1.35; }
+.work-secs { font-size: .72rem; color: var(--ink-soft); font-variant-numeric: tabular-nums; margin-left: auto; }
+.work-secs:empty { display: none; }
+.work-secs + .work-pips { margin-left: 8px; }
+
+/* รายชื่อตัวละครตอนพิมพ์ @ */
+.mention-pop { display: flex; gap: 6px; overflow-x: auto; padding: 4px 2px; scrollbar-width: none; animation: chat-in .25s var(--spring); }
+.mention-pop::-webkit-scrollbar { display: none; }
+.mention-pop button { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 4px 10px 4px 4px; border: 2px solid var(--border); border-radius: 999px; background: var(--card); color: inherit; }
+.mention-pop button span { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; }
+.mention-pop b { font-size: .82rem; } .mention-pop small { font-size: .68rem; color: var(--ink-soft); }
+@media (prefers-reduced-motion: reduce) { .work-face, .work-dots b, .work-pips i.on::after, .chat-react { animation: none; } }
 
 /* =====================================================================
    iPad / PC: จอกว้างใช้พื้นที่เต็ม
@@ -1110,6 +1247,8 @@ input[type="date"] { min-height: 44px; }
    - หน้าหลัก / สถิติ / ตั้งค่า เรียงการ์ดเป็น 2 คอลัมน์ (3 คอลัมน์บนจอใหญ่)
    - แชตแม่หมอเหมียวเปิดเป็นแผงด้านขวาแทนแผ่นจากด้านล่าง
    ===================================================================== */
+/* หน้าหลักบนมือถือ: กล่องคอลัมน์ไม่มีผลกับการจัดวาง การ์ดเรียงต่อกันแถวเดียวเหมือนเดิม */
+.home-grid, .home-col { display: contents; }
 @media (min-width: 760px) {
   .app { max-width: 1240px; padding: 0 28px 40px 132px; }
   .bottom-nav {
@@ -1125,6 +1264,11 @@ input[type="date"] { min-height: 44px; }
   .top { padding-top: 20px; }
   /* หน้าที่มีการ์ดหลายใบ: เรียงแบบ masonry */
   .page-enter[data-tab="home"], .page-enter[data-tab="stats"], .page-enter[data-tab="settings"] { columns: 2; column-gap: 22px; }
+  /* หน้าหลัก: 2 คอลัมน์จริง (.home-grid > .home-col ดู home.rs) แทน CSS columns ที่ Safari บน iPad วาดการ์ดหาย */
+  .page-enter[data-tab="home"]:has(> .home-grid) { columns: auto; }
+  .page-enter[data-tab="home"] > .home-grid { margin-top: 0; }
+  .home-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 22px; align-items: start; }
+  .home-col { display: block; min-width: 0; }
   .page-enter[data-tab="home"] > *, .page-enter[data-tab="stats"] > *, .page-enter[data-tab="settings"] > * { break-inside: avoid; }
   .page-enter[data-tab="home"] > .card:first-child, .page-enter[data-tab="home"] > :first-child { margin-top: 16px; }
   /* หน้าฟอร์ม/รายการ: กว้างพอดีอ่าน อยู่กลางจอ */
@@ -1148,6 +1292,10 @@ input[type="date"] { min-height: 44px; }
 }
 @media (min-width: 1180px) {
   .page-enter[data-tab="home"], .page-enter[data-tab="settings"] { columns: 3; }
+}
+/* iPad / โน้ตบุ๊กจอเล็ก: ขอบขวาไม่พอให้แม่หมอเหมียวลอยอยู่ → เว้นที่ให้ จะได้ไม่บังยอดเงินในรายการ */
+@media (min-width: 760px) and (max-width: 1343px) {
+  .app { padding-right: 92px; }
 }
 /* คีย์บอร์ด (PC/iPad มีคีย์บอร์ด): เห็นชัดว่ากำลังโฟกัสปุ่มไหน */
 :focus-visible { outline: 3px solid color-mix(in srgb, var(--red) 70%, var(--yellow)); outline-offset: 2px; border-radius: 10px; }
@@ -1341,6 +1489,8 @@ button.owl-pick { font-family: inherit; }
 
 /* ฟอร์มแก้ไขรายการ (ในป๊อปอัป) */
 .modal:has(.tx-edit) { max-height: 88dvh; overflow-y: auto; overscroll-behavior: contain; }
+/* ป๊อปอัปยาว (เช่น เกินงบ + แผนของโค้ช) ต้องไม่ล้นจอจนหัวการ์ดหาย → จำกัดความสูงแล้วเลื่อนในการ์ด */
+.modal { max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .tx-edit { text-align: left; display: flex; flex-direction: column; gap: 4px; margin: 6px 0 4px; }
 .tx-edit label { margin-top: 10px; }
 .tx-edit .seg { margin: 4px 0 0; }
@@ -1351,106 +1501,164 @@ button.owl-pick { font-family: inherit; }
 /* =====================================================================
    📜 ม้วนคัมภีร์ประจำสัปดาห์ (scroll.rs)
    ===================================================================== */
-.scroll-card { overflow: visible; text-align: center; padding: 18px 14px 12px; }
-.scroll {
-  position: relative; display: block; width: 100%; max-width: 460px; margin: 4px auto 0; padding: 0;
-  background: none; border: none; color: #4a3826; font: inherit; cursor: default;
+.scroll-card { overflow: visible; text-align: center; padding: 14px 12px 14px; }
+.scroll-cap { margin: 10px 6px 0; line-height: 1.55; }
+.scroll-new { font-size: 1.3rem; font-weight: 400; color: var(--ink); }
+.tap-hint { display: inline-block; margin-top: 6px; padding: 3px 12px; font-size: .82rem; font-weight: 700; color: #7a1a2c; background: #ffd9de; border: 2px solid var(--border); border-radius: 999px; animation: sc-hint 2.4s ease-in-out infinite; }
+@keyframes sc-hint { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+
+/* ── ม้วนผนึก (ภาพ SVG) ── */
+.scroll-stage { position: relative; display: block; width: 100%; max-width: 340px; margin: 0 auto; padding: 0; background: none; border: none; color: inherit; font: inherit; -webkit-tap-highlight-color: transparent; }
+.scroll-stage.sealed { cursor: pointer; }
+.ss-wrap { line-height: 0; }
+.ss-wrap svg { width: 100%; height: auto; overflow: visible; }
+.ss * { transform-box: fill-box; transform-origin: 50% 50%; }
+.ss .ss-body { animation: ss-float 3.4s ease-in-out infinite; transform-origin: 50% 60%; }
+.ss .ss-shadow { animation: ss-shadow 3.4s ease-in-out infinite; }
+.ss .ss-aura { animation: ss-aura 2.8s ease-in-out infinite alternate; }
+.ss .ss-seal { animation: ss-seal 3.4s ease-in-out infinite; }
+.ss .ss-gloss { transform-box: view-box; transform-origin: 150px 92px; animation: ss-gloss 3.2s ease-in-out infinite; }
+.ss .ss-tail-l { transform-origin: 50% 0%; animation: ss-tail 2.6s ease-in-out infinite alternate; }
+.ss .ss-tail-r { transform-origin: 50% 0%; animation: ss-tail 2.6s ease-in-out -1.3s infinite alternate-reverse; }
+.ss .ss-sp { animation: ss-sp 2.6s ease-in-out infinite; animation-delay: calc(var(--k) * -.45s); }
+.ss .ss-crack { stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0; }
+.scroll-stage.sealed:active .ss-seal { animation: none; transform: scale(.92); }
+@keyframes ss-float { 0%, 100% { transform: translateY(0) rotate(-1.6deg); } 50% { transform: translateY(-7px) rotate(1.6deg); } }
+@keyframes ss-shadow { 0%, 100% { transform: scaleX(1); opacity: .18; } 50% { transform: scaleX(.86); opacity: .11; } }
+@keyframes ss-aura { from { opacity: .55; transform: scale(.92); } to { opacity: 1; transform: scale(1.06); } }
+@keyframes ss-seal { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06) rotate(-4deg); } }
+@keyframes ss-gloss { 0%, 55% { transform: translateX(-70px) rotate(25deg); } 85%, 100% { transform: translateX(90px) rotate(25deg); } }
+@keyframes ss-tail { from { transform: rotate(-5deg); } to { transform: rotate(6deg); } }
+@keyframes ss-sp { 0%, 100% { opacity: 0; transform: scale(.3) rotate(0); } 50% { opacity: 1; transform: scale(1.15) rotate(70deg); } }
+
+/* ── รอม้วนแรก: ม้วนนิ่งๆ ออร่าจาง + ป้ายพระจันทร์นับถอยหลัง ── */
+.scroll-stage.waiting { max-width: 280px; }
+.scroll-stage.waiting .ss-aura { opacity: .25; animation: none; }
+.scroll-stage.waiting .ss-sparks { display: none; }
+.scroll-stage.waiting .ss-body { animation-duration: 5s; }
+.scroll-stage.waiting .ss-seal, .scroll-stage.waiting .ss-gloss { animation: none; }
+.moon-badge {
+  position: absolute; right: 2%; top: 0; width: 58px; height: 58px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1;
+  background: radial-gradient(circle at 35% 30%, #4b3f73, #2c2550); color: #ffe59a; border: 3px solid var(--border); border-radius: 50%;
+  box-shadow: 0 0 0 4px rgba(255, 229, 154, .25), 3px 4px 0 var(--shadow); transform: rotate(8deg);
 }
-/* แกนไม้ม้วนบน-ล่าง มีหัวทองสองข้าง */
-.scroll .rod {
-  position: relative; display: block; height: 18px; margin: 0 -2px; z-index: 2;
-  background: linear-gradient(#e0a86a, #b8783f 55%, #8a5a2b); border: 2.5px solid #3b3355; border-radius: 9px;
-  box-shadow: 0 3px 0 rgba(59, 51, 85, .25);
+.moon-badge::before { content: ""; position: absolute; left: 7px; top: 6px; width: 14px; height: 14px; border-radius: 50%; box-shadow: 4px 3px 0 0 #ffd54f; transform: rotate(-30deg); }
+.moon-badge b { font-size: 1.35rem; margin-top: 6px; }
+.moon-badge small { font-size: .66rem; font-weight: 700; }
+
+/* ── ม้วนเปิด: แกนบน-ล่าง + กระดาษเก่า ── */
+.scroll { position: relative; display: block; width: 100%; max-width: 480px; margin: 4px auto 0; color: #4a3826; }
+.roller { position: relative; z-index: 2; display: flex; align-items: center; height: 30px; margin: 0 -6px; }
+.roller .fin-wrap { flex: 0 0 28px; line-height: 0; }
+.roller .fin-wrap svg { width: 28px; height: 33px; }
+.roller .fin-wrap.r { transform: scaleX(-1); }
+.roller .roll {
+  flex: 1; height: 26px; margin: 0 -4px; border: 2.5px solid #3b3355; border-radius: 13px;
+  background: linear-gradient(#fffaf0, #fbedc9 22%, #efd8a2 60%, #c99a5b);
+  box-shadow: inset 0 -3px 0 rgba(139, 90, 43, .25), 0 4px 0 rgba(59, 51, 85, .22);
 }
-.scroll .rod::before, .scroll .rod::after {
-  content: ""; position: absolute; top: 50%; width: 16px; height: 22px; translate: 0 -50%;
-  background: radial-gradient(circle at 35% 30%, #fff3b0, #ffd54f 50%, #d99a1b); border: 2.5px solid #3b3355; border-radius: 6px;
-}
-.scroll .rod::before { left: -12px; } .scroll .rod::after { right: -12px; }
-/* กระดาษคัมภีร์ (สีกระดาษเก่า ทั้งโหมดสว่างและมืด) */
+.roller .roll::before { content: ""; display: block; margin: 5px 18px 0; height: 3px; border-radius: 3px; background: rgba(255, 255, 255, .8); }
 .scroll .paper {
-  position: relative; margin: -4px 10px; overflow: hidden;
-  background:
-    radial-gradient(ellipse at 20% 15%, rgba(255,255,255,.55), transparent 45%),
-    radial-gradient(ellipse at 85% 80%, rgba(196,150,82,.18), transparent 50%),
-    linear-gradient(90deg, #e9d3a1, #f8ecd0 10%, #fdf5e2 50%, #f8ecd0 90%, #e9d3a1);
+  position: relative; margin: -13px 8px; overflow: hidden;
   border-left: 2.5px solid #3b3355; border-right: 2.5px solid #3b3355;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .45 0 0 0 0 .32 0 0 0 0 .15 0 0 0 .09 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E"),
+    radial-gradient(ellipse at 50% 40%, transparent 55%, rgba(160, 105, 40, .28) 100%),
+    radial-gradient(ellipse at 22% 18%, rgba(255, 255, 255, .6), transparent 40%),
+    linear-gradient(90deg, #e8cf97, #f7e8c4 9%, #fcf3dc 50%, #f7e8c4 91%, #e8cf97);
 }
-.scroll .paper-in { padding: 20px 22px 18px; text-align: left; }
+.scroll .paper-in { position: relative; margin: 26px 14px; padding: 18px 16px 14px; text-align: left; border: 1.5px solid rgba(184, 134, 47, .55); outline: 1px solid rgba(184, 134, 47, .35); outline-offset: 3px; border-radius: 3px; }
+/* ลายมุมกรอบทอง */
+.paper-in .corner { position: absolute; width: 18px; height: 18px; border: 2.4px solid #c4964f; }
+.paper-in .corner::after { content: ""; position: absolute; width: 5px; height: 5px; background: #d9a53a; transform: rotate(45deg); }
+.corner.tl { left: -7px; top: -7px; border-right: none; border-bottom: none; border-top-left-radius: 8px; }
+.corner.tr { right: -7px; top: -7px; border-left: none; border-bottom: none; border-top-right-radius: 8px; }
+.corner.bl { left: -7px; bottom: -7px; border-right: none; border-top: none; border-bottom-left-radius: 8px; }
+.corner.br { right: -7px; bottom: -7px; border-left: none; border-top: none; border-bottom-right-radius: 8px; }
+.corner.tl::after, .corner.bl::after { left: 3px; top: 3px; } .corner.tr::after, .corner.br::after { right: 3px; top: 3px; }
+.corner.bl::after, .corner.br::after { top: auto; bottom: 3px; }
+.paper-in .orn { line-height: 0; margin: 0 auto 6px; width: 76%; }
+.paper-in .orn svg { width: 100%; height: auto; }
+.paper-in .orn.div { width: 62%; margin: 10px auto 12px; }
 /* display:block — กันกฎ .card h3:has(> span) ที่ทำให้หัวเรื่องเป็น flex (คำต่อคำไม่ตัดบรรทัด) */
-.scroll .scroll-title { display: block; }
-.scroll-title { margin: 0 0 4px; font-size: 1.28rem; color: #5b3d1f; text-align: center; line-height: 1.35; }
-.scroll-facts { margin: 0; text-align: center; font-weight: 700; color: #8a5a2b; font-size: .95rem; }
-.scroll-rule { display: block; height: 10px; margin: 10px 18% 12px; background: radial-gradient(circle, #c4965a 1.4px, transparent 1.6px) 0 50% / 10px 10px repeat-x; }
-.scroll .paper-in > p:not(.scroll-facts):not(.scroll-sign) { margin: 0 0 10px; line-height: 1.7; font-size: 1rem; color: #4a3826; }
-.scroll-sign { margin: 6px 0 0; text-align: right; font-size: 1.1rem; color: #6b4a2a; }
-.scroll-cap { margin: 12px 4px 0; line-height: 1.5; }
+.scroll .scroll-title { display: block; margin: 0 0 6px; font-size: 1.3rem; color: #5b3a18; text-align: center; line-height: 1.35; text-shadow: 0 1px 0 rgba(255, 255, 255, .7); }
+.scroll-facts { margin: 0 auto; display: table; padding: 3px 12px; text-align: center; font-weight: 700; font-size: .92rem; color: #7a4a1c; background: rgba(217, 165, 58, .16); border: 1.5px dashed rgba(184, 134, 47, .6); border-radius: 999px; }
+.scroll .scroll-p { margin: 0 0 10px; line-height: 1.75; font-size: 1rem; color: #4a3826; }
+.scroll .scroll-p:first-of-type::first-letter { font-family: var(--hand); font-size: 1.5em; color: #9e1a30; }
+.scroll-sign { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 4px; }
+.scroll-sign .hand { font-size: 1.15rem; color: #6b4a2a; }
+.scroll-sign .stamp { width: 34px; line-height: 0; transform: rotate(-12deg); }
+.scroll-sign .stamp svg { width: 100%; height: auto; }
 
-/* ── ยังผนึกอยู่: ม้วนแน่น ผูกริบบิ้น ประทับตรา ลอยเบาๆ มีประกาย ── */
-.scroll.sealed { cursor: pointer; max-width: 300px; animation: sc-float 3.2s ease-in-out infinite; -webkit-tap-highlight-color: transparent; }
-.scroll.sealed .paper.rolled { height: 46px; background: repeating-linear-gradient(#f8ecd0 0 6px, #ead6a6 6px 8px), #f8ecd0; }
-.scroll .ribbon { position: absolute; left: 50%; top: 0; bottom: 0; width: 20px; translate: -50% 0; background: linear-gradient(90deg, #c93347, #ff6b6b 50%, #c93347); border-left: 2px solid #3b3355; border-right: 2px solid #3b3355; }
-.scroll .seal {
-  position: absolute; left: 50%; top: 50%; z-index: 3; width: 58px; height: 58px; translate: -50% -50%;
-  display: grid; place-items: center; font-size: 1.5rem; line-height: 1;
-  background: radial-gradient(circle at 35% 30%, #ff8f8f, #d63a4c 55%, #9e2233); border: 3px solid #3b3355;
-  border-radius: 46% 54% 52% 48% / 52% 46% 54% 48%; box-shadow: inset -3px -4px 0 rgba(0,0,0,.18), 0 3px 0 rgba(59,51,85,.3);
-  filter: saturate(.9);
-}
-.scroll.sealed .seal { animation: sc-seal 2.4s ease-in-out infinite; }
-.scroll.sealed:active .seal { scale: .92; }
-.scroll-glow { position: absolute; inset: -18px -10px; z-index: 0; border-radius: 50%; background: radial-gradient(closest-side, rgba(255, 213, 79, .55), transparent); animation: sc-glow 2.6s ease-in-out infinite alternate; pointer-events: none; }
-.scroll.sealed > :not(.scroll-glow) { position: relative; z-index: 1; }
-.scroll.sealed > .seal { position: absolute; z-index: 3; }
-.scroll .spark { position: absolute; z-index: 4; font-style: normal; color: #ffd54f; text-shadow: 0 0 6px #fff3b0; animation: sc-spark 2.4s ease-in-out infinite; pointer-events: none; }
-.spark.s1 { left: 6%; top: -12px; } .spark.s2 { right: 4%; top: 40%; animation-delay: -.8s; } .spark.s3 { left: 22%; bottom: -14px; animation-delay: -1.6s; }
-.scroll.waiting { filter: grayscale(.6) opacity(.55); animation: none; max-width: 240px; }
-@keyframes sc-float { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-7px) rotate(2deg); } }
-@keyframes sc-seal { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(-8deg) scale(1.05); } }
-@keyframes sc-glow { from { opacity: .5; transform: scale(.94); } to { opacity: 1; transform: scale(1.06); } }
-@keyframes sc-spark { 0%, 100% { opacity: 0; transform: scale(.3) rotate(0); } 50% { opacity: 1; transform: scale(1.1) rotate(60deg); } }
-
-/* ── แกะผนึก: ตราแตกกระเด็น → กระดาษคลี่ลงมา → ตัวหนังสือหมึกวิเศษค่อยๆ ปรากฏทีละคำ ── */
-.scroll.opening .seal.breaking { animation: sc-break .7s ease-in forwards; }
-@keyframes sc-break {
-  0% { transform: scale(1) rotate(0); opacity: 1; }
-  30% { transform: scale(1.25) rotate(-12deg); opacity: 1; }
-  100% { transform: translate(40px, 70px) scale(.4) rotate(140deg); opacity: 0; }
-}
-.scroll.opening .paper { animation: sc-unroll 1.6s .45s cubic-bezier(.45, 0, .2, 1) both; }
-@keyframes sc-unroll { from { max-height: 40px; } to { max-height: 1600px; } }
-.scroll.opening .rod:first-child { animation: sc-rod-top 1.6s .45s ease-out both; }
-@keyframes sc-rod-top { 0% { transform: translateY(6px); } 100% { transform: none; } }
-/* กระดาษเปล่าก่อน แล้วหมึกค่อยๆ ซึมขึ้นมาทีละคำ (เริ่มหลังคลี่เสร็จ) */
-.scroll .ink { opacity: 0; display: inline; animation: sc-ink .7s ease-out forwards; animation-delay: calc(2.1s + var(--i) * 55ms); }
+/* ── แกะผนึก: ตราร้าว → แตกกระจาย → ม้วนจาง → กระดาษคลี่พร้อมแสงวิ่งที่ขอบ → หมึกวิเศษปรากฏทีละคำ ── */
+.scroll.opening { min-height: 250px; }  /* กันม้วนผนึกล้นทับการ์ดข้างล่างตอนตราแตก */
+.scroll.opening .ss-wrap.cracking { position: absolute; z-index: 5; left: 50%; top: -6px; width: min(340px, 92%); translate: -50% 0; pointer-events: none; animation: sc-fadeout .5s .95s ease-in forwards; }
+.cracking .ss-body, .cracking .ss-aura, .cracking .ss-shadow { animation: none; }
+.cracking .ss-crack { animation: sc-crack .35s .1s ease-out forwards; }
+.cracking .ss-seal { animation: sc-burst .55s .45s cubic-bezier(.5, 0, .9, .4) forwards; }
+.cracking .ss-ribbon { animation: sc-drop .6s .55s ease-in forwards; }
+.cracking .ss-sparks { animation: sc-flash .6s .4s ease-out forwards; }
+@keyframes sc-crack { to { stroke-dashoffset: 0; opacity: 1; } }
+@keyframes sc-burst { 0% { transform: scale(1); } 25% { transform: scale(1.2) rotate(-6deg); opacity: 1; } 100% { transform: scale(1.7) rotate(25deg); opacity: 0; filter: blur(2px); } }
+@keyframes sc-drop { to { transform: translateY(40px) rotate(8deg); opacity: 0; } }
+@keyframes sc-flash { 0% { transform: scale(1); opacity: 1; } 100% { transform: scale(1.8); opacity: 0; } }
+@keyframes sc-fadeout { to { opacity: 0; transform: scale(.9); } }
+.scroll.opening .roller, .scroll.opening .paper { animation: sc-in .3s 1s ease-out backwards; }
+.scroll.opening .paper { animation: sc-unroll 1.7s 1.05s cubic-bezier(.45, 0, .2, 1) both; }
+@keyframes sc-in { from { opacity: 0; } }
+@keyframes sc-unroll { from { max-height: 14px; } to { max-height: 1800px; } }
+/* แสงวิ่งตามขอบล่างขณะคลี่ */
+.scroll.opening .roller.bottom::after { content: ""; position: absolute; left: 10%; right: 10%; top: -10px; height: 16px; border-radius: 50%; background: radial-gradient(closest-side, rgba(255, 226, 122, .9), transparent); animation: sc-edge 1.8s 1.05s ease-out forwards; opacity: 0; }
+@keyframes sc-edge { 0% { opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { opacity: 0; } }
+/* หมึกวิเศษ: กระดาษเปล่าก่อน แล้วตัวหนังสือซึมขึ้นทีละคำ (สีทองเรือง → หมึกปกติ) */
+.scroll .ink { opacity: 0; animation: sc-ink .75s ease-out forwards; animation-delay: calc(2.75s + var(--i) * 55ms); }
 @keyframes sc-ink {
-  0% { opacity: 0; filter: blur(4px); color: #e0a820; text-shadow: 0 0 10px #ffe27a; }
-  55% { opacity: 1; filter: blur(0); color: #c9891a; text-shadow: 0 0 6px #ffe27a; }
-  100% { opacity: 1; filter: none; color: inherit; text-shadow: none; }
+  0% { opacity: 0; color: #e0a820; text-shadow: 0 0 12px #ffe27a, 0 0 2px #ffd54f; }
+  45% { opacity: 1; color: #c9891a; text-shadow: 0 0 6px #ffe27a; }
+  100% { opacity: 1; color: inherit; text-shadow: none; }
 }
-.scroll.open .paper { animation: none; }
+.scroll.opening .scroll-sign .stamp { animation: sc-stamp .5s cubic-bezier(.3, 1.6, .5, 1) backwards; animation-delay: calc(2.9s + var(--n, 110) * 55ms); }
+@keyframes sc-stamp { from { opacity: 0; transform: scale(2.4) rotate(-40deg); } }
+.scroll.opening .paper-in .orn, .scroll.opening .paper-in .corner, .scroll.opening .scroll-facts { animation: sc-in .6s 2.3s ease-out backwards; }
 @media (prefers-reduced-motion: reduce) {
-  .scroll, .scroll *, .scroll .ink { animation: none !important; opacity: 1 !important; }
+  .scroll-card *, .scroll .ink { animation: none !important; opacity: 1 !important; }
+  .scroll .ss-wrap.cracking { display: none; }
 }
 
 /* Balance comes first; game status stays in the quiet, expandable footer. */
-.balance-card { padding-top: 22px; }
-.balance-card > .label { display: flex; align-items: center; min-height: 40px; padding-right: 120px; font-size: .85rem; }
-.balance-card > .huge {
-  position: relative; margin: 6px 0 14px;
-  font-size: clamp(2.65rem, 10.8vw, 3.6rem); line-height: 1.15;
-  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+.balance-card { padding-top: 20px; }
+/* แถวบน: ซ้าย = ป้าย + ตัวเลข (กินที่ทั้งหมด) · ขวา = รูปโปรไฟล์ จัดกลางแนวตั้ง → ไม่มีช่องว่างเปล่า */
+.bal-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; margin-bottom: 10px; }
+.bal-main { min-width: 0; container-type: inline-size; }
+.bal-main > .label { display: block; min-height: 0; padding: 0; font-size: 1rem; font-weight: 600; letter-spacing: .01em; color: var(--ink-soft); }
+.bal-main > .huge {
+  margin: 0; white-space: nowrap; line-height: 1.02; letter-spacing: -.015em;
+  font-variant-numeric: tabular-nums;
+  /* สำรองสำหรับเบราว์เซอร์เก่า (ไม่รู้จักหน่วย cqi → ใช้บรรทัดนี้) */
+  font-size: clamp(2.4rem, 11vw, 3.6rem);
+  /* ปรับตามความกว้างจริงของช่อง: ตัวเลขยิ่งสั้นยิ่งตัวโต สูงสุด 5.4rem ต่ำสุด 2rem */
+  font-size: clamp(1.5rem, calc(100cqi / (var(--n, 6) * .63)), 5.6rem);
 }
-.balance-card > .huge.balance-long { font-size: clamp(1.65rem, 7.4vw, 2.7rem); }
-.balance-card .home-pig { right: -6px; top: -38px; opacity: 1; }
-.balance-card .home-pig > .buddy-pic { --bd: 140px !important; width: 140px; }
-.balance-card .home-pig * { animation: none !important; }
-.balance-card > .habit-row {
+/* เศษสตางค์ตัวเล็ก ให้ตัวเลขหลักตัวโตได้เต็มที่ */
+.bal-main > .huge .cents { font-size: .5em; margin-left: .03em; opacity: .62; letter-spacing: 0; }
+.bal-avatar { position: relative; top: auto; right: auto; z-index: 2; width: 88px; height: 88px; border-width: 3px; box-shadow: 3px 3px 0 var(--shadow); }
+/* การ์ดแคบ (คอลัมน์บน iPad/PC) → รูปเล็กลงนิด ให้ตัวเลขได้ที่มากขึ้น */
+.balance-card { container: balcard / inline-size; }
+@container balcard (max-width: 300px) { .bal-avatar { width: 66px; height: 66px; } .bal-top { gap: 8px; } }
+.bal-foot { display: flex; align-items: flex-end; gap: 8px; }
+.bal-notes { flex: 1 1 auto; min-width: 0; padding-bottom: 2px; }
+.bal-notes > p { margin: 0 0 4px; }
+.balance-card .bal-foot .home-pig { position: relative; top: auto; right: auto; flex: 0 0 auto; margin: -18px -8px -6px 0; opacity: 1;
+  transform-origin: 50% 100%; animation: hp-breathe 3.4s ease-in-out infinite; }
+.balance-card .home-pig > .buddy-pic { --bd: 132px !important; width: 132px; }
+@keyframes hp-breathe { 0%, 100% { transform: translateY(0) scale(1, 1); } 50% { transform: translateY(-3px) scale(1.015, .985); } }
+@media (prefers-reduced-motion: reduce) { .balance-card .home-pig { animation: none; } }
+.balance-card .habit-row {
   margin-top: 14px; padding: 10px 0; border: 0; background: transparent;
   box-shadow: none; font-size: .82rem; color: var(--ink-soft);
 }
-.balance-card > .habit-row b { font-family: var(--font); font-size: .82rem; font-weight: 500; }
-.balance-card > .habit-row > span { opacity: .65; }
+.balance-card .habit-row b { font-family: var(--font); font-size: .82rem; font-weight: 500; }
+.balance-card .habit-row > span { opacity: .65; }
 .balance-card .balance-team { margin-top: 4px; border-top: 1px solid var(--line); }
 .balance-team > summary {
   display: flex; align-items: center; gap: 8px; min-height: 44px;
@@ -1481,7 +1689,1548 @@ button.owl-pick { font-family: inherit; }
   transform: none;
 }
 @media (max-width: 360px) {
-  .balance-card > .huge { padding-right: 0; font-size: 2.65rem; }
-  .balance-card .home-pig { top: -32px; right: -6px; }
-  .balance-card .home-pig > .buddy-pic { --bd: 120px !important; width: 120px; }
+  .balance-card .home-pig > .buddy-pic { --bd: 112px !important; width: 112px; }
+  .bal-avatar { width: 72px; height: 72px; }
+  .bal-top { gap: 10px; }
 }
+
+/* =====================================================================
+   คุณฮูกเตือนรายการแปลกๆ (หน้าประวัติ) + บันทึกประจำเดือนของคุณฮูก (หน้าสถิติ)
+   ===================================================================== */
+.owl-alerts { display: flex; flex-direction: column; gap: 10px; border-color: #d99a1b; background: color-mix(in srgb, var(--yellow) 22%, var(--card)); }
+.owl-alerts .owl-head h3 { font-size: 1.12rem; line-height: 1.35; }
+.owl-alert { position: relative; padding: 10px 12px 10px 40px; background: var(--card); border: 2px solid var(--line); border-radius: 14px; animation: chat-in .35s var(--spring) backwards; }
+.owl-alert::before { position: absolute; left: 10px; top: 10px; width: 22px; height: 22px; display: grid; place-items: center; font-size: .9rem; border-radius: 50%; border: 2px solid var(--border); }
+.owl-alert.a-dup::before { content: "⧉"; background: var(--blue); color: #3b3355; }
+.owl-alert.a-big::before { content: "!"; font-weight: 800; background: #ffb3b3; color: #3b3355; }
+.owl-alert.a-spike::before { content: "↗"; font-weight: 800; background: var(--peach); color: #3b3355; }
+.owl-alert.a-sub::before { content: "↻"; font-weight: 800; background: var(--mint); color: #3b3355; }
+.owl-alert p { margin: 0 0 8px; font-size: .92rem; line-height: 1.5; }
+.owl-alert-act { display: flex; flex-wrap: wrap; gap: 6px; }
+.owl-alert-act .btn { width: auto; margin: 0; padding: 6px 12px; font-size: .82rem; }
+.owl-alert-act .btn.ghost { background: transparent; box-shadow: none; border-style: dashed; }
+
+.month-story { margin-top: 12px; }
+.story-btn { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin: 0; }
+.story-btn .buddy-pic { margin: -8px 0 -6px; }
+.story-page {
+  position: relative; padding: 14px 16px 10px; text-align: left; color: #4a3826;
+  background:
+    repeating-linear-gradient(transparent 0 27px, rgba(140, 170, 210, .35) 27px 28px),
+    linear-gradient(90deg, transparent 30px, rgba(226, 86, 111, .35) 30px 31.5px, transparent 31.5px),
+    #fffaf0;
+  border: 2px solid var(--border); border-radius: 6px 14px 14px 6px; box-shadow: 3px 4px 0 var(--shadow);
+  animation: chat-in .45s var(--spring);
+}
+.story-page::before { content: ""; position: absolute; left: -2px; top: 12px; bottom: 12px; width: 8px; background: radial-gradient(circle, var(--paper) 2.6px, transparent 3px) 0 0 / 8px 20px repeat-y; }
+.story-head { display: flex; align-items: center; gap: 6px; margin: -6px 0 4px 18px; }
+.story-head b { font-size: 1.15rem; font-weight: 400; color: #5b3a18; }
+.story-page p { margin: 0 0 10px 18px; line-height: 28px; font-size: .97rem; }
+.story-page small { display: block; margin-left: 18px; font-size: .72rem; }
+:root[data-theme="dark"] .story-page small { color: #8a7a66; }
+
+/* ---------- เดาใจ & วันที่ว่าง (smart.rs) ---------- */
+.blank-day { display: flex; gap: 12px; align-items: flex-start; background: color-mix(in srgb, var(--yellow) 18%, var(--card)); }
+.blank-day.today { background: color-mix(in srgb, #bdebd3 20%, var(--card)); }
+.blank-day.today.done { opacity: .9; }
+.blank-day .bd-icon { flex: 0 0 auto; line-height: 0; margin-top: 2px; }
+.blank-day .bd-body { flex: 1 1 auto; min-width: 0; }
+.blank-day .bd-body > p { margin: 0 0 6px; }
+.blank-day .bd-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.blank-day .bd-actions .btn { width: auto; flex: 0 0 auto; margin: 0; }
+.blank-day .bd-actions .btn.ghost { background: transparent; box-shadow: none; border-style: dashed; }
+/* ลืมจดไหม / จดให้แล้ว: แถวละรายการ แตะ ✓ หรือ ✕ ครั้งเดียวจบ */
+.miss-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.miss-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border: 2px dashed color-mix(in srgb, var(--border) 45%, transparent); border-radius: 14px; }
+.miss-row > span:first-child { flex: 0 0 auto; line-height: 0; }
+.miss-row > .miss-name { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.miss-btn { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%; border: 2.5px solid var(--border); font-size: 1.1rem; font-weight: 800; display: grid; place-items: center; box-shadow: 2px 2px 0 var(--shadow); color: var(--on-pastel); }
+.miss-btn.yes { background: #bdebd3; }
+.miss-btn.no { background: var(--card); color: var(--ink); }
+.miss-btn:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--shadow); }
+.miss-btn:disabled { opacity: .5; }
+.blank-day.miss .bd-icon { margin-top: -4px; }
+/* จดหลายรายการจากบรรทัดเดียว */
+.multi-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 10px; border-radius: 14px; background: color-mix(in srgb, var(--yellow) 22%, var(--card)); }
+.multi-hint .small { flex: 1 1 100%; margin: 0; }
+.multi-hint .btn { width: auto; margin: 0; }
+.amt-auto input { color: color-mix(in srgb, var(--ink) 70%, var(--green)); }
+/* วันเงินเข้า: แผนแบ่งเงิน */
+.pay-list { list-style: none; padding: 0; margin: 10px 0; display: grid; gap: 8px; text-align: left; }
+.pay-list li { display: flex; align-items: center; gap: 10px; }
+.pay-list li > span:first-child { flex: 0 0 auto; line-height: 0; }
+.pay-list b { margin-left: auto; white-space: nowrap; }
+.pay-day { font-family: var(--hand); font-size: 1.9rem; color: var(--green); margin: 2px 0 0; }
+.btn.small { min-height: 38px; padding: 6px 12px; font-size: .82rem; }
+.link.small { font-size: .8rem; }
+.guess-card label { display: block; margin-bottom: 8px; }
+.guess-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.guess-chip {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 14px 6px 8px;
+  background: var(--card); color: var(--ink); border: 2px solid var(--border); border-radius: 999px;
+  box-shadow: 2px 2px 0 var(--shadow); font: inherit; font-size: .9rem; font-weight: 700; cursor: pointer;
+  transition: transform .3s var(--spring);
+}
+.guess-chip > span:first-child { line-height: 0; }
+.guess-chip:active { transform: scale(.94); transition-duration: .05s; }
+.guess-card .small { margin: 8px 0 0; }
+.brain-notes { margin: 4px 0 8px; padding-left: 18px; }
+.brain-notes li { margin: 2px 0; line-height: 1.5; }
+
+/* ---------- แชต: นิสัยแมว + อารมณ์ตอนตอบ (pages/ask.rs) ---------- */
+/* หัวแชต: จอแคบ → ชื่ออยู่บรรทัดแรก ปุ่มนิสัย + เริ่มใหม่ ลงไปบรรทัดสอง (ไม่หักกลางคำ) */
+.chat-head { gap: 8px; flex-wrap: wrap; row-gap: 6px; }
+.chat-head h3 { flex: 0 1 auto; white-space: nowrap; margin-right: auto; }
+.chat-head .link { white-space: nowrap; }
+.chat-face { position: relative; }
+.mood-badge {
+  position: absolute; top: -10px; right: -8px; font-style: normal; font-size: 18px; line-height: 1;
+  filter: drop-shadow(1px 1px 0 rgba(0,0,0,.25)); pointer-events: none;
+}
+/* ตัวหนังสือค่อยๆ โผล่ทีละคำ */
+.type-in .w { opacity: 0; animation: word-in .28s ease-out forwards; animation-delay: calc(var(--i) * 42ms + 120ms); }
+/* แค่จางเข้า: iPhone Safari ทำ filter บนตัวหนังสือแบบ inline แล้วบางคำเบลอค้าง */
+@keyframes word-in { from { opacity: 0; } to { opacity: 1; } }
+/* หน้าแมว + ป้ายอารมณ์: เล่นตอนเพิ่งตอบ แล้วขยับเบาๆ ต่อเนื่อง */
+.chat-row.live .chat-face { animation: face-pop .45s var(--spring) both; }
+.chat-row.live .mood-badge { animation: badge-pop .5s .15s var(--spring) both; }
+@keyframes face-pop { from { transform: scale(.4) rotate(-15deg); } }
+@keyframes badge-pop { from { transform: scale(0) rotate(-40deg); opacity: 0; } }
+/* โกรธ: ตัวสั่น ฟองแดง ป้าย 💢 เต้นตุบๆ */
+.chat-row.mood-angry .chat-face > .buddy-pic { animation: m-shake .5s ease-in-out 3, m-huff 2.2s ease-in-out 1.6s infinite; }
+.chat-row.mood-angry .chat-bubble { border-color: #e2657e; box-shadow: 3px 3px 0 #e2657e; }
+.chat-row.mood-angry.live .chat-bubble { animation: m-bubble-shake .45s ease-in-out 2; }
+.chat-row.mood-angry .mood-badge { animation: m-throb .8s ease-in-out infinite; }
+@keyframes m-shake { 0%, 100% { transform: translateX(0) rotate(0); } 20% { transform: translateX(-3px) rotate(-6deg); } 40% { transform: translateX(3px) rotate(6deg); } 60% { transform: translateX(-2px) rotate(-4deg); } 80% { transform: translateX(2px) rotate(3deg); } }
+@keyframes m-huff { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06, .95); } }
+@keyframes m-bubble-shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+@keyframes m-throb { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.35); } }
+/* ตกใจ: กระโดดตัวลอย */
+.chat-row.mood-shocked .chat-face > .buddy-pic { animation: m-jump .6s var(--spring) 2; }
+.chat-row.mood-shocked .chat-bubble { border-color: #f0b44c; }
+@keyframes m-jump { 0%, 100% { transform: translateY(0) scale(1); } 30% { transform: translateY(-14px) scale(1.08, .92); } 60% { transform: translateY(0) scale(.95, 1.06); } }
+/* ยิ้มเยาะ: เอียงหัวช้าๆ */
+.chat-row.mood-smug .chat-face > .buddy-pic { transform-origin: 50% 100%; animation: m-tilt 2.4s ease-in-out infinite; }
+@keyframes m-tilt { 0%, 100% { transform: rotate(-7deg); } 50% { transform: rotate(5deg); } }
+/* ดีใจ / ภูมิใจ: เด้งดึ๋ง + ประกาย */
+.chat-row.mood-happy .chat-face > .buddy-pic, .chat-row.mood-proud .chat-face > .buddy-pic { animation: m-bounce .7s ease-in-out infinite; }
+.chat-row.mood-happy .chat-bubble { border-color: #6cc79a; }
+.chat-row.mood-proud .chat-bubble { border-color: #e9c46a; box-shadow: 3px 3px 0 #e9c46a; }
+.chat-row.mood-happy .mood-badge, .chat-row.mood-proud .mood-badge { animation: m-twinkle 1.4s ease-in-out infinite; }
+@keyframes m-bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+@keyframes m-twinkle { 0%, 100% { transform: scale(1) rotate(0); opacity: 1; } 50% { transform: scale(1.3) rotate(20deg); opacity: .7; } }
+/* เศร้า/ห่วง: ห่อตัว น้ำตาหยด */
+.chat-row.mood-sad .chat-face > .buddy-pic { transform-origin: 50% 100%; animation: m-droop 3s ease-in-out infinite; filter: saturate(.75); }
+.chat-row.mood-sad .mood-badge { animation: m-drip 1.8s ease-in infinite; }
+@keyframes m-droop { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.03, .94); } }
+@keyframes m-drip { 0% { transform: translateY(-2px); opacity: 0; } 30% { opacity: 1; } 100% { transform: translateY(10px); opacity: 0; } }
+/* คิด: โยกตัว ฟองความคิดลอย */
+.chat-row.mood-thinking .chat-face > .buddy-pic { transform-origin: 50% 100%; animation: m-sway 2.6s ease-in-out infinite; }
+.chat-row.mood-thinking .mood-badge { animation: m-float 2.2s ease-in-out infinite; }
+@keyframes m-sway { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(4deg); } }
+@keyframes m-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .type-in .w { animation: none; opacity: 1; }
+  .chat-row .chat-face, .chat-row .chat-face > .buddy-pic, .chat-row .mood-badge, .chat-row .chat-bubble { animation: none !important; }
+}
+/* ── หนังสั้นหน้าเข้าสู่ระบบ (film.rs) — ฐาน: ขนาด/หน้าตา · จังหวะอยู่ช่วง FILM:BEGIN ด้านล่าง ── */
+/* หนังเป็น "พื้นหลังของทั้งหน้า": ไม่มีกรอบ ท้องฟ้า/พื้นดินยาวไปถึงขอบจอทุกด้าน
+   - .stage หลุดออกจากการจัดวาง ไปปูเต็ม .login อยู่ชั้นล่างสุด (z-index 0)
+   - .film-cast = กล่องฉาก 4:3 ที่ตัวละครยืนอยู่ (หน่วย cqw/cqh ทั้งหมดในหนังอิงกล่องนี้ จังหวะใน FILM:BEGIN จึงใช้ได้เหมือนเดิม)
+   - ชั้นฉากหลัง (ฟ้า กลางคืน แสงลูกแก้ว แฟลช พื้น) ยืดออกนอกกล่องฉากไปทุกทิศ (ดู "ยืดฉากหลัง" ด้านล่าง)
+   - --cw = ความกว้างกล่องฉาก · มือถือ: อยู่ครึ่งบนเหนือแผงปุ่ม · จอกว้าง: อยู่ฝั่งซ้าย */
+.login .stage:has(.film) { position: absolute; inset: 0; z-index: 0; height: auto; padding: 0; display: block; container-type: normal; }
+.film {
+  /* clip (ไม่ใช่ hidden): ฉากหลังยื่นออกไปไกลมาก ถ้าเป็น hidden เบราว์เซอร์ยังเลื่อนเนื้อในได้เองตอนโฟกัสปุ่ม ฉากจะเลื่อนหลุดตำแหน่ง */
+  position: absolute; inset: 0; overflow: clip; isolation: isolate; color: #3b3355;
+  --cw: min(100vw - 8px, (100dvh - 330px) * 4 / 3, 620px);
+  background: #2a2352; animation: film-in 1s ease-out backwards;
+}
+@keyframes film-in { from { opacity: 0; } }
+.film-sky, .film-cast, .film-fx {
+  position: absolute; width: var(--cw); aspect-ratio: 4 / 3; container-type: size; overflow: visible;
+  /* มือถือ: อยู่กึ่งกลางช่องว่างระหว่างปุ่มภาษา (บน) กับแผงเข้าสู่ระบบ (ล่าง ~300px) */
+  left: calc(50% - var(--cw) / 2);
+  top: calc(env(safe-area-inset-top) + 52px + max(0px, (100dvh - env(safe-area-inset-top) - 52px - 300px - var(--cw) * 3 / 4) / 2));
+}
+/* ตัดขอบกล่องฉาก: ตัวละครที่ยืนรอเข้าฉาก (นอกกล่อง) จะไม่โผล่ให้เห็น เดินเข้ามาจากขอบกล่องแทน */
+.film-cast { overflow: clip; }
+.film-fx { pointer-events: none; }
+/* ยืดฉากหลัง: ขยายออกนอกกล่องฉากทุกทิศ 100vmax แล้วเลื่อนจุดสีไล่ระดับตามไป จึงตรงกับในกล่องเป๊ะ */
+.film .f-day { inset: -100vmax; background: linear-gradient(#bfe3ff 100vmax, #ffe9f0 calc(100vmax + 58cqh), #fff3d6 calc(100vmax + 100cqh)); }
+.film .f-floor, .film .f-night::after { left: -100vmax; right: -100vmax; bottom: -100vmax; height: calc(15cqh + 100vmax); border-radius: 50% 50% 0 0 / 6cqh 6cqh 0 0; }
+.film .f-night { background: none; }
+.film .f-night::before {
+  content: ""; position: absolute; inset: -100vmax; z-index: -1;
+  /* ดาวจุดเล็กๆ โรยทั่วฟ้านอกกล่องฉาก (ดาวกะพริบตัวใหญ่ยังอยู่ในกล่องฉากเหมือนเดิม) */
+  background:
+    radial-gradient(1.6px 1.6px at 23px 41px, #fff8d6 98%, transparent) 0 0 / 190px 170px,
+    radial-gradient(1.2px 1.2px at 121px 97px, #fff8d6cc 98%, transparent) 0 0 / 190px 170px,
+    radial-gradient(1.4px 1.4px at 77px 143px, #fff8d6aa 98%, transparent) 0 0 / 260px 210px,
+    linear-gradient(#141129 100vmax, #2a2352 calc(100vmax + 62cqh), #3a2f6b calc(100vmax + 100cqh));
+}
+.film .f-mystic { inset: -100vmax; width: auto; height: auto;
+  background: radial-gradient(circle at calc(100vmax + 48cqw) calc(100vmax + 55cqh), rgba(205, 180, 255, .35), rgba(38, 30, 80, .82) 62cqw); }
+.film .f-flash { inset: -100vmax; width: auto; height: auto; }
+/* แถบเวลา + ปุ่ม: ติดขอบจอ */
+.film .film-bar { height: 4px; }
+/* มือถือ: แผงเข้าสู่ระบบบังมุมล่าง → ปุ่มข้าม/ดูอีกครั้งไปอยู่มุมซ้ายบน (ปุ่มภาษาอยู่ขวาบน) */
+.film .film-btn { left: calc(env(safe-area-inset-left) + 16px); right: auto; top: calc(env(safe-area-inset-top) + 12px); bottom: auto; }
+/* จอกว้าง (iPad แนวนอน / PC): ฉากอยู่ครึ่งซ้าย แผงเข้าสู่ระบบอยู่ครึ่งขวา (ต้องอยู่หลัง .film ด้านบนถึงจะทับค่าได้) */
+@media (min-width: 900px) and (min-height: 500px) {
+  .film { --cw: min(50vw, (100dvh - 100px) * 4 / 3, 980px); }
+  .film .film-btn { left: auto; top: auto; right: calc(env(safe-area-inset-right) + 16px); bottom: calc(env(safe-area-inset-bottom) + 18px); }
+  .film-sky, .film-cast, .film-fx { left: max(1vw, calc(28vw - var(--cw) / 2)); top: calc(50% - var(--cw) * 3 / 8 + 20px); }
+}
+.f-el { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.f-day { position: absolute; inset: 0; background: linear-gradient(#bfe3ff 0%, #ffe9f0 58%, #fff3d6 100%); }
+.f-floor { position: absolute; left: -2%; right: -2%; bottom: -1px; height: 15cqh; border-top: 3px solid #3b3355; border-radius: 50% 50% 0 0 / 22% 22% 0 0;
+  background: repeating-linear-gradient(90deg, #f3cf98 0 22px, #efc68b 22px 44px); }
+.f-sun { width: 12cqw; z-index: 0; }
+.f-sun svg { animation: f-spin 14s linear infinite; }
+.f-night { width: 100cqw; height: 100cqh; z-index: 1; background: linear-gradient(#141129 0%, #2a2352 62%, #3a2f6b 100%); }
+.f-night::after { content: ""; position: absolute; left: -2%; right: -2%; bottom: -1px; height: 15cqh; border-top: 3px solid #0d0b1c; border-radius: 50% 50% 0 0 / 22% 22% 0 0; background: #2a2340; }
+.f-moon { position: absolute; left: 78cqw; top: 6cqh; width: 10cqw; filter: drop-shadow(0 0 2cqw rgba(255, 243, 196, .55)); }
+.f-star { position: absolute; width: 1.1cqw; aspect-ratio: 1; border-radius: 50%; background: #fff8d6; box-shadow: 0 0 1cqw #fff8d6; animation: f-twinkle 1.6s ease-in-out infinite; animation-delay: calc(var(--k) * -.37s); }
+.f-mystic { width: 100cqw; height: 100cqh; z-index: 2; background: radial-gradient(circle at 48% 55%, rgba(205, 180, 255, .35), rgba(38, 30, 80, .82) 72%); }
+.f-fore { width: 86cqw; z-index: 3; color: #fffdf6; }
+.f-fore svg { overflow: visible; }
+.ff-line { stroke-dasharray: 1; stroke-dashoffset: 1; filter: drop-shadow(0 0 4px rgba(255, 229, 154, .8)); }
+.ff-flag { opacity: 0; transform-box: fill-box; transform-origin: 50% 100%; }
+.film.play .ff-line { animation: f-draw 1.5s 12.85s cubic-bezier(.45, 0, .25, 1) forwards; }
+.film.play .ff-flag { animation: f-flag .45s 14.3s cubic-bezier(.3, 1.6, .5, 1) forwards; }
+.f-glow { width: 28cqw; aspect-ratio: 1; z-index: 3; border-radius: 50%; background: radial-gradient(rgba(255, 246, 200, .95) 0%, rgba(214, 190, 255, .55) 38%, rgba(185, 163, 239, 0) 70%); }
+.f-glow::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: .5cqw solid rgba(255, 246, 200, .7); animation: f-ring 1.2s ease-out infinite; }
+/* ตัวละคร: กว้างตามขนาดตอนจบ (ฉากอื่นขยายด้วย scale) · ท่าทางอยู่ในกรอบ .f-in · หายใจเบาๆ ที่ .f-bob */
+.f-actor { width: 12cqw; z-index: 5; }
+.f-owl, .f-shiba { width: 11cqw; z-index: 4; }
+.f-cat { width: 13cqw; z-index: 4; }
+.f-pig { width: 26cqw; z-index: 4; }
+.f-turtle { z-index: 6; }
+.f-in, .f-bob { display: block; transform-origin: 50% 100%; }
+.f-bob { animation: f-bob 1.7s ease-in-out infinite; }
+.f-rabbit .f-bob { animation-delay: -.3s; } .f-raccoon .f-bob { animation-delay: -.9s; } .f-owl .f-bob { animation-delay: -1.2s; }
+.f-fox .f-bob { animation-delay: -.5s; } .f-turtle .f-bob { animation-delay: -1.5s; animation-duration: 2.4s; } .f-cat .f-bob { animation-delay: -.7s; }
+.f-shiba .f-bob { animation-duration: 1.1s; } .f-sloth .f-bob { animation-duration: 3.2s; } .f-squirrel .f-bob { animation-delay: -.2s; animation-duration: 1.3s; }
+.f-actor .buddy-pic { --bd: 100% !important; width: 100%; }
+.f-actor .buddy-svg, .f-actor .mascot, .f-pig svg { width: 100%; height: auto; margin: 0; display: block; }
+.f-coin { width: 4.6cqw; z-index: 7; }
+.f-coin0 svg { animation: f-roll .8s linear infinite; }
+.f-note { width: 5cqw; z-index: 7; }
+.f-note svg { animation: f-flutter .5s ease-in-out infinite alternate; }
+.f-bars { width: 17cqw; z-index: 6; }
+.f-bars rect { transform-box: fill-box; transform-origin: 50% 100%; }
+.film.play .fb1 { animation: f-grow .5s 8.6s cubic-bezier(.3, 1.5, .5, 1) backwards; }
+.film.play .fb2 { animation: f-grow .5s 8.85s cubic-bezier(.3, 1.5, .5, 1) backwards; }
+.film.play .fb3 { animation: f-grow .5s 9.1s cubic-bezier(.3, 1.5, .5, 1) backwards; }
+.f-say {
+  margin: 0; z-index: 8; white-space: nowrap; padding: .7cqw 1.8cqw; border-radius: 2.4cqw;
+  font-size: 3.2cqw; font-weight: 800; line-height: 1.25;
+  background: #fffdf6; border: .45cqw solid #3b3355; box-shadow: .4cqw .5cqw 0 rgba(59, 51, 85, .35);
+}
+.f-say::after { content: ""; position: absolute; left: 22%; bottom: -1.4cqw; width: 2.2cqw; height: 2.2cqw; background: inherit; border: inherit; border-width: 0 .45cqw .45cqw 0; rotate: 45deg; }
+.f-snap { color: #e8577a; font-size: 4.4cqw; }
+.f-foxsay { color: #c4561d; }
+.f-whistle { color: #c4561d; }
+.f-whistle::after, .f-snap::after { left: 30%; }
+.f-wait { color: #6b5d48; }
+.f-wait::after { left: auto; right: 22%; }
+.f-sparks { width: 32cqw; z-index: 8; }
+.f-sparks path { transform-box: fill-box; transform-origin: 50% 50%; animation: f-twinkle 1.2s ease-in-out infinite; }
+.f-sparks .fs2 { animation-delay: -.4s; } .f-sparks .fs3 { animation-delay: -.8s; }
+.f-flash { width: 100cqw; height: 100cqh; z-index: 9; background: #fff; }
+.f-cap { width: 100cqw; margin: 0; z-index: 9; text-align: center; font-size: 5.2cqw; line-height: 1.2; padding: 0 4cqw; box-sizing: border-box;
+  color: #3b3355; text-shadow: 0 .3cqw 0 #fffdf6, 0 0 1.4cqw #fffdf6; }
+.f-cap1, .f-cap4 { color: #fff8d6; text-shadow: 0 .3cqw 0 #2a2352, 0 0 1.6cqw rgba(20, 17, 41, .8); }
+.f-logo { width: 100cqw; z-index: 9; text-align: center; font-size: 11.5cqw; line-height: 1.1; transform-origin: 50% 50%; rotate: -3deg;
+  color: #ff8fa3; -webkit-text-stroke: .7cqw #3b3355; paint-order: stroke fill; text-shadow: .5cqw .7cqw 0 #3b3355; }
+.f-tag { width: 100cqw; z-index: 9; text-align: center; font-size: 3.8cqw; font-weight: 800; color: #3b3355; letter-spacing: .02em; }
+.film-bar { position: absolute; left: 0; bottom: 0; height: 1cqh; min-height: 3px; width: 100%; z-index: 11; background: #ff8fa3; transform-origin: 0 50%; opacity: 0; }
+.film.play .film-bar { opacity: .9; animation: f-prog 20s linear both; }
+.film-btn {
+  position: absolute; bottom: 3.4cqh; right: 2.4cqw; z-index: 12; min-height: 32px; padding: 3px 13px; border-radius: 999px;
+  border: 2px solid #3b3355; background: rgba(255, 253, 246, .92); color: #3b3355; font-weight: 700; font-size: .85rem;
+  box-shadow: 2px 2px 0 rgba(59, 51, 85, .45); animation: chat-in .35s var(--spring) backwards; opacity: .9;
+}
+.film-btn:active { transform: scale(.94); }
+.film.done .f-sparks { opacity: 1 !important; translate: 34cqw 40cqh; }
+@keyframes f-bob { 0%, 100% { translate: 0 0; } 50% { translate: 0 -2.6%; } }
+@keyframes f-twinkle { 0%, 100% { opacity: .35; scale: .7; } 50% { opacity: 1; scale: 1.15; } }
+@keyframes f-spin { to { rotate: 360deg; } }
+@keyframes f-roll { to { rotate: 360deg; } }
+@keyframes f-flutter { from { rotate: -14deg; } to { rotate: 12deg; } }
+@keyframes f-grow { from { scale: 1 0; } }
+@keyframes f-draw { to { stroke-dashoffset: 0; } }
+@keyframes f-flag { from { opacity: 0; scale: .2; } to { opacity: 1; scale: 1; } }
+@keyframes f-ring { from { scale: .55; opacity: .9; } to { scale: 1.15; opacity: 0; } }
+@keyframes f-prog { from { scale: 0 1; } }
+@media (prefers-reduced-motion: reduce) { .film *, .film { animation: none !important; } }
+/* FILM:BEGIN — สร้างจาก tools/film_css.py ห้ามแก้ตรงนี้ด้วยมือ */
+@keyframes fm-pig {
+  0% { translate: 33cqw 30cqh; scale: 1.3; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  1.250% { translate: 33cqw 30cqh; scale: 1.3; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  18% { translate: 33cqw 30cqh; scale: 1.3; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  21.500% { translate: 38cqw 40cqh; scale: 0.92; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  37.500% { translate: 38cqw 40cqh; scale: 0.92; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  40.500% { translate: 40cqw 27cqh; scale: 0.78; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  57% { translate: 40cqw 27cqh; scale: 0.78; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  61% { translate: 74cqw 16cqh; scale: 0.5; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  77.500% { translate: 74cqw 16cqh; scale: 0.5; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  83% { translate: 35cqw 50cqh; scale: 1.15; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 35cqw 50cqh; scale: 1.15; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-pig { animation: fm-pig 20.0s linear both; }
+.film.done .f-pig { translate: 35cqw 50cqh; scale: 1.15; opacity: 1; }
+@keyframes fm-rabbit {
+  0% { translate: -34cqw 56cqh; scale: 1.55; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  18% { translate: -34cqw 56cqh; scale: 1.55; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  21% { translate: 7cqw 52cqh; scale: 1.55; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  36.500% { translate: 7cqw 52cqh; scale: 1.55; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  39.500% { translate: -34cqw 52cqh; scale: 1.55; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  78% { translate: -34cqw 66cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  82.500% { translate: 25cqw 69cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 25cqw 69cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-rabbit { animation: fm-rabbit 20.0s linear both; }
+.film.done .f-rabbit { translate: 25cqw 69cqh; scale: 1; opacity: 1; }
+@keyframes fm-raccoon {
+  0% { translate: 134cqw 54cqh; scale: 1.55; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  21.500% { translate: 134cqw 54cqh; scale: 1.55; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  24.500% { translate: 74cqw 50cqh; scale: 1.55; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  36.500% { translate: 74cqw 50cqh; scale: 1.55; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  39.500% { translate: 134cqw 50cqh; scale: 1.55; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  78.500% { translate: 134cqw 66cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  83% { translate: 63cqw 69cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 63cqw 69cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-raccoon { animation: fm-raccoon 20.0s linear both; }
+.film.done .f-raccoon { translate: 63cqw 69cqh; scale: 1; opacity: 1; }
+@keyframes fm-owl {
+  0% { translate: -34cqw 40cqh; scale: 1.75; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  38% { translate: -34cqw 40cqh; scale: 1.75; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  41% { translate: 5cqw 34cqh; scale: 1.75; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  56.500% { translate: 5cqw 34cqh; scale: 1.75; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  59.500% { translate: -34cqw 34cqh; scale: 1.75; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  79% { translate: -34cqw 54cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  83.500% { translate: 19cqw 54cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 19cqw 54cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-owl { animation: fm-owl 20.0s linear both; }
+.film.done .f-owl { translate: 19cqw 54cqh; scale: 1; opacity: 1; }
+@keyframes fm-fox {
+  0% { translate: 134cqw 44cqh; scale: 1.5; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  40% { translate: 134cqw 44cqh; scale: 1.5; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  43% { translate: 76cqw 40cqh; scale: 1.5; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  56.500% { translate: 76cqw 40cqh; scale: 1.5; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  59.500% { translate: 134cqw 40cqh; scale: 1.5; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  79.500% { translate: 134cqw 66cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  84% { translate: 1cqw 69cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 1cqw 69cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-fox { animation: fm-fox 20.0s linear both; }
+.film.done .f-fox { translate: 1cqw 69cqh; scale: 1; opacity: 1; }
+@keyframes fm-turtle {
+  0% { translate: 42cqw 112cqh; scale: 1.35; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  42% { translate: 42cqw 112cqh; scale: 1.35; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  45% { translate: 42cqw 61cqh; scale: 1.35; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  56% { translate: 42cqw 61cqh; scale: 1.35; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  59% { translate: 42cqw 112cqh; scale: 1.35; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  80% { translate: 75cqw 112cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  84.500% { translate: 75cqw 69cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 75cqw 69cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-turtle { animation: fm-turtle 20.0s linear both; }
+.film.done .f-turtle { translate: 75cqw 69cqh; scale: 1; opacity: 1; }
+@keyframes fm-cat {
+  0% { translate: 37cqw -50cqh; scale: 1.85; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  58% { translate: 37cqw -50cqh; scale: 1.85; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  62% { translate: 36cqw 30cqh; scale: 1.85; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  77% { translate: 36cqw 30cqh; scale: 1.85; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  82% { translate: 66cqw 50cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 66cqw 50cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-cat { animation: fm-cat 20.0s linear both; }
+.film.done .f-cat { translate: 66cqw 50cqh; scale: 1; opacity: 1; }
+@keyframes fm-shiba {
+  0% { translate: -34cqw 54cqh; scale: 1.6; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  61.500% { translate: -34cqw 54cqh; scale: 1.6; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  64.500% { translate: 4cqw 52cqh; scale: 1.6; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  78% { translate: 4cqw 52cqh; scale: 1.6; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  82.500% { translate: 7cqw 56cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 7cqw 56cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-shiba { animation: fm-shiba 20.0s linear both; }
+.film.done .f-shiba { translate: 7cqw 56cqh; scale: 1; opacity: 1; }
+@keyframes fm-sloth {
+  0% { translate: 134cqw 54cqh; scale: 1.4; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  64% { translate: 134cqw 54cqh; scale: 1.4; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  70% { translate: 79cqw 52cqh; scale: 1.4; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  78.500% { translate: 79cqw 52cqh; scale: 1.4; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  84.500% { translate: 86cqw 69cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 86cqw 69cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-sloth { animation: fm-sloth 20.0s linear both; }
+.film.done .f-sloth { translate: 86cqw 69cqh; scale: 1; opacity: 1; }
+@keyframes fm-squirrel {
+  0% { translate: 22cqw 112cqh; scale: 1.3; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  71% { translate: 22cqw 112cqh; scale: 1.3; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  73.500% { translate: 22cqw 62cqh; scale: 1.3; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  79% { translate: 22cqw 62cqh; scale: 1.3; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  84% { translate: 13cqw 69cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 13cqw 69cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-squirrel { animation: fm-squirrel 20.0s linear both; }
+.film.done .f-squirrel { translate: 13cqw 69cqh; scale: 1; opacity: 1; }
+@keyframes fm-night {
+  0% { opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  17.500% { opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  22% { opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-night { animation: fm-night 20.0s linear both; }
+.film.done .f-night { opacity: 0; }
+@keyframes fm-mystic {
+  0% { opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  58% { opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  61.500% { opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  76.500% { opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  81% { opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-mystic { animation: fm-mystic 20.0s linear both; }
+.film.done .f-mystic { opacity: 0; }
+@keyframes fm-sun {
+  0% { translate: 78cqw 40cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  19% { translate: 78cqw 40cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  26% { translate: 78cqw 6cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 78cqw 6cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-sun { animation: fm-sun 20.0s linear both; }
+.film.done .f-sun { translate: 78cqw 6cqh; scale: 1; opacity: 1; }
+@keyframes fm-coin0 {
+  0% { translate: 48cqw 60cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  5.750% { translate: 48cqw 60cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  6.250% { translate: 48cqw 62cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  8% { translate: 48cqw 84cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  9% { translate: 48cqw 77cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  10% { translate: 48cqw 84cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  15% { translate: 72cqw 84cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  17% { translate: 78cqw 84cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 78cqw 84cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-coin0 { animation: fm-coin0 20.0s linear both; }
+.film.done .f-coin0 { translate: 78cqw 84cqh; scale: 1; opacity: 0; }
+@keyframes fm-note0 {
+  0% { translate: 18cqw 60cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  22.500% { translate: 18cqw 60cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  23% { translate: 18cqw 60cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  25% { translate: 32cqw 40cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  27% { translate: 46cqw 52cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 46cqw 52cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-note0 { animation: fm-note0 20.0s linear both; }
+.film.done .f-note0 { translate: 46cqw 52cqh; scale: 1; opacity: 0; }
+@keyframes fm-note1 {
+  0% { translate: 18cqw 60cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  25% { translate: 18cqw 60cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  25.500% { translate: 18cqw 60cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  27.500% { translate: 30cqw 36cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  29.500% { translate: 47cqw 52cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 47cqw 52cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-note1 { animation: fm-note1 20.0s linear both; }
+.film.done .f-note1 { translate: 47cqw 52cqh; scale: 1; opacity: 0; }
+@keyframes fm-note2 {
+  0% { translate: 18cqw 60cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  28% { translate: 18cqw 60cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  28.500% { translate: 18cqw 60cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  30.500% { translate: 34cqw 42cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  32.500% { translate: 46cqw 54cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 46cqw 54cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-note2 { animation: fm-note2 20.0s linear both; }
+.film.done .f-note2 { translate: 46cqw 54cqh; scale: 1; opacity: 0; }
+@keyframes fm-flash {
+  0% { opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  28.250% { opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  28.750% { opacity: 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  31% { opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-flash { animation: fm-flash 20.0s linear both; }
+.film.done .f-flash { opacity: 0; }
+@keyframes fm-snap {
+  0% { translate: 72cqw 40cqh; scale: 0.4; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  28.500% { translate: 72cqw 40cqh; scale: 0.4; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  29.500% { translate: 70cqw 38cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  34% { translate: 70cqw 38cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  35.500% { translate: 70cqw 36cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 70cqw 36cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-snap { animation: fm-snap 20.0s linear both; }
+.film.done .f-snap { translate: 70cqw 36cqh; scale: 1; opacity: 0; }
+@keyframes fm-bars {
+  0% { translate: 27cqw 40cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  41% { translate: 27cqw 40cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  42.500% { translate: 27cqw 40cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  55% { translate: 27cqw 40cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  56.500% { translate: 27cqw 40cqh; scale: 0.8; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 27cqw 40cqh; scale: 0.8; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-bars { animation: fm-bars 20.0s linear both; }
+.film.done .f-bars { translate: 27cqw 40cqh; scale: 0.8; opacity: 0; }
+@keyframes fm-foxsay {
+  0% { translate: 52cqw 30cqh; scale: 0.4; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  44% { translate: 52cqw 30cqh; scale: 0.4; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  45.250% { translate: 52cqw 30cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  55% { translate: 52cqw 30cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  56.500% { translate: 52cqw 30cqh; scale: 0.8; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 52cqw 30cqh; scale: 0.8; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-foxsay { animation: fm-foxsay 20.0s linear both; }
+.film.done .f-foxsay { translate: 52cqw 30cqh; scale: 0.8; opacity: 0; }
+@keyframes fm-glow {
+  0% { translate: 35cqw 42cqh; scale: 0.3; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  61.500% { translate: 35cqw 42cqh; scale: 0.3; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  64% { translate: 35cqw 42cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  76% { translate: 35cqw 42cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  78% { translate: 35cqw 42cqh; scale: 0.5; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 35cqw 42cqh; scale: 0.5; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-glow { animation: fm-glow 20.0s linear both; }
+.film.done .f-glow { translate: 35cqw 42cqh; scale: 0.5; opacity: 0; }
+@keyframes fm-fore {
+  0% { translate: 6cqw 15cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  62.500% { translate: 6cqw 15cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  64% { translate: 6cqw 15cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  76% { translate: 6cqw 15cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  78% { translate: 6cqw 15cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 6cqw 15cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-fore { animation: fm-fore 20.0s linear both; }
+.film.done .f-fore { translate: 6cqw 15cqh; scale: 1; opacity: 0; }
+@keyframes fm-whistle {
+  0% { translate: 18cqw 44cqh; scale: 0.4; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  66.250% { translate: 18cqw 44cqh; scale: 0.4; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  67.250% { translate: 18cqw 44cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  73% { translate: 18cqw 44cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  74.500% { translate: 18cqw 42cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 18cqw 42cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-whistle { animation: fm-whistle 20.0s linear both; }
+.film.done .f-whistle { translate: 18cqw 42cqh; scale: 1; opacity: 0; }
+@keyframes fm-wait {
+  0% { translate: 62cqw 44cqh; scale: 0.4; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  70% { translate: 62cqw 44cqh; scale: 0.4; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  71.500% { translate: 62cqw 44cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  76.500% { translate: 62cqw 44cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  78% { translate: 62cqw 42cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 62cqw 42cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-wait { animation: fm-wait 20.0s linear both; }
+.film.done .f-wait { translate: 62cqw 42cqh; scale: 1; opacity: 0; }
+@keyframes fm-toss {
+  0% { translate: 30cqw 62cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  73.750% { translate: 30cqw 62cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  74% { translate: 30cqw 62cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  75.500% { translate: 30cqw 48cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  77% { translate: 30cqw 62cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  77.500% { translate: 30cqw 62cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 30cqw 62cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-toss { animation: fm-toss 20.0s linear both; }
+.film.done .f-toss { translate: 30cqw 62cqh; scale: 1; opacity: 0; }
+@keyframes fm-logo {
+  0% { translate: 0 3cqh; scale: 0.3; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  87.500% { translate: 0 3cqh; scale: 0.3; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  89.500% { translate: 0 3cqh; scale: 1.08; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90.500% { translate: 0 3cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 3cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-logo { animation: fm-logo 20.0s linear both; }
+.film.done .f-logo { translate: 0 3cqh; scale: 1; opacity: 1; }
+@keyframes fm-tag {
+  0% { translate: 0 25cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.500% { translate: 0 27cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  94% { translate: 0 25cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 25cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-tag { animation: fm-tag 20.0s linear both; }
+.film.done .f-tag { translate: 0 25cqh; scale: 1; opacity: 1; }
+@keyframes fm-sparks {
+  0% { translate: 34cqw 44cqh; scale: 0.5; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  89.500% { translate: 34cqw 44cqh; scale: 0.5; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91% { translate: 34cqw 44cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  98% { translate: 34cqw 44cqh; scale: 1.1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 34cqw 44cqh; scale: 1.1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-sparks { animation: fm-sparks 20.0s linear both; }
+.film.done .f-sparks { translate: 34cqw 44cqh; scale: 1.1; opacity: 0; }
+@keyframes fm-coin1 {
+  0% { translate: 4cqw 74cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  83.500% { translate: 4cqw 74cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  84% { translate: 4cqw 74cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  85.750% { translate: 26cqw 38cqh; scale: 1.1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  87.750% { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-coin1 { animation: fm-coin1 20.0s linear both; }
+.film.done .f-coin1 { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; }
+@keyframes fm-coin2 {
+  0% { translate: 20cqw 58cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  84.350% { translate: 20cqw 58cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  84.850% { translate: 20cqw 58cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  86.600% { translate: 34cqw 36cqh; scale: 1.1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  88.600% { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-coin2 { animation: fm-coin2 20.0s linear both; }
+.film.done .f-coin2 { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; }
+@keyframes fm-coin3 {
+  0% { translate: 28cqw 74cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  85.200% { translate: 28cqw 74cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  85.700% { translate: 28cqw 74cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  87.450% { translate: 38cqw 38cqh; scale: 1.1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  89.450% { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-coin3 { animation: fm-coin3 20.0s linear both; }
+.film.done .f-coin3 { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; }
+@keyframes fm-coin4 {
+  0% { translate: 66cqw 74cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  86.050% { translate: 66cqw 74cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  86.550% { translate: 66cqw 74cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  88.300% { translate: 57cqw 38cqh; scale: 1.1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90.300% { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-coin4 { animation: fm-coin4 20.0s linear both; }
+.film.done .f-coin4 { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; }
+@keyframes fm-coin5 {
+  0% { translate: 72cqw 54cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  86.900% { translate: 72cqw 54cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  87.400% { translate: 72cqw 54cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  89.150% { translate: 60cqw 32cqh; scale: 1.1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.150% { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-coin5 { animation: fm-coin5 20.0s linear both; }
+.film.done .f-coin5 { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; }
+@keyframes fm-coin6 {
+  0% { translate: 89cqw 74cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  87.750% { translate: 89cqw 74cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  88.250% { translate: 89cqw 74cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90% { translate: 68.5cqw 38cqh; scale: 1.1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92% { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-coin6 { animation: fm-coin6 20.0s linear both; }
+.film.done .f-coin6 { translate: 48cqw 60cqh; scale: 0.6; opacity: 0; }
+@keyframes fm-cap1 {
+  0% { translate: 0 5cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  2% { translate: 0 5cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  3.750% { translate: 0 3cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  16.500% { translate: 0 3cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  18% { translate: 0 1cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 1cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-cap1 { animation: fm-cap1 20.0s linear both; }
+.film.done .f-cap1 { translate: 0 1cqh; scale: 1; opacity: 0; }
+@keyframes fm-cap2 {
+  0% { translate: 0 5cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  19.500% { translate: 0 5cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  21.250% { translate: 0 3cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  36% { translate: 0 3cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  37.500% { translate: 0 1cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 1cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-cap2 { animation: fm-cap2 20.0s linear both; }
+.film.done .f-cap2 { translate: 0 1cqh; scale: 1; opacity: 0; }
+@keyframes fm-cap3 {
+  0% { translate: 0 5cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  39.500% { translate: 0 5cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  41.250% { translate: 0 3cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  56% { translate: 0 3cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  57.500% { translate: 0 1cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 1cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-cap3 { animation: fm-cap3 20.0s linear both; }
+.film.done .f-cap3 { translate: 0 1cqh; scale: 1; opacity: 0; }
+@keyframes fm-cap4 {
+  0% { translate: 0 5cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  60% { translate: 0 5cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  61.750% { translate: 0 3cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  76% { translate: 0 3cqh; scale: 1; opacity: 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  77.500% { translate: 0 1cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 1cqh; scale: 1; opacity: 0; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-cap4 { animation: fm-cap4 20.0s linear both; }
+.film.done .f-cap4 { translate: 0 1cqh; scale: 1; opacity: 0; }
+@keyframes fa-pig {
+  0% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  4% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  4.500% { translate: 0 0%; rotate: -8deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  5% { translate: 0 0%; rotate: 8deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  5.500% { translate: 0 0%; rotate: -7deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  6% { translate: 0 0%; rotate: 6deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  6.500% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  11.500% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  12% { translate: 0 -4%; rotate: -5deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  13% { translate: 0 -4%; rotate: 5deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  14% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  83.700% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  84.150% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  84.750% { translate: 0 -16%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  85.550% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  86.050% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90.200% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90.650% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.250% { translate: 0 -16%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.050% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.550% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  93% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-pig > .f-in { animation: fa-pig 20.0s linear both; }
+@keyframes fa-rabbit {
+  0% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  21.200% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  21.650% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  22.250% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  23.050% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  23.550% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  24.950% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  25.400% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  26% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  26.800% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  27.300% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  31.200% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  31.650% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  32.250% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  33.050% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  33.550% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90.450% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90.900% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.500% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.300% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.800% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-rabbit > .f-in { animation: fa-rabbit 20.0s linear both; }
+@keyframes fa-raccoon {
+  0% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  27.250% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  28% { translate: 0 0%; rotate: -8deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  28.750% { translate: 0 0%; rotate: 4deg; scale: 1 1.04; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  29.750% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90.700% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.150% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.750% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.550% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  93.050% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-raccoon > .f-in { animation: fa-raccoon 20.0s linear both; }
+@keyframes fa-owl {
+  0% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  44.500% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  45.250% { translate: 0 4%; rotate: -6deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  46.250% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  50.500% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  51.250% { translate: 0 4%; rotate: -6deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  52.250% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90.950% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.400% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.800% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  93.300% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-owl > .f-in { animation: fa-owl 20.0s linear both; }
+@keyframes fa-fox {
+  0% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  44.750% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  45.500% { translate: 0 0%; rotate: 7deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  46.500% { translate: 0 0%; rotate: -5deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  47.250% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.200% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.650% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.250% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  93.050% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  93.550% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-fox > .f-in { animation: fa-fox 20.0s linear both; }
+@keyframes fa-turtle {
+  0% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  48.200% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  48.650% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  49.250% { translate: 0 -12%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  50.050% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  50.550% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.450% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.900% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.500% { translate: 0 -12%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  93.300% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  93.800% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-turtle > .f-in { animation: fa-turtle 20.0s linear both; }
+@keyframes fa-cat {
+  0% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  62.500% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  65% { translate: 0 -8%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  68% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  71% { translate: 0 -8%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  74% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  89.950% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90.400% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.800% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.300% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-cat > .f-in { animation: fa-cat 20.0s linear both; }
+@keyframes fa-shiba {
+  0% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  66.450% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  66.900% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  67.500% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  68.300% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  68.700% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  68.800% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  69.150% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  69.750% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  70.550% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  70.950% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  71.050% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  71.400% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  72% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  72.800% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  73.300% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90.450% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90.900% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.500% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.300% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.800% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-shiba > .f-in { animation: fa-shiba 20.0s linear both; }
+@keyframes fa-sloth {
+  0% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  71% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  74% { translate: 0 0%; rotate: -10deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  77% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.700% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.150% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.750% { translate: 0 -10%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  93.550% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  94.050% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-sloth > .f-in { animation: fa-sloth 20.0s linear both; }
+@keyframes fa-squirrel {
+  0% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  73.700% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  74.150% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  74.750% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  75.550% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  76.050% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  90.950% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  91.400% { translate: 0 0%; rotate: 0deg; scale: 1 0.9; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92% { translate: 0 -22%; rotate: 0deg; scale: 1 1.06; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  92.800% { translate: 0 0%; rotate: 0deg; scale: 1 0.94; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  93.300% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+  100% { translate: 0 0%; rotate: 0deg; scale: 1 1; animation-timing-function: cubic-bezier(.45,0,.25,1); }
+}
+.film.play .f-squirrel > .f-in { animation: fa-squirrel 20.0s linear both; }
+/* FILM:END */
+/* ========================================================
+   ลูกแก้วพลัง (orb.rs): บอกพลัง AI ที่เหลือวันนี้บนหัวแชต
+   ทุกการเคลื่อนไหวอยู่ที่นี่ · ระดับน้ำ = ตัวแปร --fill (0..1) ที่ orb.rs ตั้งให้
+   ======================================================== */
+.orb {
+  --orb-ink: var(--ink);
+  --orb-glass: #e9e0ff;
+  --orb-liq-top: #cdb9ff;
+  --orb-liq-bottom: #8b69f0;
+  --orb-halo: #b9a2ff;
+  --orb-stand: #ffd98a;
+  --orb-band: #e7a84a;
+}
+:root[data-theme="dark"] .orb { --orb-ink: #efe9ff; --orb-glass: #4a4172; --orb-halo: #9b7dff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .orb { --orb-ink: #efe9ff; --orb-glass: #4a4172; --orb-halo: #9b7dff; } }
+.orb.s-low { --orb-liq-top: #d9c9ff; --orb-liq-bottom: #a58cf2; --orb-halo: #ffcf6e; }
+/* ลูกหลักหลับ: น้ำซีดลง (ลูกแก้วจิ๋วสีฟ้าเป็นตัวเด่นแทน) */
+.orb.s-backup { --orb-liq-top: #d8d0ee; --orb-liq-bottom: #a99cd0; --orb-halo: #8fd0ff; }
+.orb.s-out { --orb-liq-top: #dcd8e6; --orb-liq-bottom: #9d97b0; --orb-halo: transparent; }
+
+/* หัวแชต: ลูกแก้วชิดชื่อแชต ปุ่ม "เริ่มใหม่" ยังอยู่ขวาสุด การ์ดอธิบายวางใต้หัวแชตเต็มความกว้าง */
+.chat-head { position: relative; }
+.chat-head:has(.orb-wrap) h3 { margin-right: 0; }
+.chat-head .orb-wrap { margin-right: auto; display: flex; align-items: center; }
+
+.orb-btn {
+  position: relative; display: inline-flex; align-items: center; padding: 0; margin: -8px 0 -8px -2px;
+  background: none; border: none; border-radius: 999px; cursor: pointer; color: var(--ink);
+  transition: transform .25s var(--spring);
+}
+.orb-btn:hover { transform: translateY(-1px) scale(1.04); }
+.orb-btn:active { transform: scale(.92); }
+.orb-btn:focus-visible { outline: 2.5px dashed var(--border); outline-offset: 2px; }
+.orb-art { display: block; line-height: 0; }
+.orb-art .orb-svg { width: 50px; height: 50px; overflow: visible; display: block; }
+.orb-art.big .orb-svg { width: 92px; height: 92px; }
+
+/* ป้ายสั้น (ไม่มีในสถานะปกติ) — คาดทับแท่นลูกแก้วเหมือนริบบิ้น หัวแชตจะได้ไม่กว้างจนตกบรรทัด */
+.orb-tag {
+  position: absolute; left: 50%; bottom: -5px; transform: translateX(-50%) rotate(-4deg); z-index: 1;
+  font-family: var(--hand); font-size: .66rem; line-height: 1; white-space: nowrap; color: var(--on-pastel);
+  padding: 3px 6px 2px; border: 1.8px solid var(--border); border-radius: var(--wobbly2); box-shadow: 1px 1.5px 0 var(--shadow);
+  background: var(--yellow); animation: orb-tag-in .5s var(--spring) both;
+}
+.s-backup .orb-tag { background: #bfe6ff; }
+.s-out .orb-tag { background: var(--lav); }
+@keyframes orb-tag-in { from { opacity: 0; transform: translateX(-50%) translateY(6px) rotate(-4deg) scale(.6); } }
+
+/* ---------- ชิ้นส่วนในลูกแก้ว ---------- */
+.orb-svg * { transform-box: view-box; }
+.orb-svg .orb-halo { transform-origin: 44px 42px; animation: orb-halo 3.2s ease-in-out infinite; }
+@keyframes orb-halo { 0%, 100% { opacity: .55; transform: scale(.94); } 50% { opacity: .95; transform: scale(1.04); } }
+.s-low .orb-svg .orb-halo { animation: orb-flicker 2.6s steps(1, end) infinite; }
+@keyframes orb-flicker {
+  0% { opacity: .7; } 18% { opacity: .25; } 22% { opacity: .75; } 46% { opacity: .5; } 50% { opacity: .15; } 54% { opacity: .7; } 100% { opacity: .6; }
+}
+.s-out .orb-svg .orb-halo { animation: none; opacity: 0; }
+
+.orb-svg .orb-stand path:first-child { fill: var(--orb-stand); stroke: var(--orb-ink); stroke-width: 2.3; stroke-linejoin: round; }
+.orb-svg .orb-stand-band { fill: none; stroke: var(--orb-band); stroke-width: 2; stroke-linecap: round; }
+.orb-svg .orb-gem { fill: #ff8fa6; stroke: var(--orb-ink); stroke-width: 1.4; }
+.orb-svg .orb-rim { fill: none; stroke: var(--orb-ink); stroke-width: 2.6; }
+.orb-svg .orb-shine { fill: none; stroke: #fff; stroke-width: 3.2; stroke-linecap: round; opacity: .9; }
+.orb-svg .orb-shine-dot { fill: #fff; opacity: .85; }
+
+/* น้ำ: เลื่อนขึ้นลงตามพลัง (เด้งนิดๆ เหมือนน้ำกระฉอก) + คลื่นสองชั้นไหลสวนกัน */
+.orb-svg .orb-level { transform: translateY(calc(15px + (1 - var(--fill, 1)) * 54px)); transition: transform 1.4s cubic-bezier(.3, 1.45, .5, 1); }
+.orb-svg .orb-wave.front { animation: orb-wave 2.4s linear infinite; }
+.orb-svg .orb-wave.back { opacity: .55; animation: orb-wave 3.8s linear infinite reverse; }
+@keyframes orb-wave { from { transform: translateX(0); } to { transform: translateX(-24px); } }
+.orb-svg .orb-bubbles circle { fill: #fff; opacity: 0; animation: orb-bubble 3s ease-in infinite; }
+.orb-svg .orb-bubbles circle:nth-child(2) { animation-delay: 1.1s; }
+.orb-svg .orb-bubbles circle:nth-child(3) { animation-delay: 2s; }
+@keyframes orb-bubble { 0% { opacity: 0; transform: translateY(6px); } 25% { opacity: .85; } 90% { opacity: 0; } 100% { opacity: 0; transform: translateY(-16px); } }
+.s-out .orb-svg .orb-bubbles, .s-backup .orb-svg .orb-bubbles { display: none; }
+.s-out .orb-svg .orb-wave { animation-duration: 7s; }
+
+/* หน้าบนลูกแก้ว */
+.orb { --orb-face: var(--orb-ink); }
+.orb.wet { --orb-face: var(--on-pastel); }
+.orb-svg .orb-face { fill: none; stroke: var(--orb-face); stroke-width: 2; stroke-linecap: round; }
+.orb-svg .eyes.happy ellipse { fill: var(--orb-face); stroke: none; }
+.orb-svg .eyes .shine { fill: #fff; stroke: none; }
+.orb-svg .eyes.happy { transform-origin: 44px 45px; animation: orb-blink 4.6s infinite; }
+@keyframes orb-blink { 0%, 93%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+.orb-svg .mouth.o { fill: var(--orb-face); stroke: none; }
+.orb-svg .blush { fill: #ff9bb3; stroke: none; opacity: .55; }
+.orb-svg .sweat { fill: #9fdcff; stroke: var(--orb-ink); stroke-width: 1.2; }
+.orb-svg .eyes.tired, .orb-svg .eyes.sleep, .orb-svg .mouth.o, .orb-svg .sweat { display: none; }
+.s-low .orb-svg .eyes.happy, .s-backup .orb-svg .eyes.happy, .s-out .orb-svg .eyes.happy { display: none; }
+.s-low .orb-svg .eyes.tired { display: inline; }
+.s-low .orb-svg .mouth.smile { display: none; }
+.s-low .orb-svg .mouth.o { display: inline; }
+.s-low .orb-svg .sweat { display: inline; animation: orb-sweat 2.2s ease-in-out infinite; }
+@keyframes orb-sweat { 0%, 100% { transform: translateY(0); opacity: .9; } 60% { transform: translateY(4px); opacity: .5; } }
+.s-backup .orb-svg .eyes.sleep, .s-out .orb-svg .eyes.sleep { display: inline; }
+.s-backup .orb-svg .mouth.smile, .s-out .orb-svg .mouth.smile { display: none; }
+.s-backup .orb-svg .mouth.o, .s-out .orb-svg .mouth.o { display: inline; transform-origin: 44px 52px; animation: orb-snore 2.8s ease-in-out infinite; }
+@keyframes orb-snore { 0%, 100% { transform: scale(.6); } 50% { transform: scale(1.15); } }
+.s-out .orb-svg .blush { opacity: .2; }
+
+/* รอยร้าว (หมดทุกลูก) ค่อยๆ วาดขึ้น */
+.orb-svg .orb-crack { fill: none; stroke: var(--orb-ink); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; display: none; stroke-dasharray: 30; }
+.s-out .orb-svg .orb-crack { display: inline; animation: orb-crack .9s ease-out both .3s; }
+@keyframes orb-crack { from { stroke-dashoffset: 30; } to { stroke-dashoffset: 0; } }
+
+/* ดาวลอยวนรอบลูกแก้ว (พลังเต็มเท่านั้น) */
+.orb-svg .orb-orbit { transform-origin: 44px 42px; animation: orb-orbit 10s linear infinite; }
+@keyframes orb-orbit { to { transform: rotate(360deg); } }
+.orb-svg .spark { fill: #ffd76a; stroke: var(--orb-ink); stroke-width: .9; stroke-linejoin: round; animation: orb-twinkle 1.8s ease-in-out infinite; }
+.orb-svg .spark.s1 { transform-origin: 44px 12.6px; }
+.orb-svg .spark.s2 { transform-origin: 79px 50.2px; animation-delay: .6s; }
+.orb-svg .spark.s3 { transform-origin: 11px 55.4px; animation-delay: 1.2s; }
+@keyframes orb-twinkle { 0%, 100% { transform: scale(.55); opacity: .5; } 50% { transform: scale(1.1); opacity: 1; } }
+.s-low .orb-svg .orb-orbit, .s-backup .orb-svg .orb-orbit, .s-out .orb-svg .orb-orbit { display: none; }
+
+/* zzz ลอยขึ้น (ลูกหลักหลับ) */
+.orb-svg .orb-zzz { display: none; }
+.s-backup .orb-svg .orb-zzz, .s-out .orb-svg .orb-zzz { display: inline; }
+.orb-svg .z { font-family: var(--hand); font-weight: 700; fill: var(--orb-ink); opacity: 0; animation: orb-z 3s ease-in-out infinite; }
+.orb-svg .z1 { font-size: 9px; } .orb-svg .z2 { font-size: 11px; animation-delay: 1s; } .orb-svg .z3 { font-size: 13px; animation-delay: 2s; }
+@keyframes orb-z { 0% { opacity: 0; transform: translate(-4px, 6px); } 30% { opacity: 1; } 80% { opacity: .8; } 100% { opacity: 0; transform: translate(4px, -6px); } }
+.s-out .orb-svg .z { animation-duration: 4.5s; }
+
+/* ลูกแก้วจิ๋วสีฟ้า (ตัวสำรอง) เด้งออกมาช่วย แล้วลอยดุ๊กดิ๊ก */
+.orb-svg .orb-mini { display: none; }
+.s-backup .orb-svg .orb-mini { display: inline; }
+.orb-svg .orb-mini-in { transform-origin: 80px 66px; animation: orb-mini-pop .75s cubic-bezier(.3, 1.8, .5, 1) both .15s, orb-mini-bob 2.4s ease-in-out infinite 1s; }
+@keyframes orb-mini-pop { from { transform: translate(-22px, -6px) scale(0) rotate(-40deg); } }
+@keyframes orb-mini-bob { 0%, 100% { transform: translateY(0) rotate(-4deg); } 50% { transform: translateY(-3px) rotate(4deg); } }
+.orb-svg .mini-rim { fill: none; stroke: var(--orb-ink); stroke-width: 2.2; }
+.orb-svg .mini-shine { fill: none; stroke: #fff; stroke-width: 2.2; stroke-linecap: round; opacity: .9; }
+.orb-svg .mini-eye { fill: var(--on-pastel); }
+.orb-svg .mini-mouth { fill: none; stroke: var(--on-pastel); stroke-width: 1.5; stroke-linecap: round; }
+.orb-svg .mini-spark { fill: #ffd76a; stroke: var(--orb-ink); stroke-width: .8; transform-origin: 91px 55.4px; animation: orb-twinkle 1.6s ease-in-out infinite; }
+
+/* ทั้งลูกลอยขึ้นลงเบาๆ (หลับ = ลอยช้าลง) */
+.orb-art .orb-svg { animation: orb-float 3.4s ease-in-out infinite; }
+@keyframes orb-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
+.s-backup .orb-art .orb-svg, .s-out .orb-art .orb-svg { animation-duration: 5.5s; }
+
+/* ---------- การ์ดอธิบาย (แตะลูกแก้ว) ---------- */
+.orb-scrim { position: fixed; inset: 0; z-index: 29; background: transparent; }
+.orb-pop {
+  position: absolute; top: calc(100% + 8px); left: 0; z-index: 30; width: min(380px, 100%);
+  display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: center;
+  padding: 12px 34px 12px 10px; background: var(--card); color: var(--ink);
+  border: 2.5px solid var(--border); border-radius: var(--wobbly); box-shadow: 3px 4px 0 var(--shadow);
+  transform-origin: 30px 0; animation: orb-pop-in .45s var(--spring) both;
+}
+@keyframes orb-pop-in { from { opacity: 0; transform: translateY(-8px) scale(.86); } }
+.orb-pop .orb-copy b { display: block; font-size: 1.08rem; line-height: 1.25; margin-bottom: 2px; }
+.orb-pop .orb-copy p { margin: 0; font-size: .86rem; line-height: 1.45; }
+.orb-pop .orb-foot { margin-top: 6px !important; font-size: .74rem !important; color: var(--ink-soft); }
+.orb-dots { display: flex; gap: 4px; margin: 8px 0 0; }
+.orb-dots i {
+  width: 11px; height: 11px; border-radius: 50%; border: 1.8px solid var(--border); background: transparent;
+  animation: orb-dot .4s var(--spring) both; animation-delay: calc(var(--d) * 45ms + .15s);
+}
+.orb-dots i.on { background: linear-gradient(#cdb9ff, #8b69f0); }
+.s-low .orb-dots i.on { background: linear-gradient(#ffe59a, #f2b84b); }
+@keyframes orb-dot { from { transform: scale(0); } }
+.orb-x {
+  position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; border-radius: 50%;
+  border: 2px solid var(--border); background: var(--field); color: var(--ink); font-size: 1.05rem; line-height: 1; cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orb *, .orb-pop, .orb-tag { animation: none !important; transition: none !important; }
+  .orb-svg .orb-halo { opacity: .7; }
+}
+/* ========================================================
+   หน้าแชตเต็มจอ (cast.rs ChatScreen + pages/ask.rs AskPiggy)
+   มือถือ: เต็มจอ เลื่อนขึ้นจากล่าง ปัดหัวลงเพื่อปิด · จอกว้าง: แผงขวาเต็มความสูง
+   ความสูง = จอที่มองเห็นจริง (--vvh จาก visualViewport) → เปิดแป้นพิมพ์แล้วช่องพิมพ์ไม่โดนบัง
+   ======================================================== */
+body.chat-lock { overflow: hidden; overscroll-behavior: none; }
+html:has(body.chat-lock) { overflow: hidden; overscroll-behavior: none; }
+.chat-screen { overscroll-behavior: contain; }
+.chat-scrim { position: fixed; inset: 0; z-index: 39; background: var(--scrim); display: none; animation: scrim-in .25s ease-out both; }
+.chat-scrim.out { animation: chat-fade-out .26s ease-in forwards; }
+.chat-screen {
+  position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: var(--vvh, 100dvh); z-index: 40;
+  display: flex; background: var(--paper); color: var(--ink); overflow: hidden;
+  animation: chat-rise .5s cubic-bezier(.2, 1.15, .35, 1) both;
+}
+.chat-screen.out { animation: chat-sink .26s cubic-bezier(.5, 0, .9, .5) forwards; }
+@keyframes chat-rise { from { transform: translateY(100%); } }
+@keyframes chat-sink { to { transform: translateY(100%); } }
+@keyframes chat-fade-out { to { opacity: 0; } }
+
+.chat-screen .chat {
+  flex: 1; display: flex; flex-direction: column; gap: 0; min-width: 0; height: 100%; margin: 0; padding: 0;
+  transform: translateY(var(--drag, 0px)); transition: transform .35s var(--spring);
+}
+.chat-screen .chat.dragging { transition: none; }
+
+/* ---------- หัวแชต ---------- */
+.chat-top {
+  /* สูงกว่าช่องพิมพ์ (5): ฉากโปร่งของเมนู ⋯ / การ์ดลูกแก้ว ต้องคลุมทั้งจอได้ */
+  position: relative; z-index: 7; display: flex; align-items: center; gap: 8px;
+  padding: calc(env(safe-area-inset-top) + 12px) 8px 10px 6px;
+  background: color-mix(in srgb, var(--card) 88%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  border-bottom: 2px solid var(--line); touch-action: pan-x;
+}
+.chat-grip { position: absolute; left: 50%; top: calc(env(safe-area-inset-top) + 4px); width: 40px; height: 5px; margin-left: -20px; border-radius: 99px; background: var(--line); }
+.chat-back, .chat-menu-btn {
+  flex: 0 0 auto; width: 40px; height: 40px; display: grid; place-items: center; padding: 0; border: none; border-radius: 50%;
+  background: transparent; color: var(--ink); cursor: pointer; transition: background-color .2s, transform .2s var(--spring);
+}
+.chat-back:active, .chat-menu-btn:active { transform: scale(.88); background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.chat-ava {
+  position: relative; flex: 0 0 auto; width: 46px; height: 46px; display: grid; place-items: center; line-height: 0;
+  border-radius: 50%; border: 2px solid var(--border); background: color-mix(in srgb, var(--lav) 55%, var(--card));
+}
+.chat-ava > :first-child { overflow: hidden; border-radius: 50%; }
+.chat-online {
+  position: absolute; right: -2px; bottom: 0; width: 13px; height: 13px; border-radius: 50%;
+  background: #48cf86; border: 2.5px solid var(--card); animation: chat-online 2.4s ease-out infinite;
+}
+@keyframes chat-online { 0% { box-shadow: 0 0 0 0 rgba(72, 207, 134, .55); } 70%, 100% { box-shadow: 0 0 0 7px rgba(72, 207, 134, 0); } }
+.chat-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.chat-title b { font-weight: 400; font-size: 1.22rem; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-status { display: flex; align-items: center; gap: 2px; font-size: .78rem; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: status-in .35s ease-out both; }
+.chat-status.busy { color: color-mix(in srgb, #9b7dff 70%, var(--ink)); font-weight: 600; }
+.chat-status .work-dots { margin-left: 2px; }
+@keyframes status-in { from { opacity: 0; transform: translateY(4px); } }
+.chat-top .orb-btn { margin: -6px -2px; }
+.chat-top .orb-art .orb-svg { width: 46px; height: 46px; }
+/* การ์ดอธิบายลูกแก้ว: วางใต้หัวแชต */
+.chat-top .orb-pop { top: calc(100% + 6px); left: 8px; right: 8px; width: auto; max-width: 400px; margin-left: auto; }
+
+.chat-menu-wrap { position: relative; }
+/* หัวแชตมี backdrop-filter → position: fixed ข้างในอิงกรอบหัวแชต ไม่ใช่ทั้งจอ จึงขยายฉากโปร่งออกไปให้คลุมทั้งจอเอง */
+.chat-menu-scrim, .chat-top .orb-scrim { position: fixed; inset: -200vh -200vw; z-index: 30; }
+.chat-menu {
+  position: absolute; right: 2px; top: calc(100% + 6px); z-index: 31; min-width: 196px; padding: 6px;
+  display: flex; flex-direction: column; background: var(--card); border: 2.5px solid var(--border); border-radius: 16px;
+  box-shadow: 3px 4px 0 var(--shadow); transform-origin: calc(100% - 18px) 0; animation: menu-in .32s var(--spring) both;
+}
+.chat-menu button {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: none; border-radius: 10px; background: none;
+  color: var(--ink); font: inherit; font-weight: 600; font-size: .92rem; text-align: left; cursor: pointer;
+}
+.chat-menu button:active, .chat-menu button:hover { background: color-mix(in srgb, var(--lav) 40%, transparent); }
+.chat-menu button:disabled { opacity: .4; }
+.chat-menu button span { width: 22px; text-align: center; font-size: 1.05rem; }
+@keyframes menu-in { from { opacity: 0; transform: scale(.7) translateY(-6px); } }
+
+/* ---------- บทสนทนา ---------- */
+.chat-body { position: relative; flex: 1; min-height: 0; display: flex; }
+.chat-screen .chat-thread {
+  flex: 1; max-height: none; min-height: 0; gap: 12px; padding: 16px 12px 22px; scroll-behavior: auto;
+  overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+}
+.chat-screen .chat-bubble { max-width: min(80%, 520px); }
+/* ของตกแต่งที่ล้นออกนอกแถว (สติกเกอร์ที่ขยับ ป้ายอารมณ์ ป้ายรีแอ็กชัน) ยังวาดให้เห็นเหมือนเดิม
+   แต่ไม่นับเป็นความสูงที่เลื่อนได้ — กัน Safari บน iPhone เลื่อนแชตลงไปเจอที่ว่างเปล่า */
+.chat-thread > * { contain: layout; flex-shrink: 0; }
+.chat-thread { overflow-x: hidden; }
+.chat-jump {
+  position: absolute; right: 14px; bottom: 14px; z-index: 4; width: 42px; height: 42px; display: grid; place-items: center;
+  border-radius: 50%; border: 2px solid var(--border); background: var(--card); color: var(--ink); box-shadow: 2px 3px 0 var(--shadow);
+  animation: jump-in .4s var(--spring) both; cursor: pointer;
+}
+@keyframes jump-in { from { opacity: 0; transform: translateY(14px) scale(.6); } }
+
+/* ยังไม่ได้คุย: แม่หมอโบกมือ + การ์ดคำถาม */
+.chat-hello { margin-block: auto; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 10px 6px 4px; }
+.hello-cat { line-height: 0; transform-origin: 50% 100%; animation: hello-cat .8s var(--spring) both, hello-sway 3.6s ease-in-out 1s infinite; }
+@keyframes hello-cat { from { opacity: 0; transform: translateY(26px) scale(.6); } }
+@keyframes hello-sway { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-4deg) translateY(-2px); } 75% { transform: rotate(4deg); } }
+.chat-hello h4 { margin: 4px 0 0; font-weight: 400; font-size: 1.55rem; animation: hello-up .5s ease-out .15s both; }
+.chat-hello p { margin: 0 0 8px; max-width: 36ch; font-size: .9rem; line-height: 1.55; color: var(--ink-soft); animation: hello-up .5s ease-out .25s both; }
+@keyframes hello-up { from { opacity: 0; transform: translateY(10px); } }
+.hello-grid { width: 100%; max-width: 440px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.hello-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px 12px 13px; min-height: 92px;
+  text-align: left; font: inherit; font-size: .86rem; font-weight: 600; line-height: 1.35; color: var(--ink);
+  background: var(--card); border: 2px solid var(--border); border-radius: var(--wobbly); box-shadow: 2px 3px 0 var(--shadow);
+  cursor: pointer; animation: hello-card .55s var(--spring) both; animation-delay: calc(var(--k) * 80ms + .3s);
+  transition: transform .18s var(--spring), box-shadow .18s;
+}
+.hello-card:active { transform: translate(1px, 2px) scale(.97); box-shadow: 0 0 0 var(--shadow); }
+.hello-card:nth-child(1) { background: color-mix(in srgb, var(--lav) 38%, var(--card)); }
+.hello-card:nth-child(2) { background: color-mix(in srgb, var(--pink) 38%, var(--card)); }
+.hello-card:nth-child(3) { background: color-mix(in srgb, var(--mint) 38%, var(--card)); }
+.hello-card:nth-child(4) { background: color-mix(in srgb, var(--yellow) 38%, var(--card)); }
+.hello-ico { font-size: 1.35rem; line-height: 1; }
+:root[data-theme="dark"] .hello-card:nth-child(n) { background: color-mix(in srgb, var(--hc) 16%, var(--card)); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .hello-card:nth-child(n) { background: color-mix(in srgb, var(--hc) 16%, var(--card)); } }
+.hello-card:nth-child(1) { --hc: var(--lav); } .hello-card:nth-child(2) { --hc: var(--pink); }
+.hello-card:nth-child(3) { --hc: var(--mint); } .hello-card:nth-child(4) { --hc: var(--yellow); }
+@keyframes hello-card { from { opacity: 0; transform: translateY(18px) scale(.9); } }
+
+/* ฟองใหม่: ของทีมเด้งออกจากตัวละคร · ของเราพุ่งขึ้นจากช่องพิมพ์ */
+.chat-row.live, .chat-row.sent, .typing-row { animation: none; }
+.chat-row.live .chat-bubble { transform-origin: 0 100%; animation: bubble-pop .6s cubic-bezier(.2, 1.45, .45, 1) both; }
+.chat-row.live .chat-face { animation: face-pop .5s var(--spring) both; }
+.chat-row.sent .chat-bubble { transform-origin: 100% 100%; animation: bubble-sent .5s cubic-bezier(.2, 1.3, .4, 1) both; }
+@keyframes bubble-pop { 0% { opacity: 0; transform: translate(-10px, 12px) scale(.5); } 55% { opacity: 1; } }
+@keyframes face-pop { from { opacity: 0; transform: translateY(12px) scale(.6); } }
+@keyframes bubble-sent { 0% { opacity: 0; transform: translateY(54px) scale(.82); } 60% { opacity: 1; } }
+.typing-row .chat-face { animation: face-pop .4s var(--spring) both; }
+.typing-row .chat-bubble { transform-origin: 0 100%; animation: bubble-pop .45s cubic-bezier(.2, 1.45, .45, 1) both; }
+.typing-row .chat-bubble.typing { padding: 12px 15px; }
+.typing-row .typing i { background: var(--who, var(--ink-soft)); }
+
+/* ---------- ช่องพิมพ์ ---------- */
+.chat-dock {
+  position: relative; z-index: 5; display: flex; flex-direction: column; gap: 8px;
+  padding: 8px 10px calc(env(safe-area-inset-bottom) + 10px);
+  background: color-mix(in srgb, var(--card) 90%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  border-top: 2px solid var(--line);
+}
+.chat-dock .chat-chips { padding: 0 2px 2px; animation: hello-up .35s ease-out both; }
+.chat-dock .chat-input textarea { transition: border-color .2s, box-shadow .2s; }
+.chat-dock .chat-input textarea:focus { outline: none; border-color: color-mix(in srgb, #9b7dff 70%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, #9b7dff 28%, transparent); }
+.chat-dock .chat-send { display: grid; place-items: center; padding: 0; transition: transform .3s var(--spring), opacity .2s, box-shadow .2s; }
+.chat-dock .chat-send:disabled { transform: scale(.88); background: color-mix(in srgb, var(--pink) 45%, var(--card)); }
+.chat-dock .chat-send:not(:disabled) { animation: send-ready .45s var(--spring); }
+.chat-dock .chat-send:not(:disabled) svg { animation: send-arrow .5s var(--spring); }
+@keyframes send-ready { from { transform: scale(.75); } }
+@keyframes send-arrow { from { transform: translateY(6px); opacity: 0; } }
+
+/* จอกว้าง: แผงด้านขวาเต็มความสูง + ฉากหลังมืด แตะฉากหลัง = ปิด */
+@media (min-width: 900px) {
+  .chat-scrim { display: block; }
+  .chat-screen { left: auto; width: min(460px, 100vw); top: 0; height: 100dvh; border-left: 2.5px solid var(--border); box-shadow: -6px 0 0 var(--shadow); animation-name: chat-slide; }
+  .chat-screen.out { animation-name: chat-slide-out; }
+  @keyframes chat-slide { from { transform: translateX(100%); } }
+  @keyframes chat-slide-out { to { transform: translateX(105%); } }
+  .chat-grip { display: none; }
+  .chat-back svg { transform: rotate(-90deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-screen, .chat-screen.out, .chat-scrim, .chat-online, .hello-cat, .chat-hello h4, .chat-hello p, .hello-card,
+  .chat-row.live .chat-bubble, .chat-row.live .chat-face, .chat-row.sent .chat-bubble, .typing-row .chat-bubble, .typing-row .chat-face,
+  .chat-status, .chat-menu, .chat-jump, .chat-dock .chat-chips, .chat-dock .chat-send { animation: none !important; }
+}
+/* ========================================================
+   พื้นหลังแชต (chatbg.rs) — 7 แบบ ธีมสว่าง/มืด · ทุกอย่างอยู่หลังบทสนทนา ไม่รับการแตะ
+   --u = หน่วยลวดลาย (รูปตัวอย่างจิ๋วใช้หน่วยเล็กลง ลายจะได้สัดส่วนเท่าของจริง)
+   ======================================================== */
+.chat-screen .chat { position: relative; isolation: isolate; }
+.chat-screen .chat-body { position: relative; z-index: 1; }
+.chat-bg { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; --u: 32px; background: var(--paper); transition: background-color .4s; }
+.chat-bg.mini { --u: 11px; }
+.chat-bg .bg-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.chat-bg .bg-svg * { transform-box: fill-box; transform-origin: center; }
+/* หัว/ช่องพิมพ์โปร่งขึ้นนิด ให้เห็นฉากลอดผ่าน (เบลอไว้ อ่านง่าย) */
+.chat-screen .chat:has(.chat-bg:not(.bg-plain)) .chat-top, .chat-screen .chat:has(.chat-bg:not(.bg-plain)) .chat-dock { background: color-mix(in srgb, var(--card) 80%, transparent); }
+
+/* ดาวกะพริบ (ใช้หลายฉาก) */
+.chat-bg .tw { animation: bg-tw 3.2s ease-in-out infinite; animation-delay: calc(var(--i, 0) * -.7s); }
+@keyframes bg-tw { 0%, 100% { opacity: .35; scale: .7; } 50% { opacity: 1; scale: 1.1; } }
+
+/* ---- สมุดจด ---- */
+.chat-bg.bg-notebook {
+  --nb-paper: #fffdf6; --nb-line: #dce7f4; --nb-margin: #f4b9c6; --nb-hole: #efe7d6; --nb-ink: #c3b2e6;
+  background:
+    radial-gradient(circle at calc(var(--u) * .5) calc(var(--u) * 2), var(--nb-hole) calc(var(--u) * .19), transparent calc(var(--u) * .22)) 0 0 / 100% calc(var(--u) * 4) repeat-y,
+    linear-gradient(90deg, transparent calc(var(--u) * 1.2), var(--nb-margin) calc(var(--u) * 1.2) calc(var(--u) * 1.26), transparent calc(var(--u) * 1.26)),
+    repeating-linear-gradient(transparent 0 calc(var(--u) - 1px), var(--nb-line) calc(var(--u) - 1px) var(--u)),
+    var(--nb-paper);
+}
+.chat-bg.bg-notebook .doodle path { fill: none; stroke: var(--nb-ink); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; opacity: .7; }
+
+/* ---- ห้องดูดวง ---- */
+.chat-bg.bg-mystic {
+  --my-curtain: #b48be6; --my-fold: #9466d6; --my-tassel: #ffd27a; --my-star: #fff4c2; --my-table: #c9aef3; --my-glow: #ffffff; --my-ball: #efe4ff;
+  background: radial-gradient(120% 70% at 50% 100%, #fbf4ff 0%, #ead9ff 45%, #d3bff7 100%);
+}
+.chat-bg.bg-mystic .curtain path:first-child { fill: var(--my-curtain); }
+.chat-bg.bg-mystic .fold { fill: none; stroke: var(--my-fold); stroke-width: 3; stroke-linecap: round; opacity: .7; }
+.chat-bg.bg-mystic .valance { fill: var(--my-fold); }
+.chat-bg.bg-mystic .tassel { fill: var(--my-tassel); }
+.chat-bg.bg-mystic .curtain.l { transform-origin: 0 0; animation: bg-sway 7s ease-in-out infinite; }
+.chat-bg.bg-mystic .curtain.r { transform-origin: 100% 0; animation: bg-sway 7s ease-in-out -3.5s infinite reverse; }
+@keyframes bg-sway { 0%, 100% { rotate: 0deg; } 50% { rotate: 1.2deg; } }
+.chat-bg.bg-mystic .stars path { fill: var(--my-star); }
+.chat-bg.bg-mystic .table { fill: var(--my-table); }
+.chat-bg.bg-mystic .orb-glow { fill: var(--my-glow); opacity: .45; animation: bg-glow 4s ease-in-out infinite; }
+.chat-bg.bg-mystic .orb-ball { fill: var(--my-ball); opacity: .85; }
+.chat-bg.bg-mystic .orb-hi { fill: none; stroke: #fff; stroke-width: 4; stroke-linecap: round; }
+@keyframes bg-glow { 0%, 100% { opacity: .3; scale: .92; } 50% { opacity: .6; scale: 1.06; } }
+
+/* ---- คืนดาว ---- */
+.chat-bg.bg-night { --nt-hill-b: #4b4f8e; --nt-hill-f: #383b75; background: linear-gradient(#34417f 0%, #6f63b0 55%, #c99bbf 100%); }
+.chat-bg.bg-night .moon { fill: #fff3c4; }
+.chat-bg.bg-night .moon-glow { fill: #fff3c4; opacity: .16; animation: bg-glow 5s ease-in-out infinite; }
+.chat-bg.bg-night .stars circle, .chat-bg.bg-night .stars path { fill: #fffbe8; }
+.chat-bg.bg-night .shoot { fill: none; stroke: #fff; stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 26 260; stroke-dashoffset: 30; opacity: 0; animation: bg-shoot 9s ease-in 2s infinite; }
+@keyframes bg-shoot { 0%, 88% { stroke-dashoffset: 30; opacity: 0; } 90% { opacity: 1; } 100% { stroke-dashoffset: -110; opacity: 0; } }
+.chat-bg.bg-night .hill.b { fill: var(--nt-hill-b); } .chat-bg.bg-night .hill.f { fill: var(--nt-hill-f); }
+
+/* ---- ทุ่งยามเช้า ---- */
+.chat-bg.bg-meadow {
+  --md-sun: #ffd76a; --md-glow: #fff0b8; --md-cloud: #ffffff; --md-hill-b: #c4e8ad; --md-hill-f: #a2d98c; --md-flower: #ff9fb8; --md-mid: #ffe59a;
+  background: linear-gradient(#bfe3ff 0%, #ffe9f0 62%, #fff3d6 100%);
+}
+.chat-bg.bg-meadow .sun { fill: var(--md-sun); }
+.chat-bg.bg-meadow .sun-glow { fill: var(--md-glow); opacity: .6; animation: bg-glow 5s ease-in-out infinite; }
+.chat-bg.bg-meadow .cloud path { fill: var(--md-cloud); opacity: .92; }
+.chat-bg.bg-meadow .cloud { animation: bg-drift 26s ease-in-out infinite alternate; }
+.chat-bg.bg-meadow .cloud.c2 { animation-duration: 32s; animation-delay: -9s; }
+.chat-bg.bg-meadow .cloud.c3 { animation-duration: 22s; animation-delay: -15s; }
+@keyframes bg-drift { from { translate: -18px 0; } to { translate: 22px 0; } }
+.chat-bg.bg-meadow .hill.b { fill: var(--md-hill-b); } .chat-bg.bg-meadow .hill.f { fill: var(--md-hill-f); }
+.chat-bg.bg-meadow .flower circle { fill: var(--md-flower); } .chat-bg.bg-meadow .flower .mid { fill: var(--md-mid); }
+.chat-bg.bg-meadow .flower { animation: bg-bob 3s ease-in-out infinite; animation-delay: calc(var(--i) * -.5s); }
+@keyframes bg-bob { 0%, 100% { translate: 0 0; } 50% { translate: 0 -3px; } }
+
+/* ---- ห้องกระปุก ---- */
+.chat-bg.bg-piggy {
+  --pg-wall: #ffe9f0; --pg-dot: #ffd2df; --pg-shelf: #dcaa72; --pg-bracket: #b98550; --pg-pig: #ffb8cb; --pg-snout: #ff98b6; --pg-ink: #3b3355; --pg-coin: #ffd76a; --pg-coin-edge: #e2a93b; --pg-coin-ink: #a8741a;
+  background:
+    radial-gradient(var(--pg-dot) 17%, transparent 18%) 0 0 / calc(var(--u) * 1.1) calc(var(--u) * 1.1),
+    radial-gradient(var(--pg-dot) 17%, transparent 18%) calc(var(--u) * .55) calc(var(--u) * .55) / calc(var(--u) * 1.1) calc(var(--u) * 1.1),
+    var(--pg-wall);
+}
+.chat-bg.bg-piggy .shelf { fill: var(--pg-shelf); stroke: var(--pg-ink); stroke-width: 2; }
+.chat-bg.bg-piggy .bracket { fill: none; stroke: var(--pg-bracket); stroke-width: 6; stroke-linecap: round; }
+.chat-bg.bg-piggy .pig ellipse, .chat-bg.bg-piggy .pig rect, .chat-bg.bg-piggy .pig .ear { fill: var(--pg-pig); stroke: var(--pg-ink); stroke-width: 2; }
+.chat-bg.bg-piggy .pig .snout { fill: var(--pg-snout); stroke: var(--pg-ink); stroke-width: 2; }
+.chat-bg.bg-piggy .pig .slot { fill: var(--pg-ink); stroke: none; }
+.chat-bg.bg-piggy .stack rect { fill: var(--pg-coin); stroke: var(--pg-coin-edge); stroke-width: 1.6; }
+.chat-bg.bg-piggy .coin circle { fill: var(--pg-coin); stroke: var(--pg-coin-edge); stroke-width: 2; }
+.chat-bg.bg-piggy .coin text { fill: var(--pg-coin-ink); font: 700 12px system-ui, sans-serif; }
+.chat-bg.bg-piggy .coin { opacity: .85; animation: bg-coin 5s ease-in-out infinite; animation-delay: calc(var(--i) * -1.1s); }
+@keyframes bg-coin { 0%, 100% { translate: 0 0; rotate: -8deg; } 50% { translate: 0 -12px; rotate: 8deg; } }
+.chat-bg.bg-piggy .tw { fill: #fff6c9; stroke: var(--pg-coin-edge); stroke-width: 1; }
+
+/* ---- ลูกกวาด ---- */
+.chat-bg.bg-candy { --cd-a: #ff9fc4; --cd-b: #9fd6ff; --cd-c: #c9b3ff; --cd-stick: #ffffff; background: linear-gradient(135deg, #ffe4f1 0%, #ebe4ff 50%, #ddf5ff 100%); }
+.chat-bg.bg-candy .sweet { opacity: .75; animation: bg-candy 6s ease-in-out infinite; animation-delay: calc(var(--i) * -.9s); }
+@keyframes bg-candy { 0%, 100% { translate: 0 0; rotate: -10deg; } 50% { translate: 0 -10px; rotate: 10deg; } }
+.chat-bg.bg-candy .s0 circle { fill: var(--cd-a); } .chat-bg.bg-candy .s0 .swirl { fill: none; stroke: #fff; stroke-width: 4; opacity: .8; }
+.chat-bg.bg-candy .s1 rect, .chat-bg.bg-candy .s1 path { fill: var(--cd-b); }
+.chat-bg.bg-candy .s2 circle { fill: var(--cd-c); } .chat-bg.bg-candy .s2 rect { fill: var(--cd-stick); }
+
+/* ---- เรียบๆ ---- */
+.chat-bg.bg-plain { background: var(--paper); }
+/* ธีมมืด */
+:root[data-theme="dark"] .chat-bg.bg-notebook { --nb-paper: #1c1927; --nb-line: #2b2740; --nb-margin: #5b3448; --nb-hole: #13101b; --nb-ink: #4f4676; }
+:root[data-theme="dark"] .chat-bg.bg-mystic { --my-curtain: #4d2c7c; --my-fold: #381f60; --my-tassel: #c99a44; --my-star: #ffe9a6; --my-table: #2b1c47; --my-glow: #b48cff; --my-ball: #c9b3ff; background: radial-gradient(120% 70% at 50% 100%, #3a2763 0%, #23173f 50%, #150e27 100%); }
+:root[data-theme="dark"] .chat-bg.bg-mystic .orb-glow { opacity: .3; }
+:root[data-theme="dark"] .chat-bg.bg-night { --nt-hill-b: #23234a; --nt-hill-f: #17173a; background: linear-gradient(#0c1030 0%, #1a1a46 60%, #2d2156 100%); }
+:root[data-theme="dark"] .chat-bg.bg-meadow { --md-sun: #f3e3a4; --md-glow: #f3e3a4; --md-cloud: #3f4672; --md-hill-b: #27463a; --md-hill-f: #1d382e; --md-flower: #b86f8c; --md-mid: #d8c27a; background: linear-gradient(#18223f 0%, #2a2850 60%, #3a2e54 100%); }
+:root[data-theme="dark"] .chat-bg.bg-meadow .sun-glow { opacity: .15; }
+:root[data-theme="dark"] .chat-bg.bg-piggy { --pg-wall: #261c25; --pg-dot: #34252f; --pg-shelf: #6c4b35; --pg-bracket: #4f3626; --pg-pig: #b07088; --pg-snout: #c4809a; --pg-ink: #0e0c15; --pg-coin: #c9a246; --pg-coin-edge: #8d6b22; --pg-coin-ink: #5a4310; }
+:root[data-theme="dark"] .chat-bg.bg-candy { --cd-a: #9a5a7c; --cd-b: #4f7896; --cd-c: #6c5a9a; --cd-stick: #c8c0dd; background: linear-gradient(135deg, #2b1f33 0%, #221f39 50%, #1b2735 100%); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .chat-bg.bg-notebook { --nb-paper: #1c1927; --nb-line: #2b2740; --nb-margin: #5b3448; --nb-hole: #13101b; --nb-ink: #4f4676; }
+  :root:not([data-theme="light"]) .chat-bg.bg-mystic { --my-curtain: #4d2c7c; --my-fold: #381f60; --my-tassel: #c99a44; --my-star: #ffe9a6; --my-table: #2b1c47; --my-glow: #b48cff; --my-ball: #c9b3ff; background: radial-gradient(120% 70% at 50% 100%, #3a2763 0%, #23173f 50%, #150e27 100%); }
+  :root:not([data-theme="light"]) .chat-bg.bg-mystic .orb-glow { opacity: .3; }
+  :root:not([data-theme="light"]) .chat-bg.bg-night { --nt-hill-b: #23234a; --nt-hill-f: #17173a; background: linear-gradient(#0c1030 0%, #1a1a46 60%, #2d2156 100%); }
+  :root:not([data-theme="light"]) .chat-bg.bg-meadow { --md-sun: #f3e3a4; --md-glow: #f3e3a4; --md-cloud: #3f4672; --md-hill-b: #27463a; --md-hill-f: #1d382e; --md-flower: #b86f8c; --md-mid: #d8c27a; background: linear-gradient(#18223f 0%, #2a2850 60%, #3a2e54 100%); }
+  :root:not([data-theme="light"]) .chat-bg.bg-meadow .sun-glow { opacity: .15; }
+  :root:not([data-theme="light"]) .chat-bg.bg-piggy { --pg-wall: #261c25; --pg-dot: #34252f; --pg-shelf: #6c4b35; --pg-bracket: #4f3626; --pg-pig: #b07088; --pg-snout: #c4809a; --pg-ink: #0e0c15; --pg-coin: #c9a246; --pg-coin-edge: #8d6b22; --pg-coin-ink: #5a4310; }
+  :root:not([data-theme="light"]) .chat-bg.bg-candy { --cd-a: #9a5a7c; --cd-b: #4f7896; --cd-c: #6c5a9a; --cd-stick: #c8c0dd; background: linear-gradient(135deg, #2b1f33 0%, #221f39 50%, #1b2735 100%); }
+}
+
+/* ---------- แผ่นเลือกพื้นหลัง ---------- */
+.chat-menu-sub { margin-left: auto; padding-left: 10px; font-size: .74rem; font-weight: 500; color: var(--ink-soft); white-space: nowrap; }
+.bg-scrim { position: absolute; inset: 0; z-index: 20; background: var(--scrim); animation: scrim-in .25s ease-out both; }
+.bg-sheet {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 21; max-height: 78%; overflow-y: auto;
+  padding: 14px 14px calc(env(safe-area-inset-bottom) + 18px); background: var(--card); color: var(--ink);
+  border-top: 2.5px solid var(--border); border-radius: 26px 26px 0 0; box-shadow: 0 -4px 0 var(--shadow);
+  animation: sheet-up .45s var(--spring) both;
+}
+.bg-sheet-head { display: flex; align-items: center; justify-content: space-between; margin: 0 2px 12px; }
+.bg-sheet-head b { font-weight: 400; font-size: 1.3rem; }
+.bg-done { padding: 7px 16px; font: inherit; font-weight: 700; font-size: .9rem; color: var(--on-pastel); background: var(--pink); border: 2px solid var(--border); border-radius: 999px; box-shadow: 2px 2px 0 var(--shadow); cursor: pointer; }
+.bg-done:active { transform: scale(.94); }
+.bg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 12px 10px; }
+.bg-tile { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 0; border: none; background: none; color: var(--ink); font: inherit; cursor: pointer; animation: hello-card .5s var(--spring) both; animation-delay: calc(var(--k) * 45ms + .1s); }
+.bg-prev {
+  position: relative; display: block; aspect-ratio: 3 / 4.3; overflow: hidden; border-radius: 16px;
+  border: 2px solid var(--border); box-shadow: 2px 3px 0 var(--shadow); transition: transform .25s var(--spring), box-shadow .25s, border-color .2s;
+}
+.bg-prev .chat-bg { border-radius: inherit; }
+.bg-tile:active .bg-prev { transform: scale(.95); }
+.bg-tile.on .bg-prev { border-color: #9b7dff; box-shadow: 0 0 0 3px color-mix(in srgb, #9b7dff 45%, transparent), 2px 3px 0 var(--shadow); transform: translateY(-2px); }
+.bg-check {
+  position: absolute; right: 6px; top: 6px; z-index: 2; width: 24px; height: 24px; display: grid; place-items: center;
+  font-style: normal; font-weight: 800; font-size: .8rem; color: #fff; background: #9b7dff; border: 2px solid #fff; border-radius: 50%;
+  opacity: 0; transform: scale(0); transition: transform .35s var(--spring), opacity .2s;
+}
+.bg-tile.on .bg-check { opacity: 1; transform: scale(1); }
+.bg-name { font-size: .78rem; font-weight: 600; text-align: center; line-height: 1.25; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-bg *, .bg-sheet, .bg-scrim, .bg-tile { animation: none !important; }
+}
+/* หน้าทักทายบนฉากที่มีสีจัด (คืนดาว ห้องดูดวง …): รองแผ่นกระจกฝ้าให้ตัวหนังสืออ่านง่ายเสมอ */
+.chat-screen .chat:has(.chat-bg:not(.bg-plain):not(.bg-notebook)) .chat-hello {
+  margin-inline: 4px; padding: 16px 12px 14px; border-radius: 26px;
+  background: color-mix(in srgb, var(--card) 76%, transparent); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  border: 2px solid color-mix(in srgb, var(--border) 40%, transparent);
+}
+
+/* ========================================================
+   ท้องฟ้าหลังการ์ดเงินคงเหลือ (sky.rs)
+   สภาพอากาศ = สภาพเงิน (w-clear / w-cloudy / w-rain / w-rainbow)
+   สีฟ้า = เวลาจริง (t-dawn / t-day / t-dusk / t-night)
+   ฟ้าเข้มสุดแค่ด้านบน แล้วจางลงหาสีการ์ด → ตัวเลขยอดเงินอ่านชัดเสมอ
+   ======================================================== */
+.balance-card > :not(.bal-sky) { position: relative; z-index: 1; }
+.balance-card.tape::before { z-index: 2; }
+.bal-sky {
+  --sky: #cfe8ff; --sky2: #eef7ff; --orb: #ffd65c; --orb-glow: rgba(255, 214, 92, .55);
+  --cloud: #ffffff; --cloud-edge: rgba(59, 51, 85, .10); --star: #7d6fc0; --rain: rgba(84, 120, 176, .55);
+  position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(180deg, var(--sky) 0%, var(--sky2) 42%, transparent 82%);
+  transition: background .8s ease;
+}
+.bal-sky.t-dawn  { --sky: #ffd7c4; --sky2: #fff0e6; --orb: #ffb27a; --orb-glow: rgba(255, 178, 122, .5); }
+.bal-sky.t-dusk  { --sky: #f7c3c9; --sky2: #efe0ff; --orb: #ff9e6b; --orb-glow: rgba(255, 158, 107, .5); }
+.bal-sky.t-night { --sky: #d6d1f5; --sky2: #ecebfb; --orb: #fff4c9; --orb-glow: rgba(255, 244, 201, .45); --cloud: #f3f1ff; }
+.bal-sky.w-cloudy { --sky: #dfe5ee; --sky2: #f1f4f8; }
+.bal-sky.w-cloudy.t-night { --sky: #d3d2e4; }
+.bal-sky.w-rain { --sky: #c9d1de; --sky2: #e6eaf0; --cloud: #eef1f5; --cloud-edge: rgba(59, 51, 85, .18); }
+.bal-sky.w-rain.t-night { --sky: #c4c3db; }
+:root[data-theme="dark"] .bal-sky {
+  --sky: #2b4a72; --sky2: #24304d; --cloud: #4a5a7c; --cloud-edge: rgba(0, 0, 0, .25); --star: #fff6cf; --rain: rgba(170, 200, 255, .45);
+}
+:root[data-theme="dark"] .bal-sky.t-dawn  { --sky: #6a4057; --sky2: #352a45; }
+:root[data-theme="dark"] .bal-sky.t-dusk  { --sky: #6b3a55; --sky2: #3a2a52; }
+:root[data-theme="dark"] .bal-sky.t-night { --sky: #191643; --sky2: #201c3f; --cloud: #35345e; }
+:root[data-theme="dark"] .bal-sky.w-cloudy { --sky: #3a4458; --sky2: #2a2f40; --cloud: #56607a; }
+:root[data-theme="dark"] .bal-sky.w-cloudy.t-night { --sky: #262640; }
+:root[data-theme="dark"] .bal-sky.w-rain { --sky: #2c3445; --sky2: #232838; --cloud: #485067; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .bal-sky {
+    --sky: #2b4a72; --sky2: #24304d; --cloud: #4a5a7c; --cloud-edge: rgba(0, 0, 0, .25); --star: #fff6cf; --rain: rgba(170, 200, 255, .45);
+  }
+  :root:not([data-theme="light"]) .bal-sky.t-dawn  { --sky: #6a4057; --sky2: #352a45; }
+  :root:not([data-theme="light"]) .bal-sky.t-dusk  { --sky: #6b3a55; --sky2: #3a2a52; }
+  :root:not([data-theme="light"]) .bal-sky.t-night { --sky: #191643; --sky2: #201c3f; --cloud: #35345e; }
+  :root:not([data-theme="light"]) .bal-sky.w-cloudy { --sky: #3a4458; --sky2: #2a2f40; --cloud: #56607a; }
+  :root:not([data-theme="light"]) .bal-sky.w-cloudy.t-night { --sky: #262640; }
+  :root:not([data-theme="light"]) .bal-sky.w-rain { --sky: #2c3445; --sky2: #232838; --cloud: #485067; }
+}
+.bal-sky > span { position: absolute; display: block; }
+
+/* ดวงอาทิตย์ / ดวงจันทร์ — อยู่ระหว่างหัวข้อกับรูปโปรไฟล์ */
+.sky-orb {
+  top: 14px; left: 46%; width: 34px; height: 34px; border-radius: 50%;
+  background: var(--orb); box-shadow: 0 0 0 6px var(--orb-glow), 0 0 22px 8px var(--orb-glow);
+  animation: sky-glow 4s ease-in-out infinite alternate;
+}
+.t-dawn .sky-orb { top: 30px; } .t-dusk .sky-orb { top: 32px; left: 40%; }
+/* จันทร์เสี้ยว: วงกลมสีฟ้าซ้อนทับ */
+.t-night .sky-orb { width: 26px; height: 26px; box-shadow: 0 0 16px 4px var(--orb-glow); animation: none; }
+.t-night .sky-orb::after { content: ""; position: absolute; inset: -2px -9px 4px 9px; border-radius: 50%; background: var(--sky); }
+.w-rain .sky-orb, .w-cloudy.t-night .sky-orb { display: none; }
+.w-cloudy .sky-orb { opacity: .7; }
+
+/* ดาว: เฉพาะคืนฟ้าใส */
+.sky-stars { inset: 0 0 45% 0; opacity: 0; background:
+  radial-gradient(1.6px 1.6px at 12% 22%, var(--star) 99%, transparent),
+  radial-gradient(1.2px 1.2px at 28% 12%, var(--star) 99%, transparent),
+  radial-gradient(1.8px 1.8px at 37% 40%, var(--star) 99%, transparent),
+  radial-gradient(1.2px 1.2px at 58% 30%, var(--star) 99%, transparent),
+  radial-gradient(1.6px 1.6px at 66% 10%, var(--star) 99%, transparent),
+  radial-gradient(1.2px 1.2px at 21% 52%, var(--star) 99%, transparent),
+  radial-gradient(1.4px 1.4px at 52% 58%, var(--star) 99%, transparent); }
+.t-night:is(.w-clear, .w-rainbow) .sky-stars { opacity: .9; animation: sky-twinkle 3.2s ease-in-out infinite alternate; }
+
+/* ภาพฟ้า (SVG จาก sky.rs): เมฆปุย 3 ชั้น (ไกล/แผงฝน/ใกล้) + ฝนเป็นเม็ด 3 ระดับความลึก
+   ทุกสีมาจากตัวแปร → เปลี่ยนตามธีม/เวลา/สภาพอากาศ */
+.sky-art { inset: 0; }
+.sky-svg { width: 100%; height: 100%; display: block; }
+.bal-sky { --cloud-shade: rgba(150, 165, 200, .45); --cloud-hi: #ffffff; }
+.sky-svg .cl-body { fill: var(--cloud); }
+.sky-svg .cl-shade { fill: var(--cloud-shade); }
+.sky-svg .cl-hi { fill: var(--cloud-hi); opacity: .55; }
+.w-rain .sky-svg .cl-hi { opacity: .3; }
+.sky-svg .clouds { opacity: 0; transition: opacity .9s ease; }
+.sky-svg .clouds.far { animation: cloud-sway 46s ease-in-out infinite alternate; }
+.sky-svg .clouds.near { animation: cloud-sway 30s ease-in-out infinite alternate-reverse; }
+.sky-svg .clouds.bank { animation: cloud-sway-s 60s ease-in-out infinite alternate; }
+/* ฟ้าใส: เมฆไกลบางๆ · มีเมฆ: เมฆไกล+ใกล้ · ฝน: แผงเมฆหนาเต็มขอบบน */
+.w-clear .sky-svg .clouds.far, .w-rainbow .sky-svg .clouds.far { opacity: .5; }
+.w-cloudy .sky-svg .clouds.far { opacity: .8; }
+.w-cloudy .sky-svg .clouds.near { opacity: .95; }
+.w-rain .sky-svg .clouds.far { opacity: .55; }
+.w-rain .sky-svg .clouds.bank { opacity: 1; }
+.w-rain .sky-svg .clouds.near { opacity: .9; }
+/* ฝน: เส้นสั้นเฉียงนิดๆ ใกล้ = ยาว หนา เร็ว ชัด · ไกล = สั้น บาง ช้า จาง → มีความลึก */
+.sky-svg .rain { stroke: var(--rain); opacity: 0; transition: opacity .9s ease; }
+.w-rain .sky-svg .rain.r-far { opacity: .45; }
+.w-rain .sky-svg .rain.r-mid { opacity: .7; }
+.w-rain .sky-svg .rain.r-near { opacity: .95; }
+.w-rain .sky-svg .r-far .fall { animation: rain-fall 1.15s linear infinite; }
+.w-rain .sky-svg .r-mid .fall { animation: rain-fall .8s linear infinite; }
+.w-rain .sky-svg .r-near .fall { animation: rain-fall .55s linear infinite; }
+/* ฟ้าแลบนุ่มๆ นานๆ ที (ไม่กะพริบแรง) */
+.sky-flash { inset: 0; opacity: 0; background: radial-gradient(120% 70% at 62% 0%, rgba(255, 255, 255, .55), transparent 70%); }
+.w-rain .sky-flash { animation: sky-flash 14s ease-out infinite 4s; }
+/* สีเมฆ/ฝนตามธีม เวลา และสภาพอากาศ */
+.bal-sky.t-night { --cloud-shade: rgba(150, 145, 200, .45); --cloud-hi: #ffffff; }
+.bal-sky.w-rain { --sky: #b4c0d3; --sky2: #dfe4ec; --cloud: #c7cfdb; --cloud-shade: #98a4b8; --cloud-hi: #e6ebf2; --rain: rgba(64, 96, 150, .6); }
+.bal-sky.w-rain.t-night { --sky: #b3b2cf; --cloud: #c4c3da; --cloud-shade: #9897b8; }
+:root[data-theme="dark"] .bal-sky { --cloud-shade: #33405c; --cloud-hi: #6a7ba0; }
+:root[data-theme="dark"] .bal-sky.t-night { --cloud-shade: #25244a; --cloud-hi: #4a4980; }
+:root[data-theme="dark"] .bal-sky.w-cloudy { --cloud-shade: #3d455a; --cloud-hi: #737d99; }
+:root[data-theme="dark"] .bal-sky.w-rain { --sky: #1f2737; --sky2: #1d2231; --cloud: #3a4357; --cloud-shade: #262d3c; --cloud-hi: #566179; --rain: rgba(170, 200, 255, .55); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .bal-sky { --cloud-shade: #33405c; --cloud-hi: #6a7ba0; }
+  :root:not([data-theme="light"]) .bal-sky.t-night { --cloud-shade: #25244a; --cloud-hi: #4a4980; }
+  :root:not([data-theme="light"]) .bal-sky.w-cloudy { --cloud-shade: #3d455a; --cloud-hi: #737d99; }
+  :root:not([data-theme="light"]) .bal-sky.w-rain { --sky: #1f2737; --sky2: #1d2231; --cloud: #3a4357; --cloud-shade: #262d3c; --cloud-hi: #566179; --rain: rgba(170, 200, 255, .55); }
+}
+
+/* รุ้ง: โค้งพาสเทลมุมซ้ายบน หลังหัวข้อ "เงินคงเหลือ" */
+.sky-bow { top: 8px; left: calc(46% - 170px); width: 340px; height: 340px; border-radius: 50%; opacity: 0;
+  background: radial-gradient(circle closest-side, transparent 79%, #ffb3c7 79% 82%, #ffd59a 82% 85%, #fff1a6 85% 88%, #bdebd3 88% 91%, #b5dcf7 91% 94%, #cfc2ff 94% 97%, transparent 97%);
+  -webkit-mask-image: linear-gradient(180deg, #000 18%, transparent 46%);
+          mask-image: linear-gradient(180deg, #000 18%, transparent 46%); }
+.w-rainbow .sky-bow { opacity: .8; animation: sky-bow 1.4s var(--spring) backwards; }
+:root[data-theme="dark"] .w-rainbow .sky-bow { opacity: .45; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .w-rainbow .sky-bow { opacity: .45; } }
+
+@keyframes sky-glow { to { box-shadow: 0 0 0 9px var(--orb-glow), 0 0 28px 12px var(--orb-glow); } }
+@keyframes sky-twinkle { to { opacity: .45; } }
+@keyframes cloud-sway { from { transform: translateX(-16px); } to { transform: translateX(16px); } }
+@keyframes cloud-sway-s { from { transform: translateX(-8px); } to { transform: translateX(8px); } }
+@keyframes rain-fall { to { transform: translateY(200px); } }
+@keyframes sky-flash { 0%, 88% { opacity: 0; } 89% { opacity: .9; } 90.5% { opacity: .15; } 92% { opacity: .6; } 96%, 100% { opacity: 0; } }
+@keyframes sky-bow { from { opacity: 0; scale: .8; } }
+@media (prefers-reduced-motion: reduce) {
+  .bal-sky *, .bal-sky *::after { animation: none !important; }
+  .w-rain .sky-svg .rain.r-far, .w-rain .sky-svg .rain.r-mid { opacity: .35; }
+}
+
+/* ซ่อนแถบเลื่อนทั้งเว็บ (ยังเลื่อนด้วยนิ้ว/ล้อเมาส์/คีย์บอร์ดได้ตามปกติ แค่ไม่โชว์แถบ) */
+html, body, * { scrollbar-width: none; -ms-overflow-style: none; }
+html::-webkit-scrollbar, body::-webkit-scrollbar, *::-webkit-scrollbar { display: none; width: 0; height: 0; background: transparent; }
+
+/* ========================================================
+   ชุดตัวอักษร (ตั้งค่า → ตัวอักษร) — เลือกจาก <html data-font> (ไม่มี = น่ารัก/แบบเดิม)
+   --font = เนื้อหา · --hand = หัวข้อ/ตัวเลขเงินใหญ่
+   ตัวหัวข้อของบางชุดโหลดไว้น้ำหนักเดียว (600) → ทุกที่ที่ใช้ --hand ได้ตัวหนาพอดีเสมอ
+   ======================================================== */
+html[data-font="modern"] { --font: "Anuphan", system-ui, sans-serif; --hand: "Prompt", "Anuphan", system-ui, sans-serif; }
+html[data-font="formal"] { --font: "Sarabun", system-ui, sans-serif; --hand: "Noto Serif Thai", "Sarabun", serif; }
+html[data-font="clear"]  { --font: "Noto Sans Thai", system-ui, sans-serif; --hand: "IBM Plex Sans Thai", "Noto Sans Thai", system-ui, sans-serif; }
+html[data-font="round"]  { --font: "Mitr", system-ui, sans-serif; --hand: "Mitr", system-ui, sans-serif; }
+/* ตัวพวกนี้ตัวเล็กกว่า Mali นิดหน่อย → ขยายตัวเนื้อหาให้อ่านสบายเท่าเดิม */
+html[data-font="modern"] body, html[data-font="formal"] body, html[data-font="clear"] body { font-size: 1.04em; }
+html[data-font="round"] body { font-weight: 300; }
+html[data-font="round"] b, html[data-font="round"] strong, html[data-font="round"] h3, html[data-font="round"] h4 { font-weight: 500; }
+/* ชุดเรียบ/ทางการ: ไม่เอียงหัวข้อแบบลายมือ + ตัวเลขเงินกว้างเท่ากัน (เรียงตรงหลักสวย) */
+html[data-font="modern"] :is(.title, .intro-hello), html[data-font="formal"] :is(.title, .intro-hello), html[data-font="clear"] :is(.title, .intro-hello) { transform: none; }
+html[data-font] :is(.huge, .big-amt, .amt, .money-input input) { font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+html[data-font="formal"] .huge { letter-spacing: 0; }
+
+/* ตัวเลือกในหน้าตั้งค่า: แต่ละปุ่มโชว์ตัวอย่างด้วยฟอนต์ของชุดนั้นจริง */
+.font-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 8px; }
+.font-opt {
+  position: relative; display: grid; gap: 2px; justify-items: start; text-align: left; min-height: 92px;
+  padding: 12px 14px; border: 2px solid var(--border); border-radius: 16px; background: var(--card); color: var(--ink);
+  box-shadow: 3px 3px 0 var(--border); transition: transform .18s var(--spring), box-shadow .18s, background-color .2s;
+}
+.font-opt:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--border); }
+.font-opt.on { background: color-mix(in srgb, var(--lav) 38%, var(--card)); }
+.font-opt .fo-name { font-size: .78rem; font-weight: 600; color: var(--ink-soft); }
+.font-opt .fo-sample { font-size: 1.22rem; line-height: 1.35; white-space: nowrap; }
+.font-opt .fo-note { font-size: .74rem; line-height: 1.3; color: var(--ink-soft); }
+.font-opt .fo-check {
+  position: absolute; top: 8px; right: 10px; width: 22px; height: 22px; display: grid; place-items: center;
+  border-radius: 50%; background: var(--ink); color: var(--card); font-size: .75rem; font-weight: 700;
+  opacity: 0; transform: scale(.4); transition: opacity .2s, transform .25s var(--spring);
+}
+.font-opt.on .fo-check { opacity: 1; transform: none; }
+.fo-cute .fo-sample { font-family: "Sriracha", "Mali", sans-serif; }
+.fo-cute :is(.fo-name, .fo-note) { font-family: "Mali", sans-serif; }
+.fo-modern .fo-sample { font-family: "Prompt", sans-serif; font-weight: 600; }
+.fo-modern :is(.fo-name, .fo-note) { font-family: "Anuphan", sans-serif; }
+.fo-formal .fo-sample { font-family: "Noto Serif Thai", serif; font-weight: 600; }
+.fo-formal :is(.fo-name, .fo-note) { font-family: "Sarabun", sans-serif; }
+.fo-clear .fo-sample { font-family: "IBM Plex Sans Thai", sans-serif; font-weight: 600; }
+.fo-clear :is(.fo-name, .fo-note) { font-family: "Noto Sans Thai", sans-serif; }
+.fo-round .fo-sample { font-family: "Mitr", sans-serif; font-weight: 500; }
+.fo-round :is(.fo-name, .fo-note) { font-family: "Mitr", sans-serif; font-weight: 400; }

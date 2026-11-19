@@ -10,7 +10,7 @@ fn pending(date: NaiveDate, amount: f64) -> Planned {
 }
 fn history(n: i64) -> Vec<Tx> { (1..=n).map(|i| tx(day() - Duration::days(i), Kind::Expense, 100.0)).collect() }
 fn think(txs: &[Tx], horizon_days: i64) -> brain::Mind {
-    brain::think(brain::World { txs, clock: brain::Clock::end_of(day()), balance: 10000.0, recs: &[], loans: &[], planned: &[], about: &About::default(), horizon_days }).unwrap()
+    brain::think(brain::World { txs, clock: brain::Clock::end_of(day()), balance: 10000.0, recs: &[], loans: &[], planned: &[], about: &About::default(), no_spend: &[], horizon_days }).unwrap()
 }
 
 #[test]
@@ -114,7 +114,8 @@ fn preliminary_sparse_and_stale_forecasts_do_not_publish_percentages() {
     assert!(think(&history(7), 30).chance_until(day(), day() + Duration::days(1)).is_none());
     let sparse = [tx(day() - Duration::days(90), Kind::Expense, 100.0), tx(day() - Duration::days(1), Kind::Expense, 100.0)];
     let m = think(&sparse, 30);
-    assert!(m.learned.mape.is_some());
+    // จดแค่ 2 วันใน 90 วัน: วันที่ว่างไม่ถูกนับเป็น ฿0 แล้ว จึงยังไม่พอสอบตัวเอง
+    assert!(m.learned.mape.is_none());
     assert!(m.chance_until(day(), day() + Duration::days(1)).is_none());
     let m = think(&history(70), 30);
     assert_eq!(m.chance_until(day(), day() + Duration::days(1)), Some(100.0));
@@ -179,4 +180,37 @@ fn optimized_path_matches_daily_oracle_and_allowance_is_maximal() {
         let mut more = plans.clone(); more.push(pending(day(), 50.0));
         assert!(Schedule::new(cash::baht(initial), day(), s.target, &entries, &[], &[], &more).allowance(cash::baht(spent)).per_day <= budget);
     }
+}
+
+/// ยืม/ให้ยืม: เงินในมือต้องเปลี่ยนเฉพาะตอนเงินเข้า-ออกจริง
+/// เคสจริงของบอน: เพื่อนจ่ายค่าตัดผม 200 ให้ก่อน → เงินในมือต้องไม่เพิ่ม · คืนเพื่อนเมื่อไหร่ค่อยลด 200
+#[test]
+fn loans_move_cash_only_when_money_really_moves() {
+    use piggy_core::model::{paid_for_expense, NewLoan};
+    let p = Profile { start_balance: 1000.0, ..Default::default() };
+    let loan = |dir, amount: f64, paid: f64| Loan { id: "l".into(), direction: dir, person: "ต้น".into(), amount, paid, date: day(), due_date: None, note: None, settled: paid >= amount };
+    let bal = |txs: &[Tx], loans: &[Loan]| cash::balance_as_of(&p, txs, loans, 0.0, day());
+
+    // ยืมเป็นเงินสด: ได้เงินมาจริง +200 → คืนครบ กลับเท่าเดิม
+    assert_eq!(bal(&[], &[loan(LoanDir::Borrow, 200.0, 0.0)]), 1200.0);
+    assert_eq!(bal(&[], &[loan(LoanDir::Borrow, 200.0, 50.0)]), 1150.0);
+    assert_eq!(bal(&[], &[loan(LoanDir::Borrow, 200.0, 200.0)]), 1000.0);
+
+    // ให้ยืม: เงินออก −110 → เขาคืนครบ กลับเท่าเดิม
+    assert_eq!(bal(&[], &[loan(LoanDir::Lend, 110.0, 0.0)]), 890.0);
+    assert_eq!(bal(&[], &[loan(LoanDir::Lend, 110.0, 110.0)]), 1000.0);
+
+    // เขาจ่ายค่าของให้แทน: ยืม +200 กับรายจ่าย −200 หักกันพอดี → เงินในมือไม่เปลี่ยน
+    let nl = NewLoan { direction: LoanDir::Borrow, person: "ต้น".into(), amount: 200.0, date: day(), due_date: None, note: None };
+    let e = paid_for_expense(&nl, "ตัดผม", "other".into()).expect("ยืมแบบจ่ายแทน ต้องได้รายจ่ายคู่กัน");
+    assert_eq!((e.kind, e.amount, e.date), (Kind::Expense, 200.0, day()));
+    assert_eq!(e.note.as_deref(), Some("ตัดผม (ต้น จ่ายให้ก่อน)"));
+    let spent = Tx { id: "e".into(), kind: e.kind, amount: e.amount, category: e.category.clone(), note: e.note.clone(), date: e.date, created_at: None, source_key: None };
+    assert_eq!(bal(&[spent.clone()], &[loan(LoanDir::Borrow, 200.0, 0.0)]), 1000.0);
+    // คืนเพื่อนครบ → ตอนนี้เงินออกจริง −200
+    assert_eq!(bal(&[spent], &[loan(LoanDir::Borrow, 200.0, 200.0)]), 800.0);
+
+    // ให้ยืม หรือไม่ได้บอกว่าจ่ายค่าอะไร → ไม่ต้องจดรายจ่ายเพิ่ม
+    assert!(paid_for_expense(&NewLoan { direction: LoanDir::Lend, ..nl.clone() }, "ตัดผม", "other".into()).is_none());
+    assert!(paid_for_expense(&nl, "  ", "other".into()).is_none());
 }

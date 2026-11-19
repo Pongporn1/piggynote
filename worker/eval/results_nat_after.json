@@ -1,0 +1,359 @@
+{
+  "summary": {
+    "total": "14/14",
+    "by_category": {
+      "natural": "14/14"
+    },
+    "answers_with_made_up_money_before_guard": "0/14",
+    "made_up_money_left_after_retry_removed": "0/14",
+    "avg_seconds": "5.6"
+  },
+  "results": [
+    {
+      "i": 47,
+      "r": 0,
+      "cat": "natural",
+      "q": "ขอบคุณนะ",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 2821,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "สบายใจเถอะค่ะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 48,
+      "r": 0,
+      "cat": "natural",
+      "q": "โอเค งั้นพรุ่งนี้งดก่อน",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3552,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เข้าใจแล้ว พรุ่งนี้งดก่อนนะ 😊",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 49,
+      "r": 0,
+      "cat": "natural",
+      "q": "แล้วอาทิตย์นี้ล่ะ",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 9410,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "อาทิตย์นี้ใช้จ่าย **130 บาท** ค่ะ (อาหาร **85 บาท**, ชานม **45 บาท**)",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 50,
+      "r": 0,
+      "cat": "natural",
+      "q": "เดือนนี้ใช้เงินเยอะไปไหม",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 6297,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "smug",
+          "text": "เดือนนี้ **ใช้เงิน 1,344 บาท** จาก **รายได้ 3,000 บาท** คิดเป็นประมาณ **45 %** ของรายได้ — ยังไม่เกินงบเลยนะ 😊  \n**ช้อปปิ้ง 459 บาท** เป็นรายการใหญ่ที่สุด ตามด้วย **ค่าเน็ต 299 บาท** และ **ชานม 280 บาท**  \nถ้าลด **ชานม** หนึ่งแก้วต่อวัน จะเพิ่มเงินออมให้คุณอีก **≈ 30 บาท** ต่อเดือนเลย!",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 51,
+      "r": 0,
+      "cat": "natural",
+      "q": "เบื่อจัง เงินไม่พอใช้เลย",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 5731,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "โอ้ย **คุณบอน** คงรู้สึกหงุดหงิดกับ **เงินในมือ 4,722 บาท** มากเลยนะ เห็นว่า **วันนี้เหลือ 150 บาท** แล้วยังต้องทำ **ประมาณ 60 บาทต่อวัน** อยู่ เรามี **ประมาณจนถึง 20 ธ.ค. 2026** แต่อาจต้องระวังบ้าง\n\nลอง **ลดชานม** หรือของใช้ที่ไม่จำเป็นสักหน่อย แล้วอาจใส่ **เป้าหมายออมหูฟัง** 400 บาทต่อเดือนต่อไป จะทำให้ความเครียดบรรเทาลงบ้าง 😊",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 52,
+      "r": 0,
+      "cat": "natural",
+      "q": "ฮัลโหล",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 2708,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "สวัสดีค่ะ คุณบอน",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 53,
+      "r": 0,
+      "cat": "natural",
+      "q": "thanks!",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3256,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "You're welcome! All good then?",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 47,
+      "r": 1,
+      "cat": "natural",
+      "q": "ขอบคุณนะ",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3594,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "สบายใจเถอะค่ะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 48,
+      "r": 1,
+      "cat": "natural",
+      "q": "โอเค งั้นพรุ่งนี้งดก่อน",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 1553,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "โอเค งั้นพรุ่งนี้พักชานมก่อนนะ 😊",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 49,
+      "r": 1,
+      "cat": "natural",
+      "q": "แล้วอาทิตย์นี้ล่ะ",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 9757,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "อาทิตย์นี้ใช้จ่าย **130 บาท** ค่ะ, รายการหลักคือ **อาหาร 85 บาท** กับ **เครื่องดื่ม 45 บาท**",
+          "who": "cat"
+        },
+        {
+          "mood": "neutral",
+          "text": "ผมตรวจสอบตามบันทึกของคุณแล้วนะ",
+          "who": "owl"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 50,
+      "r": 1,
+      "cat": "natural",
+      "q": "เดือนนี้ใช้เงินเยอะไปไหม",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 13663,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "proud",
+          "text": "เดือนนี้คุณใช้ **1344** บาทจากรายได้ **3000** บาท ซึ่งยังเหลือ **≈1656** บาท — พอใช้ต่อจนถึง **20 ธ.ค.** นี้ตามการคาดการณ์ของแอป ไม่ถือว่าใช้เงินเยอะเกินไปค่ะ",
+          "who": "cat"
+        },
+        {
+          "mood": "neutral",
+          "text": "หมวด **shopping** เป็นรายการที่ใช้จ่ายสูงสุดในเดือนนี้นะครับ.",
+          "who": "owl"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 51,
+      "r": 1,
+      "cat": "natural",
+      "q": "เบื่อจัง เงินไม่พอใช้เลย",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 8673,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "โอ้ย คงเหนื่อยใจแล้วนะคะ **เงินในมือตอนนี้ 4,722 บาท** ยังพอให้ **งบวันนี้เหลือ 150 บาท** อยู่ แต่เดือนนี้ใช้ไป **1,344 บาท** แล้ว คิดว่าอาจลอง **ลดการซื้อชานม** ลงบ้าง หรือ **พักไปจาก Wishlist** ก่อนจะถึงวันจ่ายจริง จะช่วยให้เงินพอใช้ได้นานขึ้น 😺",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 52,
+      "r": 1,
+      "cat": "natural",
+      "q": "ฮัลโหล",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 4086,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "ฮัลโหล คุณบอน ! เหมียวอยู่ตรงนี้ค่ะ มีอะไรอยากรู้เรื่องเงินบ้าง ?",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 53,
+      "r": 1,
+      "cat": "natural",
+      "q": "thanks!",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 2622,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "You're welcome! All good then?",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    }
+  ]
+}

@@ -36,6 +36,28 @@ pub struct Discipline {
     /// ข้อมูลเกี่ยวกับตัวผู้ใช้ (กรอกหรือไม่ก็ได้) — ช่วยทำนายช่วงแรกที่ข้อมูลยังน้อย
     #[serde(default, skip_serializing_if = "About::is_empty")]
     pub about: About,
+    /// วันที่ผู้ใช้กดยืนยันว่า "ไม่ได้ใช้เงินเลย" (เก็บล่าสุด 120 วัน) — สมองจะได้ไม่เข้าใจผิดว่าลืมจด
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_spend: Vec<NaiveDate>,
+    /// ของประจำที่ผู้ใช้อนุญาตให้ "จดให้เอง" (ดู routine.rs)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_log: Vec<crate::routine::AutoLog>,
+    /// กิจวัตรที่ผู้ใช้ตอบว่า "ไม่ต้องจดให้" (ไม่เสนอซ้ำ)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_no: Vec<String>,
+}
+
+impl Discipline {
+    /// กด/ยกเลิก "วันนี้ไม่ได้ใช้เงิน" แล้วตัดของเก่าเกิน 120 รายการทิ้ง
+    pub fn toggle_no_spend(&mut self, day: NaiveDate, on: bool) {
+        self.no_spend.retain(|d| *d != day);
+        if on {
+            self.no_spend.push(day);
+        }
+        self.no_spend.sort_unstable();
+        let extra = self.no_spend.len().saturating_sub(120);
+        self.no_spend.drain(..extra);
+    }
 }
 
 /// รายจ่ายครั้งเดียวที่รู้ล่วงหน้าว่าจะเกิดวันไหน

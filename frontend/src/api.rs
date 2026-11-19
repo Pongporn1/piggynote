@@ -115,6 +115,12 @@ pub fn clear_local() {
     LocalStorage::delete(QUEUE_KEY);
     LocalStorage::delete(BRAIN_KEY);
     LocalStorage::delete(AVATAR_KEY);
+    // ประวัติแชตกับแม่หมอเหมียว (เก็บแยกตามบัญชี) — ลบออกจากเครื่องเมื่อออกจากระบบ
+    let raw = LocalStorage::raw();
+    let keys: Vec<String> = (0..raw.length().unwrap_or(0)).filter_map(|i| raw.key(i).ok().flatten()).filter(|k| k.starts_with("piggynote.chat.")).collect();
+    for k in keys {
+        LocalStorage::delete(&k);
+    }
 }
 pub fn load_cache() -> Option<Cache> {
     LocalStorage::get(CACHE_KEY).ok()
@@ -144,7 +150,9 @@ async fn refresh(cfg: &Config, s: &Session) -> Result<Session, String> {
         .await
         .map_err(|_| "offline".to_string())?; // เน็ตหลุด ≠ ต้องล็อกอินใหม่
     if !r.ok() {
-        return Err("refresh failed".into());
+        // 400/401/403 = refresh_token ใช้ไม่ได้แล้วจริงๆ (ถูกเพิกถอน/หมดอายุ) → ต้องล็อกอินใหม่
+        // อย่างอื่น (429 ถูกจำกัดความถี่, 5xx Supabase ล่ม) = ชั่วคราว → เก็บการล็อกอินไว้ ลองใหม่ทีหลัง
+        return Err(if matches!(r.status(), 400 | 401 | 403) { "refresh failed" } else { "busy" }.into());
     }
     let t: TokenResponse = r.json().await.map_err(|e| e.to_string())?;
     Ok(Session {
@@ -204,15 +212,15 @@ async fn refresh_once(st: AppState, cfg: &Config, used: &Session) -> Result<Sess
     }
 }
 
-/// ออกจากระบบ: แจ้ง Supabase (ถ้าเน็ตไม่มีก็ไม่เป็นไร) แล้วลบข้อมูลในเครื่อง
+/// ออกจากระบบ: ไปหน้าล็อกอินทันที + ลบข้อมูลในเครื่อง แล้วค่อยแจ้ง Supabase เบื้องหลัง (เน็ตช้า/ไม่มีก็ไม่ต้องรอ)
+///
+/// ลำดับสำคัญ: เปลี่ยนหน้าก่อน → หน้าหลักถูกรื้อครั้งเดียว ไม่ต้องคำนวณสมอง/ตัวละครใหม่ทุกครั้งที่ล้างข้อมูลแต่ละชิ้น
 pub async fn logout(st: AppState) {
-    if let (Some(cfg), Some(s)) = (st.config.get_untracked(), st.session.get_untracked()) {
-        let _ = Request::post(&format!("{}/auth/v1/logout", cfg.supabase_url))
-            .header("apikey", &cfg.supabase_anon_key)
-            .header("Authorization", &format!("Bearer {}", s.access_token))
-            .send()
-            .await;
+    let (cfg, session) = (st.config.get_untracked(), st.session.get_untracked());
+    if session.is_none() && st.phase.get_untracked() == Phase::LoggedOut {
+        return; // กดซ้ำ / ออกไปแล้ว
     }
+    st.phase.set(Phase::LoggedOut);
     clear_local();
     st.session.set(None);
     st.avatar.set(None);
@@ -221,7 +229,15 @@ pub async fn logout(st: AppState) {
     st.txs.set(Vec::new());
     st.recurring.set(Vec::new());
     st.loans.set(Vec::new());
-    st.phase.set(Phase::LoggedOut);
+    if let (Some(cfg), Some(s)) = (cfg, session) {
+        // scope=local = ออกจากระบบเฉพาะเครื่องนี้ (ค่าเริ่มต้นของ Supabase คือ global
+        // ซึ่งเตะทุกเครื่องที่ล็อกอินบัญชีเดียวกันออกหมด เช่น กดออกบนคอม แล้ว iPad ก็หลุดตาม)
+        let _ = Request::post(&format!("{}/auth/v1/logout?scope=local", cfg.supabase_url))
+            .header("apikey", &cfg.supabase_anon_key)
+            .header("Authorization", &format!("Bearer {}", s.access_token))
+            .send()
+            .await;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -267,7 +283,8 @@ async fn authed(st: AppState, m: M, path: &str, body: Option<String>) -> Result<
                     session = s;
                     continue;
                 }
-                Err(e) if e == "offline" => return Err(e),
+                // เน็ตหลุด / เซิร์ฟเวอร์ล่มชั่วคราว ≠ ต้องล็อกอินใหม่
+                Err(e) if e == "offline" || e == "busy" => return Err(e),
                 Err(_) => break,
             }
         }
@@ -600,6 +617,31 @@ pub async fn fetch_loans(st: AppState) -> Result<Vec<Loan>, String> {
 pub async fn add_loan(st: AppState, l: &NewLoan) -> Result<Loan, String> {
     call(st, M::Post, "/api/loans", to_json(l)?).await
 }
+
+/// จดยืม/ให้ยืม แล้วอัปเดตในเครื่อง — ถ้า "เขาจ่ายค่าของให้แทน" (paid_for) จดรายจ่ายคู่กันด้วย
+/// ไม่งั้นยอดเงินจะเพิ่มเองทั้งที่ไม่ได้เงินสดมาจริง (ใช้ทั้งหน้ายืม/ให้ยืม และตอนสั่งผ่านแชต)
+/// คืนค่า: true = จดรายจ่ายคู่ให้แล้ว
+pub async fn add_loan_full(st: AppState, l: &NewLoan, paid_for: Option<&str>) -> Result<bool, String> {
+    let saved = add_loan(st, l).await?;
+    st.loans.update(|v| v.insert(0, saved));
+    st.persist_cache();
+    let Some(what) = paid_for else { return Ok(false) };
+    let cat = st
+        .txs
+        .with_untracked(|t| piggy_core::guess::category_for(what, piggy_core::Kind::Expense, t))
+        .unwrap_or_else(|| "other".into());
+    let Some(tx) = piggy_core::model::paid_for_expense(l, what, cat) else { return Ok(false) };
+    let lang = st.lang.get_untracked();
+    let (t, _) = add_tx_or_queue(st, &tx).await.map_err(|e| {
+        crate::i18n::tr(lang, "จดยืมแล้ว แต่จดรายจ่ายคู่ไม่สำเร็จ — ไปจดรายจ่ายเองด้วยนะ: ", "Loan saved, but the matching expense failed — please add it: ").to_string() + &e
+    })?;
+    st.txs.update(|v| {
+        v.insert(0, t);
+        v.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.created_at.cmp(&a.created_at)));
+    });
+    st.persist_cache();
+    Ok(true)
+}
 pub async fn update_loan(st: AppState, id: &str, u: &LoanUpdate) -> Result<Loan, String> {
     call(st, M::Patch, &format!("/api/loans/{id}"), to_json(u)?).await
 }
@@ -635,6 +677,10 @@ async fn reload_inner(st: AppState) {
     let l = fetch_loans(st).await;
     match (p, t, r, l) {
         (Ok(p), Ok(mut t), Ok(r), Ok(l)) => {
+            // ระหว่างรอ ผู้ใช้กดออกจากระบบไปแล้ว → ทิ้งผล (ไม่งั้นข้อมูลเก่าจะกลับมาเต็มจอ)
+            if st.session.get_untracked().is_none() {
+                return;
+            }
             // รายการที่ยังส่งไม่ได้ ยังต้องโชว์อยู่ (ไม่งั้นจะหายไปจากจอ)
             let pending = load_queue();
             st.pending.set(pending.len());
@@ -652,8 +698,13 @@ async fn reload_inner(st: AppState) {
             st.loans.set(l);
             st.offline.set(st.pending.get_untracked() > 0);
             st.phase.set(Phase::Ready);
+            // ข้อมูลตรงกับเซิร์ฟเวอร์แล้ว → จดของประจำที่ถึงเวลาได้ (ดู smart::run_autos)
+            crate::smart::mark_synced();
+            crate::smart::run_autos(st);
             // สมองหมู: ทำเบื้องหลัง ไม่ให้หน้าจอรอ (AI ใช้เวลาหลายวินาที)
             leptos::task::spawn_local(sync_brain(st));
+            // คำพูดประจำวันของทีม (AI วันละครั้ง)
+            leptos::task::spawn_local(crate::lines::refresh(st));
             leptos::task::spawn_local(sync_avatar(st));
             let lang = st.lang.get_untracked();
             if added > 0 {
@@ -687,9 +738,79 @@ pub async fn interpret_question(st: AppState, question: &str) -> Result<piggy_co
 }
 
 /// คุยกับแม่หมอเหมียว: ส่งคำถาม + สรุปตัวเลข (ไม่ใช่รายการดิบ) ให้ AI ตอบเป็นภาษาคน
-pub async fn chat(st: AppState, body: &serde_json::Value) -> Result<String, String> {
+/// คำตอบของแม่หมอเหมียว: ข้อความ อารมณ์ งานที่เสนอให้ทำ (รอผู้ใช้ยืนยัน) และโมเดลที่ใช้ตอบ
+#[derive(serde::Deserialize)]
+pub struct ChatReply {
+    #[serde(default)]
+    pub reply: String,
+    #[serde(default)]
+    pub mood: Option<String>,
+    /// อ่านทีละชิ้น — ชิ้นที่แอปเวอร์ชันนี้ไม่รู้จักถูกข้าม (ไม่ทำให้ทั้งคำตอบพัง)
+    #[serde(default, deserialize_with = "lenient_actions")]
+    pub actions: Vec<piggy_core::agent::Action>,
+    /// fast / deep / vision
+    #[serde(default)]
+    pub model: String,
+    /// สรุปว่ารูปที่ส่งไปคืออะไร (เก็บแทนรูปในประวัติแชต)
+    #[serde(default)]
+    pub photo: Option<String>,
+    /// ฟองของแต่ละตัวละคร (ตัวหลักก่อน แล้วแขกรับเชิญ / ทีมในสภากระปุก)
+    #[serde(default)]
+    pub turns: Vec<ChatTurn>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct ChatTurn {
+    #[serde(default)]
+    pub who: String,
+    #[serde(default)]
+    pub mood: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+fn lenient_actions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<piggy_core::agent::Action>, D::Error> {
+    let raw: Vec<serde_json::Value> = serde::Deserialize::deserialize(d).unwrap_or_default();
+    Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
+/// คุยกับแม่หมอเหมียว
+pub async fn chat(st: AppState, body: &serde_json::Value) -> Result<ChatReply, String> {
+    call(st, M::Post, "/api/ask/chat", to_json(body)?).await
+}
+
+/// พลังลูกแก้ววันนี้: โควตา AI ฟรีรายวันของ Cloudflare (Neurons) ใช้ไปเท่าไหร่
+/// used = None ถ้าฝั่งเซิร์ฟเวอร์ยังไม่ได้ตั้งที่เก็บยอด (หน้าแชตจะซ่อนแถบไว้)
+#[derive(serde::Deserialize, Clone, PartialEq, Debug)]
+pub struct AiQuota {
+    #[serde(default)]
+    pub used: Option<f64>,
+    #[serde(default)]
+    pub limit: f64,
+    /// มีลูกแก้วสำรอง (AI เจ้าอื่น) รับช่วงต่อเมื่อโควตาหลักหมด
+    #[serde(default)]
+    pub backup: bool,
+    /// เซิร์ฟเวอร์ลองเรียก AI หลักจริง: "ok" ใช้ได้ / "empty" โควตาหมด / null ไม่ได้ลอง
+    #[serde(default)]
+    pub main: Option<String>,
+}
+
+pub async fn ai_quota(st: AppState) -> Result<AiQuota, String> {
+    call(st, M::Get, "/api/ask/quota", None).await
+}
+
+/// AI เขียนคำพูดประจำวันของทีม (ส่งแค่ตัวเลขสรุป) → {"pig": "...", "cat": "...", ...}
+pub async fn ai_lines(st: AppState, lang: &str, facts: &str) -> Result<std::collections::HashMap<String, String>, String> {
     #[derive(serde::Deserialize)]
-    struct Reply { reply: String }
-    let r: Reply = call(st, M::Post, "/api/ask/chat", to_json(body)?).await?;
-    Ok(r.reply)
+    struct R { lines: std::collections::HashMap<String, String> }
+    let r: R = call(st, M::Post, "/api/ai/lines", to_json(&serde_json::json!({ "lang": lang, "facts": facts }))?).await?;
+    Ok(r.lines)
+}
+
+/// AI (คุณฮูก) เล่าเรื่องเงินประจำเดือนจากตัวเลขที่แอปคิดไว้
+pub async fn ai_month(st: AppState, lang: &str, facts: &str) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct R { story: String }
+    let r: R = call(st, M::Post, "/api/ai/month", to_json(&serde_json::json!({ "lang": lang, "facts": facts }))?).await?;
+    Ok(r.story)
 }

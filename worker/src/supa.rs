@@ -44,7 +44,16 @@ impl Supa {
     /// ตรวจกับ Supabase ว่า token ยังใช้ได้จริง (ไม่ใช่แค่อ่าน JWT) — ใช้กับงานที่เปลือง เช่น AI
     pub async fn verify_user(&self, token: &str) -> Result<bool> {
         let (status, _) = self.raw(Method::Get, &format!("{}/auth/v1/user", self.url), &self.anon, token, None, None).await?;
-        Ok(status == 200)
+        match status {
+            200 => Ok(true),
+            // token หมดอายุ / การล็อกอินถูกปิดไปแล้ว → แอปจะต่ออายุ token หรือพาไปล็อกอินใหม่
+            401 | 403 => Ok(false),
+            // Supabase ล่มหรือจำกัดความถี่ชั่วคราว: อย่าตอบ 401 (แอปจะคิดว่าต้องล็อกอินใหม่) → ตอบ 500 แทน
+            _ => {
+                console_error!("auth check {status}");
+                Err(Error::RustError(format!("auth check failed ({status})")))
+            }
+        }
     }
 }
 

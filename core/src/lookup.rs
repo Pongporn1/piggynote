@@ -256,6 +256,78 @@ pub fn cat_label(id: &str, th: bool) -> &'static str {
     if th { c.th } else { c.en }
 }
 
+/// ข้อเท็จจริงของเดือนหนึ่ง (เทียบเดือนก่อน) ให้ AI เล่าเป็นเรื่องราว — ตัวเลขทุกตัวคิดที่นี่ AI ห้ามคิดเอง
+/// None ถ้าเดือนนั้นไม่มีรายการเลย
+pub fn month_facts(txs: &[Tx], y: i32, m: u32, today: NaiveDate, th: bool) -> Option<String> {
+    let cur = report(txs, Span::Month(y, m), today);
+    if cur.count == 0 {
+        return None;
+    }
+    let (py, pm) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
+    let prev = report(txs, Span::Month(py, pm), today);
+    let b = |v: f64| format!("{v:.0}");
+    let finished = cur.to < today;
+    let days = (cur.to.min(today) - cur.from).num_days() + 1;
+    let mut f = vec![
+        format!("month={y}-{m:02} ({})", if finished { "complete month" } else { "in progress, so far" }),
+        format!("days_counted={days}"),
+        format!("spent={} income={} saved={}", b(cur.spent), b(cur.income), b(cur.income - cur.spent)),
+        format!("avg_spent_per_day={}", b(cur.per_day)),
+        format!("days_with_no_spending={}", days as usize - cur.active_days.min(days as usize)),
+    ];
+    if prev.count > 0 {
+        f.push(format!("previous_month: spent={} income={} avg_per_day={}", b(prev.spent), b(prev.income), b(prev.per_day)));
+        if prev.per_day > 0.0 {
+            f.push(format!("avg_per_day_change_pct={:+.0}", (cur.per_day - prev.per_day) / prev.per_day * 100.0));
+        }
+    } else {
+        f.push("previous_month: no data".into());
+    }
+    let cats = |r: &Report| r.top.iter().map(|(c, a)| format!("{}={}", cat_label(c, th), b(*a))).collect::<Vec<_>>().join(", ");
+    f.push(format!("top_categories: {}", cats(&cur)));
+    if prev.count > 0 {
+        f.push(format!("previous_top_categories: {}", cats(&prev)));
+    }
+    // ของที่ซื้อบ่อย (ตามชื่อในโน้ต) เดือนนี้ vs เดือนก่อน
+    let items = |r: &Report| {
+        let mut m: BTreeMap<String, (u32, i64)> = BTreeMap::new();
+        for t in r.items.iter().filter(|t| t.kind == Kind::Expense) {
+            if let Some(n) = t.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                let e = m.entry(n.to_lowercase().chars().take(30).collect()).or_default();
+                e.0 += 1;
+                e.1 += cash::satang(t.amount);
+            }
+        }
+        let mut v: Vec<_> = m.into_iter().collect();
+        v.sort_by(|a, b| b.1 .1.cmp(&a.1 .1).then(a.0.cmp(&b.0)));
+        v
+    };
+    let ci = items(&cur);
+    let pi: BTreeMap<String, (u32, i64)> = items(&prev).into_iter().collect();
+    f.push(format!(
+        "frequent_items (name x times = total; prev month in brackets): {}",
+        ci.iter().take(8).map(|(n, (c, a))| {
+            let p = pi.get(n).map(|(pc, pa)| format!(" [prev x{pc} = {}]", b(cash::baht(*pa)))).unwrap_or_else(|| " [new]".into());
+            format!("{n} x{c} = {}{p}", b(cash::baht(*a)))
+        }).collect::<Vec<_>>().join("; ")
+    ));
+    if let Some(t) = &cur.biggest {
+        f.push(format!("biggest_expense: {} {} on {}", t.note.clone().unwrap_or_else(|| cat_label(&t.category, th).into()), b(t.amount), t.date));
+    }
+    // วันธรรมดา vs เสาร์อาทิตย์ (เฉลี่ยต่อวัน)
+    let (mut wd, mut we, mut nwd, mut nwe) = (0i64, 0i64, 0i64, 0i64);
+    let mut d = cur.from;
+    while d <= cur.to.min(today) {
+        let spent: i64 = cur.items.iter().filter(|t| t.kind == Kind::Expense && t.date == d).map(|t| cash::satang(t.amount)).sum();
+        if d.weekday().number_from_monday() >= 6 { we += spent; nwe += 1 } else { wd += spent; nwd += 1 }
+        d += Duration::days(1);
+    }
+    if nwd > 0 && nwe > 0 {
+        f.push(format!("avg_per_weekday={} avg_per_weekend_day={}", b(cash::baht(wd) / nwd as f64), b(cash::baht(we) / nwe as f64)));
+    }
+    Some(f.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,5 +397,11 @@ mod tests {
         let y = report(&txs, Span::Year(2026), today);
         assert_eq!(y.spent, 375.5);
         assert_eq!(y.biggest.unwrap().id, "4");
+        // ข้อเท็จจริงรายเดือนให้ AI เล่า
+        let f = month_facts(&txs, 2026, 11, today, true).unwrap();
+        assert!(f.contains("spent=76 income=1000 saved=924"), "{f}");
+        assert!(f.contains("previous_month: spent=300"), "{f}");
+        assert!(f.contains("in progress"), "{f}");
+        assert!(month_facts(&txs, 2026, 5, today, true).is_none());
     }
 }

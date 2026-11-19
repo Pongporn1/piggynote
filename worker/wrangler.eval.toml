@@ -1,0 +1,16 @@
+# ⚠️ ใช้ทดสอบความแม่นของ AI บนเครื่องเท่านั้น (npx wrangler dev -c wrangler.eval.toml) — ห้าม deploy ไฟล์นี้
+# เปิด /api/eval/chat ที่รับข้อมูลจำลองแทนข้อมูลจริง (EVAL_MODE=1) — เว็บจริงไม่มีค่านี้ เส้นทางนี้จึงปิดอยู่เสมอ
+name = "piggynote-eval"
+main = "build/index.js"
+compatibility_date = "2026-11-01"
+
+[build]
+command = "cargo install -q worker-build && worker-build --release"
+
+[vars]
+EVAL_MODE = "1"
+SUPABASE_URL = "https://example.invalid"
+SUPABASE_ANON_KEY = "eval"
+
+[ai]
+binding = "AI"

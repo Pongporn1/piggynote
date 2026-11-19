@@ -23,7 +23,11 @@ pub fn AddPage() -> impl IntoView {
     let amount = RwSignal::new(pre.as_ref().and_then(|p| p.amount).map(|a| a.to_string()).unwrap_or_default());
     let cat = RwSignal::new(pre.as_ref().map(|p| p.category.clone()).unwrap_or_else(|| "food".to_string()));
     let note = RwSignal::new(pre.as_ref().and_then(|p| p.note.clone()).unwrap_or_default());
-    let date = RwSignal::new(i18n::today().format("%Y-%m-%d").to_string());
+    let date = RwSignal::new(pre.as_ref().and_then(|p| p.date).unwrap_or_else(i18n::today).format("%Y-%m-%d").to_string());
+    // ผู้ใช้เลือกหมวดเองแล้วหรือยัง (ยังไม่เลือก → พิมพ์โน้ตแล้วเดาหมวดให้)
+    let cat_touched = RwSignal::new(pre.is_some());
+    // จำนวนเงินที่แอปเติมให้จากราคาประจำ (ผู้ใช้ยังไม่ได้แก้เอง) — พิมพ์โน้ตใหม่แล้วเปลี่ยนตามได้
+    let amount_auto = RwSignal::new(false);
     let saving = RwSignal::new(false);
 
     // เปลี่ยนประเภทแล้วรีเซ็ตหมวดเป็นอันแรกของประเภทนั้น
@@ -34,13 +38,22 @@ pub fn AddPage() -> impl IntoView {
 
     // ปุ่มเพิ่มเงินลัด +20 +50 ...
     let bump = move |v: f64| {
+        amount_auto.set(false);
         let cur = amount.get_untracked().parse::<f64>().unwrap_or(0.0);
         amount.set(format!("{}", cur + v));
     };
 
-    let save = move |_| {
+    let do_save = move || {
         let l = st.lang.get_untracked();
-        let a = amount.get_untracked().replace(',', "").parse::<f64>().unwrap_or(0.0);
+        let mut a = amount.get_untracked().replace(',', "").parse::<f64>().unwrap_or(0.0);
+        // ไม่ได้ใส่จำนวนเงิน แต่พิมพ์ในโน้ต ("กาแฟ 45") → ใช้จากโน้ต
+        let mut note_text = note.get_untracked().trim().to_string();
+        if a <= 0.0 {
+            if let [(name, v)] = piggy_core::quick::split_items(&note_text).as_slice() {
+                a = *v;
+                note_text = name.clone();
+            }
+        }
         if a <= 0.0 {
             st.notify(tr(l, "ใส่จำนวนเงินก่อนนะ", "Please enter an amount"));
             return;
@@ -57,13 +70,14 @@ pub fn AddPage() -> impl IntoView {
             kind: kind.get_untracked(),
             amount: a,
             category: cat.get_untracked(),
-            note: Some(note.get_untracked().trim().to_string()).filter(|s| !s.is_empty()),
+            note: Some(note_text).filter(|s| !s.is_empty()),
             date: d,
         };
         saving.set(true);
         spawn_local(async move {
             match api::add_tx_or_queue(st, &tx).await {
                 Ok((saved, queued)) => {
+                    let (saved_kind, saved_amount, saved_date) = (saved.kind, saved.amount, saved.date);
                     // ใส่ไว้บนสุด แล้วเรียงตามวันที่ใหม่ → เก่า
                     st.txs.update(|v| {
                         v.insert(0, saved);
@@ -85,7 +99,11 @@ pub fn AddPage() -> impl IntoView {
                         st.notify(tr(l, "ไม่มีเน็ต — เก็บไว้ในเครื่องก่อน จะส่งให้เองเมื่อมีเน็ต",
                             "Offline — saved on this phone, will sync automatically"));
                     }
-                    if snap.over_today() && !was_over {
+                    // เงินเข้าก้อนใหญ่ → เสนอแบ่งเงิน (หยอดเป้า + งบต่อวันถึงรอบหน้า)
+                    let payday = (saved_kind == Kind::Income && saved_date == snap.today).then(|| super::payday_split(st, saved_amount)).flatten();
+                    if let Some(split) = payday {
+                        st.modal.set(Some(Modal::Payday(split)));
+                    } else if snap.over_today() && !was_over {
                         st.modal.set(Some(Modal::Overspend(snap.advice)));
                     } else if let Some(m) = cat_msg {
                         st.notify(m);
@@ -103,8 +121,93 @@ pub fn AddPage() -> impl IntoView {
         });
     };
 
+    let save = move |_| do_save();
+
+    // พิมพ์โน้ต → เดาหมวดจากประวัติ/คำที่รู้จัก (เฉพาะตอนที่ยังไม่ได้เลือกหมวดเอง)
+    let set_note = move |text: String| {
+        note.set(text.clone());
+        let k = kind.get_untracked();
+        if !cat_touched.get_untracked() {
+            if let Some(c) = st.txs.with_untracked(|t| piggy_core::guess::category_for(&text, k, t)) {
+                cat.set(c);
+            }
+        }
+        // จำราคาประจำ: "ข้าวแม่" จ่าย ฿60 ทุกครั้ง → เติม ฿60 ให้ (เฉพาะตอนยังไม่ได้ใส่เงินเอง)
+        if amount.get_untracked().is_empty() || amount_auto.get_untracked() {
+            match st.txs.with_untracked(|t| piggy_core::quick::usual_amount(&text, k, t)) {
+                Some(v) => {
+                    amount.set(format!("{v}"));
+                    amount_auto.set(true);
+                }
+                None if amount_auto.get_untracked() => {
+                    amount.set(String::new());
+                    amount_auto.set(false);
+                }
+                None => {}
+            }
+        }
+    };
+
+    // พิมพ์หลายรายการในบรรทัดเดียว ("กาแฟ 45 ข้าว 50 วิน 20") → จดทีเดียวครบ
+    let items = Memo::new(move |_| piggy_core::quick::split_items(&note.get()));
+    let save_many = move |_| {
+        let list = items.get_untracked();
+        let Ok(d) = NaiveDate::parse_from_str(&date.get_untracked(), "%Y-%m-%d") else { return };
+        let (k, fallback) = (kind.get_untracked(), cat.get_untracked());
+        let txs: Vec<NewTx> = list
+            .iter()
+            .map(|(name, v)| NewTx {
+                kind: k,
+                amount: *v,
+                category: st.txs.with_untracked(|t| piggy_core::guess::category_for(name, k, t)).unwrap_or_else(|| fallback.clone()),
+                note: Some(name.clone()),
+                date: d,
+            })
+            .collect();
+        saving.set(true);
+        spawn_local(async move {
+            let l = st.lang.get_untracked();
+            let mut ok = 0;
+            for tx in &txs {
+                match api::add_tx_or_queue(st, tx).await {
+                    Ok((saved, _)) => {
+                        ok += 1;
+                        st.txs.update(|v| {
+                            v.insert(0, saved);
+                            v.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
+                        });
+                    }
+                    Err(e) => {
+                        st.notify(e);
+                        break;
+                    }
+                }
+            }
+            st.persist_cache();
+            saving.set(false);
+            if ok > 0 {
+                st.tab.set(Tab::Home);
+                st.notify(match l {
+                    i18n::Lang::Th => format!("จดแล้ว {ok} รายการ!"),
+                    i18n::Lang::En => format!("Saved {ok} entries!"),
+                });
+            }
+        });
+    };
+
+    // เดาใจ: แตะเดียวจด
+    let pick = Callback::new(move |g: piggy_core::guess::Guess| {
+        kind.set(g.kind);
+        cat.set(g.category.clone());
+        note.set(g.note.clone());
+        amount.set(format!("{}", g.amount));
+        date.set(st.clock.get_untracked().today.format("%Y-%m-%d").to_string());
+        do_save();
+    });
+
     view! {
         <crate::cast::Buddy who=crate::cast::Who::Rabbit/>
+        <crate::smart::GuessChips on_pick=pick/>
         <button class="scan-cta" on:click=move |_| st.tab.set(Tab::Scan)>
             <span inner_html=icons::svg("camera", 30, "#b5dcf7")></span>
             {move || tr(st.lang.get(), "มีใบเสร็จ? ถ่ายรูปให้แอปจดให้", "Got receipts? Snap them instead")}
@@ -120,10 +223,10 @@ pub fn AddPage() -> impl IntoView {
 
         <div class="card tape">
             <label>{move || tr(st.lang.get(), "จำนวนเงิน", "Amount")}</label>
-            <div class="money-input big">
+            <div class="money-input big" class:amt-auto=move || amount_auto.get()>
                 <span>"฿"</span>
                 <input type="number" inputmode="decimal" placeholder="0" autofocus
-                    prop:value=move || amount.get() on:input=move |e| amount.set(event_target_value(&e))/>
+                    prop:value=move || amount.get() on:input=move |e| { amount_auto.set(false); amount.set(event_target_value(&e)); }/>
             </div>
             <div class="chips">
                 {[20.0, 50.0, 100.0, 500.0].into_iter().map(|v| view! {
@@ -141,7 +244,7 @@ pub fn AddPage() -> impl IntoView {
                     category::list(kind.get()).iter().map(|c| {
                         let id = c.id;
                         view! {
-                            <button class="cat" class:on=move || cat.get() == id on:click=move |_| cat.set(id.to_string())>
+                            <button class="cat" class:on=move || cat.get() == id on:click=move |_| { cat_touched.set(true); cat.set(id.to_string()); }>
                                 <span inner_html=icons::svg(c.icon, 40, c.color)></span>
                                 <small>{cat_name(l, c)}</small>
                             </button>
@@ -155,7 +258,24 @@ pub fn AddPage() -> impl IntoView {
             <label>{move || tr(st.lang.get(), "ซื้ออะไร / โน้ต", "What for? (note)")}</label>
             <input type="text" maxlength="80"
                 placeholder=move || tr(st.lang.get(), "เช่น ข้าวมันไก่", "e.g. chicken rice")
-                prop:value=move || note.get() on:input=move |e| note.set(event_target_value(&e))/>
+                prop:value=move || note.get() on:input=move |e| set_note(event_target_value(&e))/>
+            {move || {
+                let list = items.get();
+                (list.len() >= 2).then(|| {
+                    let l = st.lang.get();
+                    let total: f64 = list.iter().map(|x| x.1).sum();
+                    let names = list.iter().map(|(n, v)| format!("{n} {}", i18n::money(*v))).collect::<Vec<_>>().join(" · ");
+                    view! {
+                        <div class="multi-hint">
+                            <p class="small">{names}</p>
+                            <button class="btn small primary" disabled=move || saving.get() on:click=save_many>{match l {
+                                i18n::Lang::Th => format!("จดทั้ง {} รายการ ({})", list.len(), i18n::money(total)),
+                                i18n::Lang::En => format!("Save all {} ({})", list.len(), i18n::money(total)),
+                            }}</button>
+                        </div>
+                    }
+                })
+            }}
             // ปุ่มลัดจากโน้ตที่ใช้บ่อยในหมวดนี้
             <div class="chips">
                 {move || st.txs.with(|txs| budget::frequent_notes(txs, kind.get(), &cat.get(), 6))

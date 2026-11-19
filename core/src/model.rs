@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// ประเภทรายการ: รายจ่าย หรือ รายรับ
 /// `rename_all = "lowercase"` ทำให้ใน JSON เป็น "expense" / "income"
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Expense,
@@ -238,6 +238,20 @@ pub fn validate_loan(l: &NewLoan) -> Result<(), &'static str> {
         return Err("due date is before loan date");
     }
     Ok(())
+}
+
+/// ยืมแบบ "เขาจ่ายค่าของให้แทน" (ไม่ได้เงินสดมา) → ต้องจดรายจ่ายคู่กัน
+/// เพราะการยืมนับเป็นเงินเข้า (+) ถ้าไม่จดรายจ่าย (−) ยอดเงินจะเพิ่มขึ้นเองทั้งที่ไม่มีเงินเข้ามาจริง
+/// พอคืนเงินภายหลัง ยอดค่อยลดตอนนั้น (ถูกต้อง: เงินออกจริงวันที่คืน)
+pub fn paid_for_expense(loan: &NewLoan, what: &str, category: String) -> Option<NewTx> {
+    let what = what.trim();
+    (loan.direction == LoanDir::Borrow && !what.is_empty()).then(|| NewTx {
+        kind: Kind::Expense,
+        amount: loan.amount,
+        category,
+        note: Some(format!("{what} ({} จ่ายให้ก่อน)", loan.person).chars().take(80).collect()),
+        date: loan.date,
+    })
 }
 
 /// บันทึกการคืนเงิน: ยอดที่คืนรวมทั้งหมด (ไม่ใช่ส่วนต่าง) เพื่อให้ส่งซ้ำได้ไม่เพี้ยน

@@ -172,13 +172,24 @@ async fn send_email(key: &str, from: &str, to: &str, subject: &str, html: &str) 
     Ok(ok)
 }
 
-/// 2 ทุ่ม: ใครที่เปิดแจ้งเตือนไว้ แต่วันนี้ยังไม่ได้จดอะไรเลย → ส่งเตือนเบาๆ หนึ่งครั้ง
+/// แจ้งเตือนให้จด "ตอนที่แต่ละคนสะดวก" — รันทุกชั่วโมง (cron "0 * * * *")
+///
+/// ต่อคน: หาเวลาที่มักจดรายการสุดท้ายของวัน (routine::usual_log_minute, ยังไม่รู้ = 2 ทุ่ม)
+/// แล้วส่งเฉพาะชั่วโมงนั้น (วันละครั้งโดยปริยาย) และเฉพาะเมื่อ
+///   - วันนี้ยังไม่ได้จดอะไรเลย → "วันนี้ยังไม่ได้จดเลยนะ" (บอกของที่น่าจะลืมด้วยถ้ามี)
+///   - จดแล้วบางส่วน แต่ของที่ปกติซื้อเกือบทุกวันยังไม่เห็น → "ลืมจดข้าวเที่ยง ฿50 หรือเปล่า?"
+/// ไม่ส่งถ้าวันนี้ยืนยันว่าไม่ได้ใช้เงิน · ส่งได้ระหว่าง 9 โมงเช้า–4 ทุ่มเท่านั้น
 /// (ต้องการแค่ SUPABASE_SERVICE_ROLE_KEY)
-pub async fn evening_push(env: &Env) -> Result<()> {
+pub async fn smart_push(env: &Env) -> Result<()> {
     let Some(service) = secret(env, "SUPABASE_SERVICE_ROLE_KEY") else {
         console_log!("push skipped: service key not set");
         return Ok(());
     };
+    // ชั่วโมงตอนนี้ (เวลาไทย)
+    let hour = ((Date::now().as_millis() / 3_600_000 + 7) % 24) as u32;
+    if !(9..=22).contains(&hour) {
+        return Ok(());
+    }
     let supa = Supa::from_env(env)?;
     let today = today_bangkok();
     let get = |path: String| {
@@ -192,35 +203,74 @@ pub async fn evening_push(env: &Env) -> Result<()> {
         }
     };
     let subs: Vec<crate::push::Sub> = serde_json::from_str(&get("push_subscriptions?select=endpoint,p256dh,auth,user_id".into()).await?)?;
-    if subs.is_empty() {
+    let users: std::collections::BTreeSet<String> = subs.iter().filter_map(|s| s.user_id.clone()).collect();
+    if users.is_empty() {
         return Ok(());
     }
-    // ใครจดแล้ววันนี้ (นับเฉพาะที่จดเอง ไม่นับรายการประจำที่ลงอัตโนมัติ)
+    let ids = users.iter().cloned().collect::<Vec<_>>().join(",");
     #[derive(Deserialize)]
-    struct U {
+    struct Row {
         user_id: String,
+        #[serde(flatten)]
+        tx: piggy_core::Tx,
     }
-    let logged: std::collections::HashSet<String> =
-        serde_json::from_str::<Vec<U>>(&get(format!("transactions?select=user_id&date=eq.{today}&source_key=is.null")).await?)?
-            .into_iter()
-            .map(|u| u.user_id)
-            .collect();
-    let profiles: HashMap<String, ProfileRow> =
-        serde_json::from_str::<Vec<ProfileRow>>(&get("profiles?select=user_id,lang,email_reminders,nickname".into()).await?)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| (p.user_id.clone(), p))
-            .collect();
-    let v = crate::push::vapid(&supa, &service).await?;
-    for sub in subs {
-        let Some(uid) = sub.user_id.clone() else { continue };
-        if logged.contains(&uid) {
+    let from = today - chrono::Duration::days(piggy_core::routine::WINDOW);
+    let rows: Vec<Row> = serde_json::from_str(&get(format!(
+        "transactions?select=user_id,id,kind,amount,category,note,date,created_at,source_key&user_id=in.({ids})&date=gte.{from}&date=lte.{today}"
+    )).await?)?;
+    let mut txs: HashMap<String, Vec<piggy_core::Tx>> = HashMap::new();
+    for r in rows {
+        txs.entry(r.user_id).or_default().push(r.tx);
+    }
+    #[derive(Deserialize)]
+    struct P {
+        user_id: String,
+        #[serde(default)]
+        lang: Option<String>,
+        #[serde(default)]
+        nickname: Option<String>,
+        #[serde(default)]
+        discipline: serde_json::Value,
+    }
+    let profiles: HashMap<String, P> = serde_json::from_str::<Vec<P>>(&get(format!("profiles?select=user_id,lang,nickname,discipline&user_id=in.({ids})")).await?)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| (p.user_id.clone(), p))
+        .collect();
+    // ตัดสินใจทีละคน: ส่งอะไร (ไม่ส่ง = None)
+    let mut message: HashMap<String, serde_json::Value> = HashMap::new();
+    let empty = vec![];
+    for uid in &users {
+        let t = txs.get(uid).unwrap_or(&empty);
+        let p = profiles.get(uid);
+        let no_spend: Vec<chrono::NaiveDate> = p
+            .and_then(|p| p.discipline.get("no_spend").cloned())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        if no_spend.contains(&today) {
             continue;
         }
-        let p = profiles.get(&uid);
+        let usual = piggy_core::routine::usual_log_minute(t, today, 420).unwrap_or(20 * 60);
+        if hour != (usual / 60).clamp(9, 22) {
+            continue;
+        }
         let th = p.and_then(|p| p.lang.as_deref()) != Some("en");
         let name = p.and_then(|p| p.nickname.clone()).unwrap_or_default();
-        if crate::push::send(&v, &sub, &crate::push::reminder(th, &name)).await? == crate::push::Sent::Gone {
+        let logged = t.iter().any(|x| x.date == today && x.source_key.is_none());
+        let missing = piggy_core::routine::missing(t, today, hour * 60 + 59, 420, &no_spend, &[], 2);
+        if !logged {
+            message.insert(uid.clone(), crate::push::reminder(th, &name, &missing));
+        } else if !missing.is_empty() {
+            message.insert(uid.clone(), crate::push::forgot(th, &missing));
+        }
+    }
+    if message.is_empty() {
+        return Ok(());
+    }
+    let v = crate::push::vapid(&supa, &service).await?;
+    for sub in subs {
+        let Some(msg) = sub.user_id.as_ref().and_then(|u| message.get(u)) else { continue };
+        if crate::push::send(&v, &sub, msg).await? == crate::push::Sent::Gone {
             crate::push::forget(&supa, &service, &sub.endpoint).await;
         }
     }

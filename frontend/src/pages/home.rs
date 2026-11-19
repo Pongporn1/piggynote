@@ -104,9 +104,29 @@ fn Dashboard() -> impl IntoView {
                     (false, i18n::Lang::Th) => format!("ถ้าใช้แบบที่ผ่านมา (เฉลี่ยวันละ {} จาก {} วัน)", money(per_day), learned),
                     (false, i18n::Lang::En) => format!("At your recent pace ({}/day over {} days)", money(per_day), learned),
                 };
+                // days == 0 แปลว่าเงินพอใช้ "เต็มวัน" ได้แค่วันนี้ (ไม่ใช่เงินเหลือ 0 วันนี้)
+                // → อธิบายเป็นตัวเลข: วันนี้น่าจะใช้อีกเท่าไร แล้วจะเหลือเท่าไรสำหรับพรุ่งนี้
+                let tomorrow = today + chrono::Duration::days(1);
+                let rest_today = (per_day - snap.spent_today).max(0.0);
+                let after_today = (snap.balance - rest_today).max(0.0);
                 let left = match l {
-                    i18n::Lang::Th => if days == 0 { "เงินใกล้หมด ควรตรวจงบวันนี้ก่อนใช้เพิ่ม".to_string() } else { format!("อีกประมาณ {days} วัน") },
-                    i18n::Lang::En => if days == 0 { "Money is tight; check today’s budget before spending more".to_string() } else { format!("about {days} more days") },
+                    i18n::Lang::Th => if days == 0 {
+                        format!("วันนี้น่าจะใช้อีกราว {} จะเหลือ {} ไม่พอใช้ทั้งวันพรุ่งนี้ ({})",
+                            money(rest_today.round()), money(after_today.round()), i18n::date_short(l, tomorrow))
+                    } else {
+                        format!("อีกประมาณ {days} วัน · เริ่มไม่พอตั้งแต่ {}", i18n::date_short(l, until + chrono::Duration::days(1)))
+                    },
+                    i18n::Lang::En => if days == 0 {
+                        format!("You'll likely spend ~{} more today, leaving {} — not enough for all of tomorrow ({})",
+                            money(rest_today.round()), money(after_today.round()), i18n::date_short(l, tomorrow))
+                    } else {
+                        format!("about {days} more days · runs short from {}", i18n::date_short(l, until + chrono::Duration::days(1)))
+                    },
+                };
+                let until_label = match (days == 0, l) {
+                    (true, i18n::Lang::Th) => format!("{} (วันนี้)", i18n::date_long(l, until)),
+                    (true, i18n::Lang::En) => format!("{} (today)", i18n::date_long(l, until)),
+                    _ => i18n::date_long(l, until),
                 };
                 // ช่วงที่เป็นไปได้ (ใช้หนักมือ ↔ ประหยัด) + โอกาสที่เงินจะพอถึงวันเป้าหมาย
                 let range = snap.mind.as_ref().and_then(|m| m.range).map(|(lo, hi)| match l {
@@ -124,7 +144,7 @@ fn Dashboard() -> impl IntoView {
                 let goal_note = profile.goal_date.filter(|g| *g >= today).map(|g| goal_compare(l, until, g));
                 view! {
                     <div class="label">{basis}</div>
-                    <div class="big">{tr(l, "พอใช้ถึง ", "Lasts until ")}<span class="hl">{i18n::date_long(l, until)}</span></div>
+                    <div class="big">{tr(l, "พอใช้ถึง ", "Lasts until ")}<span class="hl">{until_label}</span></div>
                     <div class="sub">{left}</div>
                     {odds}
                     {goal_note}
@@ -250,7 +270,7 @@ fn Dashboard() -> impl IntoView {
                         <span inner_html=icons::svg("flag", 30, MINT)></span>
                         <div class="sum-main">
                             <span>{line}</span>
-                            <b>{tr(l, "ใช้ได้วันละ ", "You can spend ")}<span class="hl">{money(p.per_day)}</span>{tr(l, "", "/day")}</b>
+                            <b>{tr(l, "ใช้ได้วันละ ", "You can spend ")}<span class="hl">{money(p.per_day.floor())}</span>{tr(l, "", "/day")}</b>
                         </div>
                     </div>
                 }
@@ -331,21 +351,13 @@ fn Dashboard() -> impl IntoView {
         recent.truncate(5);
         let has_recent = !recent.is_empty();
 
-        view! {
-            // ① เงินคงเหลือ + อารมณ์หมู + สตรีค
-            <div class="card tape balance-card pop" style="--i:0">
-                // น้องหมูใส่สกินตามสภาพเงิน (ดู skin.rs)
-                <crate::skin::HomePig/>
-                <div class="label">{tr(l, "เงินคงเหลือ", "Balance")}</div>
-                // ตัวเลขวิ่งจากยอดเก่าไปยอดใหม่ (ดู fx.rs)
-                <div class="huge" id="bal" class:red=bal < 0.0 class:balance-long={money(bal).chars().count() > 10}>{money(crate::fx::count_up("bal", bal))}</div>
-                {savings_line}
-                {loan_line}
-                {habit_row}
-                <crate::skin::HomeStatus/>
-            </div>
-            // ② เตือน (ขึ้นเฉพาะตอนมีเรื่องต้องระวัง)
-            {alert}
+        // จอกว้าง (iPad / PC) แบ่งเป็น 2 คอลัมน์ด้วย .home-col (บนมือถือ .home-col เป็น display: contents
+        // เลยเรียงต่อกันเป็นแถวเดียวเหมือนเดิม) ลำดับการ์ดยังเหมือนเดิมทุกแบบ แค่เลือกจุดตัดให้สองฝั่งสูงใกล้กัน:
+        //   มีการ์ดเตือน (สูงมาก) → ซ้าย: ยอดเงิน + เตือน · ขวา: สรุป + ปุ่มลัด + รายการล่าสุด
+        //   ไม่มีการ์ดเตือน      → ซ้าย: ยอดเงิน + สรุป  · ขวา: ปุ่มลัด + รายการล่าสุด
+        // (เดิมใช้ CSS columns ซึ่ง Safari บน iPad วาดการ์ดในคอลัมน์ที่สองหายไปบางใบ)
+        let has_alert = alert.is_some();
+        let summary = view! {
             // ③ สรุป: พอใช้ถึง + เป้าหมาย + วันนี้ + เงินเข้า + นัดคืนเงิน
             <div class="card summary pop" style="--i:2">
                 <span class="corner" inner_html=icons::svg("calendar", 40, "#fff")></span>
@@ -357,6 +369,8 @@ fn Dashboard() -> impl IntoView {
                 {next_planned}
                 {due_row}
             </div>
+        };
+        let rest = view! {
             {month_recap}
             // ④ ปุ่มลัด
             <div class="quick pop" style="--i:3">
@@ -396,6 +410,51 @@ fn Dashboard() -> impl IntoView {
                         </div>
                     }.into_any()
                 }}
+            </div>
+        };
+        let (summary_a, summary_b) = if has_alert { (None, Some(summary)) } else { (Some(summary), None) };
+        view! {
+            <div class="home-grid">
+            <div class="home-col">
+            // ① เงินคงเหลือ + อารมณ์หมู + สตรีค
+            <div class="card tape balance-card pop" style="--i:0">
+                // ท้องฟ้าหลังการ์ด: อากาศ = สภาพเงิน, สี = เวลาจริง (ดู sky.rs)
+                <Show when=move || st.sky.get()><crate::sky::Sky/></Show>
+                // แถวบน: "เงินคงเหลือ" + ตัวเลขตัวโตทางซ้าย · รูปโปรไฟล์ทางขวา (แตะเพื่อไปหน้าตั้งค่า)
+                // ตัวเลขปรับขนาดเองให้เต็มช่องพอดี: --n = จำนวนตัวอักษร (ดู .bal-main .huge ใน style.css)
+                <div class="bal-top">
+                    <div class="bal-main">
+                        <div class="label">{tr(l, "เงินคงเหลือ", "Balance")}</div>
+                        // ตัวเลขวิ่งจากยอดเก่าไปยอดใหม่ (ดู fx.rs)
+                        <div class="huge" id="bal" class:red=bal < 0.0 style=format!("--n:{:.2}", i18n::money_big(bal).1.max(4.0)) inner_html=i18n::money_big(crate::fx::count_up("bal", bal)).0></div>
+                    </div>
+                    {move || st.avatar.get().map(|src| view! {
+                        <button class="avatar bal-avatar" aria-label=move || tr(st.lang.get(), "โปรไฟล์", "Profile")
+                            on:click=move |_| st.tab.set(Tab::Settings)>
+                            <img src=src alt=""/>
+                        </button>
+                    })}
+                </div>
+                // แถวล่าง: ข้อความสรุปทางซ้าย + น้องหมู (สกินตามสภาพเงิน ดู skin.rs) ทางขวา
+                <div class="bal-foot">
+                    <div class="bal-notes">
+                        {savings_line}
+                        {loan_line}
+                        {habit_row}
+                    </div>
+                    <crate::skin::HomePig/>
+                </div>
+            </div>
+            // ถามวันที่ว่าง: ไม่ได้ใช้เงินจริง หรือลืมจด (ช่วยให้สมองทายแม่นขึ้น)
+            <crate::smart::BlankDayPrompt/>
+            // ② เตือน (ขึ้นเฉพาะตอนมีเรื่องต้องระวัง)
+            {alert}
+            {summary_a}
+            </div>
+            <div class="home-col">
+            {summary_b}
+            {rest}
+            </div>
             </div>
         }
         .into_any()

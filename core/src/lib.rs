@@ -2,6 +2,7 @@
 //! เขียนครั้งเดียว ใช้ได้ทั้งสองฝั่ง และเทสต์ได้ด้วย `cargo test -p piggy-core`
 
 pub mod ask;
+pub mod highlight;
 pub mod brain;
 pub mod budget;
 pub mod cash;
@@ -9,9 +10,15 @@ pub mod category;
 pub mod coach;
 pub mod discipline;
 pub mod jwt;
+pub mod agent;
+pub mod alerts;
+pub mod guess;
 pub mod lookup;
 pub mod model;
+pub mod payday;
 pub mod plan;
+pub mod quick;
+pub mod routine;
 
 pub use model::{Kind, Loan, LoanDir, NewLoan, NewRecurring, NewTx, Profile, Recurring, Tx};
 

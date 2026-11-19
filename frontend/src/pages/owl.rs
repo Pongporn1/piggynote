@@ -195,3 +195,88 @@ pub fn OwlLookup() -> impl IntoView {
         </section>
     }
 }
+
+// ───────────────────────── คุณฮูกเตือนรายการแปลกๆ ─────────────────────────
+
+/// จำว่ารับทราบเรื่องไหนไปแล้ว (เก็บในเครื่อง จะได้ไม่เตือนซ้ำ)
+const SEEN_KEY: &str = "piggynote.owl_seen";
+
+fn seen() -> Vec<String> {
+    <gloo_storage::LocalStorage as gloo_storage::Storage>::get::<Vec<String>>(SEEN_KEY).unwrap_or_default()
+}
+
+/// การ์ด "คุณฮูกเจอเรื่องน่าสงสัย": จดซ้ำ / ยอดแปลก / หมวดพุ่ง / ค่าบริการที่ยังไม่ได้ตั้งเป็นรายการประจำ
+/// ตรวจในเครื่องด้วยสูตร (piggy_core::alerts) — ไม่ใช้ AI
+#[component]
+pub fn OwlAlerts() -> impl IntoView {
+    use gloo_storage::Storage;
+    use piggy_core::alerts::{self, Alert};
+    let st = use_app();
+    let dismissed = RwSignal::new(seen());
+    let alerts = Memo::new(move |_| {
+        let today = st.clock.get().today;
+        let names: Vec<String> = st.recurring.with(|r| r.iter().map(|r| r.name.clone()).collect());
+        let skip = dismissed.get();
+        st.txs.with(|t| alerts::scan(t, &names, today)).into_iter().filter(|a| !skip.contains(&a.key(today))).collect::<Vec<_>>()
+    });
+    let dismiss = move |key: String| {
+        dismissed.update(|d| {
+            d.push(key);
+            // เก็บแค่ 200 เรื่องล่าสุด
+            let n = d.len();
+            if n > 200 { d.drain(..n - 200); }
+        });
+        let _ = gloo_storage::LocalStorage::set(SEEN_KEY, dismissed.get_untracked());
+    };
+    view! {
+        <Show when=move || alerts.with(|a| !a.is_empty())>
+            <section class="card owl-alerts">
+                <div class="owl-head">
+                    {move || sticker(Who::Owl, st.lang.get(), 58)}
+                    <h3 class="hand">{move || { let n = alerts.with(Vec::len); match st.lang.get() {
+                        Lang::Th => format!("คุณฮูกเจอ {n} เรื่องน่าสงสัยในแฟ้มครับ"),
+                        Lang::En => format!("Mr. Hoot found {n} thing{} worth a look", if n == 1 { "" } else { "s" }),
+                    } }}</h3>
+                </div>
+                {move || {
+                    let l = st.lang.get();
+                    let th = l == Lang::Th;
+                    let today = st.clock.get().today;
+                    alerts.get().into_iter().map(|a| {
+                        let key = a.key(today);
+                        let (icon, text, open, ok): (&str, String, Option<piggy_core::Tx>, &str) = match &a {
+                            Alert::Duplicate { b, .. } => ("dup", match l {
+                                Lang::Th => format!("จดซ้ำหรือเปล่าครับ? \"{}\" {} มี 2 รายการในวัน{}", b.note.clone().unwrap_or_else(|| lookup::cat_label(&b.category, th).into()), money(b.amount), i18n::date_short(l, b.date)),
+                                Lang::En => format!("Logged twice? \"{}\" {} appears 2× on {}", b.note.clone().unwrap_or_else(|| lookup::cat_label(&b.category, th).into()), money(b.amount), i18n::date_short(l, b.date)),
+                            }, Some(b.clone()), tr(l, "ไม่ซ้ำ", "Not a duplicate")),
+                            Alert::Unusual { tx, typical } => ("big", match l {
+                                Lang::Th => format!("{} {} แพงกว่าปกติของหมวด{}มาก (ปกติราว {}) ตรวจตัวเลขหน่อยไหมครับ", tx.note.clone().unwrap_or_default(), money(tx.amount), lookup::cat_label(&tx.category, th), money(*typical)),
+                                Lang::En => format!("{} {} is much higher than your usual {} (about {}). Double-check?", tx.note.clone().unwrap_or_default(), money(tx.amount), lookup::cat_label(&tx.category, th), money(*typical)),
+                            }, Some(tx.clone()), tr(l, "ถูกต้องแล้ว", "It's correct")),
+                            Alert::Spike { category, this_week, usual } => ("spike", match l {
+                                Lang::Th => format!("7 วันนี้หมวด{}ใช้ไป {} ปกติสัปดาห์ละราว {} ครับ", lookup::cat_label(category, th), money(*this_week), money(*usual)),
+                                Lang::En => format!("{} this week: {} — usually about {} a week", lookup::cat_label(category, th), money(*this_week), money(*usual)),
+                            }, None, tr(l, "รับทราบ", "Got it")),
+                            Alert::Subscription { name, amount, months, .. } => ("sub", match l {
+                                Lang::Th => format!("\"{name}\" {} จ่ายทุกเดือนมา {months} เดือนแล้ว ตั้งเป็นรายการประจำไว้ไหมครับ แอปจะได้ทายเงินแม่นขึ้น", money(*amount)),
+                                Lang::En => format!("\"{name}\" {} has been paid monthly for {months} months. Add it as a recurring bill for better forecasts?", money(*amount)),
+                            }, None, tr(l, "รู้แล้ว", "Noted")),
+                        };
+                        let is_sub = icon == "sub";
+                        let k1 = key.clone();
+                        view! {
+                            <div class=format!("owl-alert a-{icon}")>
+                                <p>{text}</p>
+                                <div class="owl-alert-act">
+                                    {open.map(|t| view! { <button class="btn" on:click=move |_| st.modal.set(Some(crate::state::Modal::TxDetail(t.clone())))>{tr(l, "ดูรายการ", "View entry")}</button> })}
+                                    {is_sub.then(|| view! { <button class="btn" on:click=move |_| st.tab.set(crate::state::Tab::Recurring)>{tr(l, "ไปตั้งรายการประจำ", "Set up recurring")}</button> })}
+                                    <button class="btn ghost" on:click=move |_| dismiss(k1.clone())>{ok}</button>
+                                </div>
+                            </div>
+                        }
+                    }).collect_view()
+                }}
+            </section>
+        </Show>
+    }
+}

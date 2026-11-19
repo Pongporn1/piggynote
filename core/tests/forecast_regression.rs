@@ -13,7 +13,7 @@ fn salary(day: u32, amount: f64) -> Recurring {
     Recurring { id:"salary".into(), kind:Kind::Income, name:"salary".into(), amount, day, category:"salary".into(), start_date:d("2026-01-01"), active:true, last_posted:None }
 }
 fn mind(txs: &[Tx], today: NaiveDate, balance: f64, minute: u32, recs: &[Recurring]) -> brain::Mind {
-    brain::think(brain::World { txs, clock:brain::Clock{today,minute,tz_offset_min:420}, balance, recs, loans:&[], planned:&[], about:&About::default(), horizon_days:30 }).unwrap()
+    brain::think(brain::World { txs, clock:brain::Clock{today,minute,tz_offset_min:420}, balance, recs, loans:&[], planned:&[], about:&About::default(), no_spend:&[], horizon_days:30 }).unwrap()
 }
 
 #[test]

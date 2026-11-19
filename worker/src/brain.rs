@@ -89,7 +89,7 @@ async fn coach(env: &Env, report: &WeekReport, th: bool, nickname: &str, about: 
         "max_tokens": 450,
         "temperature": 0.4
     });
-    let out: serde_json::Value = match env.ai("AI").ok()?.run(MODEL, input).await {
+    let out: serde_json::Value = match crate::usage::run(&env.ai("AI").ok()?, MODEL, input).await {
         Ok(v) => v,
         Err(e) => {
             console_error!("brain ai error: {e}");

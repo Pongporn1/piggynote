@@ -1,0 +1,657 @@
+//! นับ "พลังลูกแก้ว" = Neurons ของ Workers AI ที่ใช้ไปวันนี้
+//!
+//! Cloudflare ให้ฟรี 10,000 Neurons ต่อวัน (ทั้งบัญชี ไม่ใช่ต่อคน) รีเซ็ตตอน 00:00 UTC = 07:00 เวลาไทย
+//! แต่ binding ของ Workers AI ไม่บอกยอดที่ใช้ไป → คำนวณเองจากจำนวน token ที่คำตอบรายงานมา
+//! แล้วสะสมลงตาราง ai_usage (supabase/006_ai_usage.sql) ด้วย service role key
+//! ถ้าโดนตัดจริง (รหัส 4006) จะตั้งยอดเป็นเต็มโควตาทันที กันตัวเลขประมาณคลาดเคลื่อน
+//!
+//! ลูกแก้วสำรอง: ถ้า Workers AI ใช้ไม่ได้ (โควตาหมด/ล่ม) `run` จะส่งคำขอเดิมไปเจ้าอื่นตามลำดับ
+//! โมเดล Nemotron บน NVIDIA 4 ตัว (secret NVIDIA_API_KEY) → Google Gemini (secret GEMINI_API_KEY) — เจ้าไหนไม่ได้ตั้ง key ก็ข้าม
+//! ทุกเจ้าใช้ทางเข้าแบบ OpenAI-compatible ข้อความ/รูปส่งได้ทั้งชุด
+//! แล้วแปลงคำตอบกลับเป็นรูปแบบเดียวกับ Workers AI ({"response": ...}) → โค้ดที่เรียกไม่ต้องรู้ว่าใช้เจ้าไหน
+
+use std::cell::{Cell, RefCell};
+
+use serde_json::Value;
+use worker::*;
+
+use crate::supa::{bearer, error, json_response, Supa};
+
+/// โควตาฟรีต่อวันของ Workers AI
+pub const FREE_NEURONS: f64 = 10_000.0;
+/// เพดานที่เราตั้งเอง: ใช้ถึงเท่านี้แล้วหยุดเรียก Workers AI ไปใช้ลูกแก้วสำรองแทน (ถ้ามี)
+/// เผื่อไว้ 10% เพราะยอดเป็นค่าประมาณ — ถ้าปล่อยให้เกิน 10,000 Cloudflare เคยบล็อกต่อเกือบทั้งวันถัดไป
+pub const SOFT_CAP: f64 = 9_000.0;
+
+thread_local! {
+    /// Neurons ที่ใช้แล้วแต่ยังไม่ได้บันทึกลงฐานข้อมูล (worker ทำงานเธรดเดียว)
+    static PENDING: Cell<f64> = const { Cell::new(0.0) };
+    /// เจอ 4006 (โควตาหมด) ระหว่างคำขอนี้
+    static FULL: Cell<bool> = const { Cell::new(false) };
+    /// ลูกแก้วสำรองที่ตั้ง key ไว้ (เรียงตามลำดับที่จะลอง) — ตั้งจาก `init` ทุกคำขอ
+    static BACKUPS: RefCell<Vec<(&'static Backup, String)>> = const { RefCell::new(Vec::new()) };
+    /// Workers AI แจ้งว่าโควตาหมดเมื่อไหร่ (ms) → ข้ามไปใช้ตัวสำรองตรงๆ 30 นาที ไม่ต้องเสียเวลาโดนปฏิเสธซ้ำ
+    /// (ไม่ข้ามทั้งวัน เพราะเคยเจอ Cloudflare กลับมาใช้ได้เองกลางวัน)
+    static CF_EMPTY_AT: Cell<Option<f64>> = const { Cell::new(None) };
+    /// ที่อ่านยอดใช้วันนี้ (Supabase url, service key) — ตั้งจาก `init`
+    static STORE: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    /// ยอดวันนี้ที่อ่านจากฐานข้อมูลล่าสุด: (วัน UTC, เวลาที่อ่าน ms, neurons) — อ่านใหม่ทุก 1 นาที
+    static USED_CACHE: RefCell<Option<(String, f64, f64)>> = const { RefCell::new(None) };
+    /// ผลลองเรียก Workers AI จริงล่าสุดของหน้าลูกแก้ว: (เวลา ms, ใช้ได้ไหม) — จำไว้ 5 นาที
+    static PROBE: Cell<Option<(f64, bool)>> = const { Cell::new(None) };
+    /// ตัวสำรองที่เพิ่งโดนจำกัด (429) → พักไว้ถึงเวลานี้ (ms) แล้วค่อยลองใหม่
+    static COOL_UNTIL: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// ลูกแก้วสำรองหนึ่งเจ้า: ทุกเจ้าใช้ทางเข้าแบบ OpenAI-compatible (/chat/completions) เหมือนกัน
+pub struct Backup {
+    /// ชื่อสั้นที่ส่งกลับไปให้แอป/log
+    pub name: &'static str,
+    /// ชื่อ secret ที่เก็บ key (ตั้งด้วย `npx wrangler secret put <ชื่อ>`)
+    pub secret: &'static str,
+    url: &'static str,
+    model: &'static str,
+    /// ช่วยให้โมเดล "คิดก่อนตอบ" แบบไหน
+    think: Think,
+    /// อ่านรูปได้ไหม (คำขอที่แนบรูป เช่น อ่านสลิป จะข้ามโมเดลที่อ่านรูปไม่ได้)
+    vision: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Think {
+    /// Gemini: นับ token ที่คิดรวมใน max_tokens → เผื่อเพิ่ม และตั้ง reasoning_effort
+    Gemini,
+    /// NVIDIA Nemotron: ปิดการคิด (เร็วกว่า และคำตอบไม่ปน reasoning)
+    NoThinking,
+    /// ไม่ส่งพารามิเตอร์การคิด (ใช้ค่าเริ่มต้นของโมเดล) แต่เผื่อ token ไว้ 1,024 เผื่อโมเดลคิดเอง
+    Default,
+    /// Groq gpt-oss: คิดน้อย (reasoning_effort) และเผื่อ token ให้ส่วนที่คิดแค่ 1,024
+    /// (Groq นับ max_tokens รวมในเพดาน 8K token/นาที — เผื่อมากไปจะโดนปฏิเสธง่าย)
+    Groq,
+}
+
+/// ลำดับการลองเมื่อ Workers AI ใช้ไม่ได้ (วนจากบนลงล่างทุกคำขอ ตัวที่ใช้ไม่ได้จะถูกพักแล้วข้าม)
+/// ลำดับตามที่เจ้าของแอปเลือก (18 พ.ย. 2026): Cloudflare → Gemini → NVIDIA
+/// เอาออกแล้ว: Mistral Large และ GLM Flash บน NVIDIA (ค้างเกิน 25 วิแทบทุกครั้ง), Gemini Flash (gemini-flash-latest ตอบ 503 บ่อย 18 พ.ย.), GLM Flash ของ Z.ai (key ได้ 401 ทุกตัว 18 พ.ย.), Gemma 4 31B (ค้างเกิน 25 วิ ทั้งข้อความและรูป 18 พ.ย.)
+/// พอ Workers AI รีเซ็ต (07:00 ไทย) ก็กลับไปใช้ Workers AI เป็นหลักเอง
+pub const BACKUPS_ORDER: [Backup; 9] = [
+    // ① Gemini 4 Hydrogen (ออก 12 พ.ย. 2026 แทน 3.8 Flash) · อ่านรูปได้ · บังคับคิดน้อย (low)
+    //   key ฟรีตอบช้า (ข้อความ ~23 วิ รูป ~10 วิ เมื่อ 18 พ.ย.) — เกิน 25 วิ/ล่ม → พัก 10 นาที แล้วไป NVIDIA เอง
+    Backup { name: "gemini-hydrogen", secret: "GEMINI_API_KEY", url: GEMINI_URL, model: "gemini-4-hydrogen", think: Think::Gemini, vision: true },
+    // ② NVIDIA (เร็ว ~0.5-1 วิ)
+    // อ่านรูปได้ · ข้อความ ~0.5 วิ รูป ~0.9 วิ
+    Backup { name: "nemotron-vl", secret: "NVIDIA_API_KEY", url: NVIDIA_URL, model: "nvidia/nemotron-3.5-super-vl-120b-a12b", think: Think::NoThinking, vision: true },
+    // ตัวใหญ่สุด (ภาษาดีสุด) · ~1-3 วิ
+    Backup { name: "nemotron-ultra", secret: "NVIDIA_API_KEY", url: NVIDIA_URL, model: "nvidia/nemotron-3-ultra-550b-a55b", think: Think::NoThinking, vision: false },
+    // ตัวกลาง · ~0.4-0.6 วิ
+    Backup { name: "nemotron-lightning", secret: "NVIDIA_API_KEY", url: NVIDIA_URL, model: "nvidia/nemotron-3.5-lightning-30b-a3b", think: Think::NoThinking, vision: false },
+    // ตัวเล็กสุด · ~0.3-0.5 วิ
+    Backup { name: "nemotron-bolt", secret: "NVIDIA_API_KEY", url: NVIDIA_URL, model: "nvidia/nemotron-3.5-bolt-e4b", think: Think::NoThinking, vision: false },
+    // ③ Groq (ฟรีถาวร ไม่เอาข้อมูลไปเทรน เร็วมาก) · จำกัดรุ่นละ 30 ครั้ง/นาที 1,000 ครั้ง/วัน และ 8K token/นาที
+    //   ผู้ใช้ที่จดไว้เยอะ คำขอเดียวอาจเกิน 8K → Groq ปฏิเสธ (413/429) → พักแล้วไปตัวถัดไปเอง
+    Backup { name: "groq-gpt-oss", secret: "GROQ_API_KEY", url: GROQ_URL, model: "openai/gpt-oss-120b", think: Think::Groq, vision: false },
+    Backup { name: "groq-qwen", secret: "GROQ_API_KEY", url: GROQ_URL, model: "qwen/qwen3.8-27b", think: Think::Default, vision: false },
+    // ④ OpenRouter — ใช้เฉพาะตัวฟรี: "openrouter/free" สุ่มเลือกโมเดลราคา $0 ที่เปิดอยู่ตอนนั้นให้เอง (รับรูปได้)
+    //   ไม่ระบุชื่อรุ่นตายตัว เพราะรายชื่อรุ่นฟรีเปลี่ยนทุกสัปดาห์ · จำกัด 20 ครั้ง/นาที และ 50 ครั้ง/วัน (ทั้งบัญชี)
+    Backup { name: "openrouter-free", secret: "OPENROUTER_API_KEY", url: OPENROUTER_URL, model: "openrouter/free", think: Think::Default, vision: true },
+    // ⑤ Gemma 4 (โมเดลเปิดของ Google) — ใช้ key Gemini เดิม ไม่ต้องสมัครเพิ่ม · อ่านรูปได้
+    Backup { name: "gemma-26b", secret: "GEMINI_API_KEY", url: GEMINI_URL, model: "gemma-4-26b-a4b-it", think: Think::Default, vision: true },
+];
+const GEMINI_URL: &str = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+const NVIDIA_URL: &str = "https://integrate.api.nvidia.com/v1/chat/completions";
+const GROQ_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
+const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
+
+/// คำขอนี้แนบรูปไหม (มี image_url อยู่ใน messages)
+fn has_image(input: &Value) -> bool {
+    input.get("messages").and_then(Value::as_array).is_some_and(|ms| {
+        ms.iter().any(|m| m.get("content").and_then(Value::as_array).is_some_and(|c| c.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("image_url"))))
+    })
+}
+
+/// เรียกตอนเริ่มทุกคำขอ/ทุกงานตั้งเวลา: อ่าน key ของตัวสำรองจาก secret (เจ้าไหนไม่มี key ก็ข้ามไป)
+pub fn init(env: &Env) {
+    let list: Vec<(&'static Backup, String)> =
+        BACKUPS_ORDER.iter().filter_map(|b| crate::cron::secret(env, b.secret).map(|k| (b, k))).collect();
+    BACKUPS.with(|v| *v.borrow_mut() = list);
+    let store = crate::cron::secret(env, "SUPABASE_SERVICE_ROLE_KEY").and_then(|k| Supa::from_env(env).ok().map(|s| (s.url, k)));
+    STORE.with(|s| *s.borrow_mut() = store);
+}
+
+/// ยอด Neurons ที่ใช้ไปวันนี้ (ทั้งบัญชี) = ที่บันทึกในฐานข้อมูล + ที่ยังค้างในคำขอนี้
+/// อ่านฐานข้อมูลไม่เกินนาทีละครั้ง · อ่านไม่ได้ (ยังไม่ตั้งค่า/ฐานข้อมูลล่ม) = None → ไม่ใช้เพดาน
+async fn used_today() -> Option<f64> {
+    let today = today_utc();
+    let now = Date::now().as_millis() as f64;
+    let cached = USED_CACHE.with(|c| c.borrow().clone()).filter(|(d, at, _)| *d == today && now - at < 60_000.0);
+    let stored = match cached {
+        Some((_, _, n)) => n,
+        None => {
+            let (url, key) = STORE.with(|s| s.borrow().clone())?;
+            let s = Supa { url: url.clone(), anon: key.clone() };
+            let q = format!("{url}/rest/v1/ai_usage?select=neurons&day=eq.{today}");
+            let (st, body) = s.raw(Method::Get, &q, &key, &key, None, None).await.ok()?;
+            if !(200..300).contains(&st) {
+                return None;
+            }
+            let rows: Vec<Value> = serde_json::from_str(&body).ok()?;
+            let n = rows.first().and_then(|r| r.get("neurons")).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0.0);
+            USED_CACHE.with(|c| *c.borrow_mut() = Some((today, now, n)));
+            n
+        }
+    };
+    Some(stored + PENDING.with(Cell::get))
+}
+
+/// มีลูกแก้วสำรองพร้อมใช้อย่างน้อยหนึ่งเจ้าไหม
+pub fn has_backup() -> bool {
+    BACKUPS.with(|v| !v.borrow().is_empty())
+}
+
+/// (neurons ต่อ 1 ล้าน token ขาเข้า, ขาออก) — ตามตารางราคา Workers AI
+fn rates(model: &str) -> (f64, f64) {
+    if model.contains("gpt-oss-120b") {
+        (31_818.0, 68_182.0)
+    } else if model.contains("gpt-oss-20b") {
+        (18_182.0, 27_273.0)
+    } else {
+        // llama-4-scout (โมเดลอื่นในแอปนี้ไม่มี) — ใช้ราคานี้เป็นค่าเริ่มต้น
+        (24_545.0, 77_273.0)
+    }
+}
+
+/// คำนวณ Neurons จากฟิลด์ usage ในคำตอบของ AI (ไม่มี usage = 0)
+pub fn neurons(model: &str, out: &Value) -> f64 {
+    let u = out.get("usage");
+    let tok = |a: &str, b: &str| {
+        u.and_then(|u| u.get(a).or_else(|| u.get(b))).and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0).unwrap_or(0.0)
+    };
+    let (rin, rout) = rates(model);
+    (tok("prompt_tokens", "input_tokens") * rin + tok("completion_tokens", "output_tokens") * rout) / 1_000_000.0
+}
+
+/// เรียก AI พร้อมนับ Neurons — ใช้แทน ai.run ทุกจุด
+/// ลำดับ: Workers AI ก่อน → ถ้าโควตาหมด/error และมี key สำรอง → ลูกแก้วสำรองตาม BACKUPS_ORDER
+pub async fn run(ai: &Ai, model: &str, input: Value) -> Result<Value> {
+    // งานที่เลือกตัวคิดลึก (gpt-oss) ของ Workers AI = งานคิดมาก → ตัวสำรองก็ใช้สายคิดลึก
+    let deep = model.contains("gpt-oss");
+    run_tier(ai, model, input, deep).await
+}
+
+/// เหมือน run แต่บอกเองว่าเป็นคำถามซับซ้อนไหม (แชตใช้ตัวนี้ — ตัดสินจากคำถามของผู้ใช้)
+/// deep = true → ตัวสำรองเรียงตาม DEEP_ORDER (Gemini คิดนานก่อน) · false → FAST_ORDER (ตัวตอบไวก่อน)
+pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<Value> {
+    if has_backup() {
+        // เพิ่งรู้ว่าโควตาหมด → ไปตัวสำรองเลย (ประหยัดเวลารอคำปฏิเสธ)
+        if cf_known_empty() {
+            return backup(&input, deep).await;
+        }
+        // ใช้ใกล้ครบโควตาฟรีแล้ว → หยุดก่อนเกิน (ไม่มีตัวสำรองก็ใช้ Workers AI ต่อจนหมดจริง)
+        if used_today().await.is_some_and(|n| n >= SOFT_CAP) {
+            return backup(&input, deep).await;
+        }
+    }
+    let r: Result<Value> = ai.run(model, input.clone()).await;
+    match &r {
+        Ok(v) => {
+            PENDING.with(|p| p.set(p.get() + neurons(model, v)));
+            return r;
+        }
+        // 4006 / 3036 = ใช้โควตาฟรีรายวันหมดแล้ว (Cloudflare ใช้ทั้งสองรหัส)
+        Err(e) if is_quota(&e.to_string()) => {
+            // ตั้งยอดเป็น "เต็ม" เฉพาะรหัส 3036 (โควตาหมดจริงตามเอกสาร Cloudflare)
+            // 4006 ไม่มีในเอกสาร และวันที่ 17 พ.ย. เกิดทั้งที่ใช้ไป 0 แล้วหายเองกลางวัน (น่าจะเป็นเหตุขัดข้องฝั่ง Cloudflare)
+            // → แค่พักไว้ 30 นาที ไม่ตั้งยอดเต็ม ไม่งั้นเพดาน 9,000 จะส่งทุกคำขอไปตัวสำรองยาวทั้งวัน
+            if is_hard_quota(&e.to_string()) {
+                FULL.with(|f| f.set(true));
+            }
+            CF_EMPTY_AT.with(|c| c.set(Some(Date::now().as_millis() as f64)));
+        }
+        Err(_) => {}
+    }
+    // Workers AI ใช้ไม่ได้ (โควตาหมด หรือ error ชั่วคราว) → ลองตัวสำรองครั้งเดียว
+    if has_backup() {
+        let e = r.as_ref().err().map(|e| e.to_string()).unwrap_or_default();
+        console_log!("workers ai failed ({e}), using backup");
+        if let Ok(v) = backup(&input, deep).await {
+            return Ok(v);
+        }
+    }
+    r
+}
+
+/// เพิ่งโดนแจ้งว่าโควตาหมดภายใน 30 นาทีนี้ไหม
+fn cf_known_empty() -> bool {
+    let now = Date::now().as_millis() as f64;
+    CF_EMPTY_AT.with(Cell::get).is_some_and(|at| now - at < 30.0 * 60_000.0)
+}
+
+/// โควตาฟรีรายวันหมดจริง (รหัสที่ Cloudflare เขียนไว้ในเอกสาร)
+fn is_hard_quota(e: &str) -> bool {
+    e.contains("3036")
+}
+
+fn is_quota(e: &str) -> bool {
+    e.contains("4006") || e.contains("3036") || e.contains("daily free allocation")
+}
+
+/// แปลงคำขอรูปแบบ Workers AI → รูปแบบ OpenAI-compatible ของตัวสำรอง
+/// - messages ใช้ได้ตรงๆ (ข้อความ หรือ [text, image_url ที่เป็น data:image/...;base64])
+/// - Gemini รุ่นใหม่ "คิดก่อนตอบ" และนับ token ที่คิดรวมใน max_tokens → เผื่อให้อีก 2,048 ไม่งั้นคำตอบจะว่าง
+///   reasoning_effort ของ gpt-oss ("medium") ใช้ชื่อเดียวกัน ส่งต่อได้ ถ้าไม่ได้ตั้งไว้ใช้ "low" (เร็วและถูก)
+/// - NVIDIA Nemotron: ปิดการคิดด้วย chat_template_kwargs.enable_thinking = false
+fn backup_body(b: &Backup, input: &Value, effort: Option<&str>) -> Value {
+    let max = input.get("max_tokens").and_then(Value::as_u64).unwrap_or(600);
+    let mut body = serde_json::json!({
+        "model": b.model,
+        "messages": input.get("messages").cloned().unwrap_or(Value::Array(vec![])),
+        "max_tokens": max,
+    });
+    if let Some(t) = input.get("temperature") {
+        body["temperature"] = t.clone();
+    }
+    match b.think {
+        Think::Gemini => {
+            body["max_tokens"] = Value::from(max + 2048);
+            // ไม่ได้ระบุ → "low" เสมอ (Gemini รุ่นใหม่คิดนานมากถ้าปล่อยค่าเริ่มต้น เกินเวลารอ 25 วิ)
+            body["reasoning_effort"] = Value::from(effort.unwrap_or("low"));
+        }
+        Think::NoThinking => body["chat_template_kwargs"] = serde_json::json!({ "enable_thinking": false }),
+        Think::Default => body["max_tokens"] = Value::from(max + 1024),
+        Think::Groq => {
+            body["max_tokens"] = Value::from(max + 1024);
+            body["reasoning_effort"] = Value::from(effort.unwrap_or("low"));
+        }
+    }
+    body
+}
+
+/// คำตอบ → {"response": ข้อความ, "usage": ..., "provider": ชื่อเจ้า}
+/// (ตัด <think>…</think> ทิ้งเผื่อโมเดลยังคิดออกมาในเนื้อคำตอบ)
+fn backup_reply(name: &str, out: &Value) -> Option<Value> {
+    let raw = out.pointer("/choices/0/message/content").and_then(Value::as_str)?;
+    // ตัดส่วน "คิดในใจ" ออก: <think>…</think> (Nemotron/GLM) และ <thought>…</thought> (Gemma)
+    // มีแท็กเปิดแต่ไม่มีแท็กปิด = คิดยังไม่จบแล้ว token หมด → ไม่มีคำตอบจริง (ถือว่าใช้ไม่ได้)
+    let mut text = raw;
+    for (open, close) in [("<think>", "</think>"), ("<thought>", "</thought>")] {
+        if let Some(i) = text.rfind(close) {
+            text = &text[i + close.len()..];
+        } else if text.trim_start().starts_with(open) {
+            return None;
+        }
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({ "response": text, "usage": out.get("usage").cloned().unwrap_or(Value::Null), "provider": name }))
+}
+
+/// ลองตัวสำรองทีละตัวตามลำดับ ตัวไหนใช้ไม่ได้จะพักไว้ช่วงหนึ่ง แล้วไปตัวถัดไป
+async fn backup(input: &Value, deep: bool) -> Result<Value> {
+    let now = Date::now().as_millis() as f64;
+    let image = has_image(input);
+    // คำถามง่าย → บังคับคิดน้อย (ตอบไว) · คำถามซับซ้อน → ใช้ระดับที่ส่งมา (gpt-oss ของแอปตั้ง medium)
+    let mut input = input.clone();
+    if !deep {
+        input["reasoning_effort"] = Value::from("low");
+    }
+    let input = &input;
+    let order: &[&str] = if deep { &DEEP_ORDER } else { &FAST_ORDER };
+    let rank = |name: &str| order.iter().position(|n| *n == name).unwrap_or(order.len());
+    // ตัวที่ใช้ได้ตอนนี้ (อ่านรูปได้ถ้าคำขอมีรูป และไม่ได้ถูกพักอยู่) ตามลำดับ BACKUPS_ORDER
+    let list: Vec<(&'static Backup, String)> = BACKUPS
+        .with(|v| v.borrow().clone())
+        .into_iter()
+        .filter(|(b, _)| !(image && !b.vision))
+        .filter(|(b, _)| !COOL_UNTIL.with(|c| c.borrow().iter().any(|(n, t)| *n == b.name && *t > now)))
+        .collect();
+    let mut list = list;
+    list.sort_by_key(|(b, _)| rank(b.name));
+    // ตัวแรกเป็น Gemini (ตอบดีแต่ key ฟรีต่อคิวนาน) → "เผื่อมือ": ถาม Gemini ก่อน ถ้าเกิน HEDGE_SECS ยังไม่ตอบ
+    // ก็ถาม NVIDIA ไปพร้อมกัน ใครตอบสำเร็จก่อนใช้คนนั้น — Gemini เร็ววันไหนได้ Gemini, ช้าวันไหนไม่ต้องรอเกือบนาที
+    if let Some(((g, gkey), rest)) = list.split_first().filter(|(f, r)| matches!(f.0.think, Think::Gemini) && !r.is_empty()) {
+        let gem = Box::pin(async move { try_one(g, gkey, input).await });
+        let others = Box::pin(async move {
+            Delay::from(std::time::Duration::from_secs(if deep { HEDGE_DEEP_SECS } else { HEDGE_SECS })).await;
+            chain(rest, input).await
+        });
+        return match futures_util::future::select(gem, others).await {
+            futures_util::future::Either::Left((Ok(v), _)) => Ok(v),
+            futures_util::future::Either::Left((Err(_), others)) => others.await,
+            futures_util::future::Either::Right((Ok(v), _)) => {
+                console_log!("backup: gemini slower than {HEDGE_SECS}s, used next backup");
+                Ok(v)
+            }
+            futures_util::future::Either::Right((Err(_), gem)) => gem.await,
+        };
+    }
+    chain(&list, input).await
+}
+
+/// รอ Gemini กี่วินาทีก่อนถามตัวถัดไปพร้อมกัน (คำถามซับซ้อนให้เวลาคิดนานกว่า)
+const HEDGE_SECS: u64 = 8;
+const HEDGE_DEEP_SECS: u64 = 20;
+
+/// คำถามทั่วไป: ตัวที่ตอบไวที่สุดก่อน (~1 วิ) · Gemini ไว้ท้าย
+const FAST_ORDER: [&str; 9] = [
+    "nemotron-vl", "groq-qwen", "nemotron-lightning", "groq-gpt-oss", "nemotron-ultra", "nemotron-bolt", "openrouter-free", "gemma-26b", "gemini-hydrogen",
+];
+/// คำถามซับซ้อน (วิเคราะห์ วางแผน เปรียบเทียบ ถ้า…จะเป็นยังไง): ตัวที่คิดเก่งก่อน
+/// Gemini 4 Hydrogen → gpt-oss-120b (Groq) → Nemotron Ultra (ใหญ่สุด) → ที่เหลือ
+const DEEP_ORDER: [&str; 9] = [
+    "gemini-hydrogen", "groq-gpt-oss", "nemotron-ultra", "openrouter-free", "gemma-26b", "nemotron-vl", "groq-qwen", "nemotron-lightning", "nemotron-bolt",
+];
+
+/// ลองทีละตัวตามลำดับ จนกว่าจะมีตัวตอบได้
+async fn chain(list: &[(&'static Backup, String)], input: &Value) -> Result<Value> {
+    let mut last = Error::RustError("no backup ai".into());
+    for (b, key) in list {
+        match try_one(b, key, input).await {
+            Ok(v) => return Ok(v),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// เรียกตัวสำรองหนึ่งตัว — ใช้ไม่ได้ก็พักตัวนั้นไว้ จะได้ไม่ต้องเสียเวลาลองซ้ำทุกคำขอ:
+/// 429 โดนจำกัด / หมดเวลา / 5xx → 10 นาที · 401/403/404 key ผิดหรือไม่มีโมเดลนี้ → 1 ชั่วโมง
+async fn try_one(b: &'static Backup, key: &str, input: &Value) -> Result<Value> {
+    match call_backup(b, key, input).await {
+        Ok(v) => Ok(v),
+        Err((status, e)) => {
+            let minutes = match status {
+                429 | TIMEOUT | 500..=599 => 10.0,
+                401 | 403 | 404 => 60.0,
+                _ => 0.0,
+            };
+            if minutes > 0.0 {
+                let now = Date::now().as_millis() as f64;
+                COOL_UNTIL.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.retain(|(n, _)| *n != b.name);
+                    c.push((b.name, now + minutes * 60_000.0));
+                });
+            }
+            Err(e)
+        }
+    }
+}
+
+/// รอตัวสำรองแต่ละตัวได้นานสุดกี่วินาที (รวมอ่านรูป) — เกินนี้ข้ามไปตัวถัดไป
+const BACKUP_TIMEOUT_SECS: u64 = 25;
+const GEMINI_TIMEOUT_SECS: u64 = 45;
+/// รหัสสถานะสมมติสำหรับ "หมดเวลา" (ใช้ตัดสินใจพักตัวนั้น)
+const TIMEOUT: u16 = 599;
+
+/// เรียกตัวสำรองหนึ่งเจ้า → Err((http status, error)) (status 0 = เรียกไม่ถึง)
+async fn call_backup(b: &Backup, key: &str, input: &Value) -> std::result::Result<Value, (u16, Error)> {
+    let fail = |st: u16, m: String| (st, Error::RustError(m));
+    let effort = input.get("reasoning_effort").and_then(Value::as_str).unwrap_or("low").to_string();
+    // ครั้งแรกส่ง reasoning_effort ไปด้วย ถ้าเจ้านั้นไม่รับค่านี้ (400) ลองอีกครั้งแบบไม่ส่ง
+    for effort in [Some(effort.as_str()), None] {
+        let headers = Headers::new();
+        headers.set("Content-Type", "application/json").map_err(|e| (0, e))?;
+        headers.set("Authorization", &format!("Bearer {key}")).map_err(|e| (0, e))?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post).with_headers(headers).with_body(Some(backup_body(b, input, effort).to_string().into()));
+        let req = Request::new_with_init(b.url, &init).map_err(|e| (0, e))?;
+        // จำกัดเวลารอ: ตัวไหนค้าง (เคยเจอค้าง 2 นาที) ให้ตัดทิ้งแล้วไปตัวถัดไป ผู้ใช้จะได้ไม่ต้องรอนาน
+        let fetch = Fetch::Request(req);
+        let send = Box::pin(fetch.send());
+        // Gemini (key ฟรี) ต่อคิวนาน ~20-25 วิ → ให้รอได้ 45 วิ (เจ้าของแอปยอมรอได้) · ตัวอื่น 25 วิ
+        let wait = if matches!(b.think, Think::Gemini) { GEMINI_TIMEOUT_SECS } else { BACKUP_TIMEOUT_SECS };
+        let limit = Box::pin(Delay::from(std::time::Duration::from_secs(wait)));
+        let mut resp = match futures_util::future::select(send, limit).await {
+            futures_util::future::Either::Left((r, _)) => r.map_err(|e| (0, e))?,
+            futures_util::future::Either::Right(_) => {
+                console_error!("backup ai {} timeout", b.name);
+                return Err(fail(TIMEOUT, format!("backup ai {}: timeout", b.name)));
+            }
+        };
+        let status = resp.status_code();
+        let text = resp.text().await.unwrap_or_default();
+        if status == 400 && effort.is_some() && text.contains("reasoning") {
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            // ไม่พิมพ์เนื้อหาคำขอ (มีข้อมูลผู้ใช้) — พิมพ์แค่สถานะกับข้อความ error สั้นๆ
+            let short: String = text.chars().take(200).collect();
+            console_error!("backup ai {} {status}: {short}", b.name);
+            return Err(fail(status, format!("backup ai {} {status}", b.name)));
+        }
+        let out: Value = serde_json::from_str(&text).map_err(|_| fail(status, format!("backup ai {}: bad json", b.name)))?;
+        return backup_reply(b.name, &out).ok_or_else(|| fail(status, format!("backup ai {}: empty reply", b.name)));
+    }
+    Err(fail(400, format!("backup ai {}: rejected", b.name)))
+}
+
+/// วันนี้ตามเวลา UTC (วันเดียวกับที่ Cloudflare รีเซ็ตโควตา)
+fn today_utc() -> String {
+    let ms = Date::now().as_millis() as i64;
+    chrono::DateTime::from_timestamp_millis(ms).map(|d| d.date_naive()).unwrap_or_default().to_string()
+}
+
+/// บันทึกยอดที่ค้างไว้ลงฐานข้อมูล — เรียกท้ายทุกคำขอ (ไม่มีอะไรค้าง = ไม่ทำอะไร, ล้มเหลว = ไม่ทำให้คำตอบพัง)
+pub async fn flush(env: &Env) {
+    let n = PENDING.with(|p| p.replace(0.0));
+    let full = FULL.with(|f| f.replace(false));
+    if n <= 0.0 && !full {
+        return;
+    }
+    let Some(service) = crate::cron::secret(env, "SUPABASE_SERVICE_ROLE_KEY") else { return };
+    let Ok(s) = Supa::from_env(env) else { return };
+    let body = serde_json::json!({
+        "p_day": today_utc(),
+        "p_neurons": (n * 100.0).round() / 100.0,
+        "p_floor": if full { FREE_NEURONS } else { 0.0 },
+    });
+    let url = format!("{}/rest/v1/rpc/ai_usage_add", s.url);
+    let ok = matches!(s.raw(Method::Post, &url, &service, &service, Some(body.to_string()), None).await, Ok((st, _)) if (200..300).contains(&st));
+    if !ok {
+        // เขียนไม่สำเร็จ (เช่น ยังไม่ได้รัน 006_ai_usage.sql) → คืนยอดไว้ลองใหม่คำขอหน้า
+        PENDING.with(|p| p.set(p.get() + n));
+        if full {
+            FULL.with(|f| f.set(true));
+        }
+        console_error!("ai usage not saved");
+    }
+}
+
+/// GET /api/ask/quota → {"used": 6200.5, "limit": 10000, "calls": 14}
+/// used = null ถ้ายังไม่ได้ตั้งค่าที่เก็บยอด (ฝั่งแอปจะซ่อนแถบไว้)
+pub async fn quota(req: Request, ctx: RouteContext<()>) -> Result<Response> {
+    let token = match bearer(&req) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let s = Supa::from_env(&ctx.env)?;
+    if !s.verify_user(&token).await? {
+        return error(401, "session expired");
+    }
+    let backup = has_backup();
+    let unknown = || json_response(200, serde_json::json!({ "used": null, "limit": FREE_NEURONS, "backup": backup }).to_string());
+    let ai = ctx.env.ai("AI")?;
+    let Some(service) = crate::cron::secret(&ctx.env, "SUPABASE_SERVICE_ROLE_KEY") else { return unknown() };
+    // คำขอนี้ไม่ได้ใช้ AI แต่คำขออื่นที่ค้างอยู่ใน isolate เดียวกันอาจยังไม่ถูกบันทึก — บันทึกก่อนอ่าน
+    flush(&ctx.env).await;
+    let url = format!("{}/rest/v1/ai_usage?select=neurons,calls&day=eq.{}", s.url, today_utc());
+    let (st, body) = s.raw(Method::Get, &url, &service, &service, None, None).await?;
+    if !(200..300).contains(&st) {
+        return unknown();
+    }
+    let rows: Vec<Value> = serde_json::from_str(&body).unwrap_or_default();
+    // supabase ส่ง numeric เป็นตัวเลข (หรือข้อความ แล้วแต่เวอร์ชัน) — รับทั้งสองแบบ
+    let num = |k: &str| rows.first().and_then(|r| r.get(k)).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0.0);
+    let used = num("neurons").round();
+    // ถึงเพดานที่ตั้งเอง + มีตัวสำรอง → ลูกหลักพัก (คำขอใหม่ไปตัวสำรองหมดแล้ว)
+    // ไม่มีตัวสำรองและนับว่าเต็ม → ลองเรียกของจริงดูว่ายังใช้ได้ไหม (ลูกแก้วจะได้ไม่หลับทั้งที่ยังใช้ได้)
+    // เพิ่งโดน Cloudflare ปฏิเสธ (เช่น 4006 ที่ไม่ได้แปลว่าโควตาหมด ยอดเลยไม่เต็ม) → ลูกหลักพักอยู่
+    let main = if backup && (used >= SOFT_CAP || cf_known_empty()) {
+        Some("empty")
+    } else if used >= FREE_NEURONS {
+        Some(if main_alive(&ai).await { "ok" } else { "empty" })
+    } else {
+        None
+    };
+    json_response(200, serde_json::json!({ "used": used, "limit": FREE_NEURONS, "calls": num("calls"), "backup": backup, "main": main }).to_string())
+}
+
+/// Workers AI ยังรับคำขอไหม — ถามคำสั้นที่สุด (ราว 0.3 Neurons) แล้วจำผลไว้ 5 นาที
+/// ถ้าเพิ่งโดน 4006 ใน isolate นี้ (ภายใน 30 นาที) ตอบว่าหมดเลยไม่ต้องถาม
+async fn main_alive(ai: &Ai) -> bool {
+    if cf_known_empty() {
+        return false;
+    }
+    let now = Date::now().as_millis() as f64;
+    if let Some((at, ok)) = PROBE.with(Cell::get) {
+        if now - at < 5.0 * 60_000.0 {
+            return ok;
+        }
+    }
+    let input = serde_json::json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1});
+    let r: Result<Value> = ai.run("@cf/meta/llama-4-scout-17b-16e-instruct", input).await;
+    let ok = match &r {
+        Ok(_) => true,
+        Err(e) if is_quota(&e.to_string()) => {
+            CF_EMPTY_AT.with(|c| c.set(Some(Date::now().as_millis() as f64)));
+            false
+        }
+        // error อื่น (ล่มชั่วคราว) ไม่ได้แปลว่าโควตาหมด → ถือว่ายังใช้ได้ ให้ตัวเลขตัดสิน
+        Err(_) => true,
+    };
+    PROBE.with(|p| p.set(Some((now, ok))));
+    ok
+}
+
+/// รูปทดสอบ 96×64: ครึ่งซ้ายสีแดง ครึ่งขวาสีน้ำเงิน
+const TEST_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAcUlEQVR42u3QQREAIBADsQMhFYNwlCAGG31kFexkvWSaOrlVP3sECBAgQIAAAQIkQIAAAQIECBAgAQIECBAgQIAAAUIACBAgQIAAAQIkQIAAAQIECBAgAQIECBAgQIAACRAgQIAAAQIECJAAAQIEqK4PexUCtiIP0q8AAAAASUVORK5CYII=";
+
+/// GET /api/ai/selftest — ลองเรียก AI ทุกตัว (ข้อความ + รูป) แล้วรายงานผล
+/// เปิดใช้ได้เฉพาะช่วงที่ตั้งตัวแปร SELFTEST_UNTIL (เวลา ms) ไว้ตอน deploy และยังไม่ถึงเวลานั้น
+/// นอกช่วงนั้นตอบ 404 เหมือนไม่มีเส้นทางนี้ (กันคนอื่นเรียกมาเปลืองโควตา)
+/// ผลลัพธ์มีแค่สถานะ เวลา และคำตอบสั้นๆ จากคำถามทดสอบตายตัว — ไม่มีข้อมูลผู้ใช้และไม่มี key
+pub async fn selftest(_req: Request, ctx: RouteContext<()>) -> Result<Response> {
+    let now = Date::now().as_millis() as f64;
+    let open = ctx.env.var("SELFTEST_UNTIL").ok().and_then(|v| v.to_string().parse::<f64>().ok()).is_some_and(|until| now < until);
+    if !open {
+        return error(404, "not found");
+    }
+    let text_q = serde_json::json!({"messages": [{"role": "user", "content": "ตอบสั้นๆ เป็นภาษาไทยคำเดียว: 2+3 เท่ากับเท่าไร"}], "max_tokens": 60, "temperature": 0.0});
+    let image_q = serde_json::json!({"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "What are the two colors in this image, left then right? Answer in 3 words or fewer."},
+        {"type": "image_url", "image_url": {"url": TEST_PNG}}
+    ]}], "max_tokens": 60, "temperature": 0.0});
+    let short = |v: &Result<Value>| match v {
+        Ok(v) => v.get("response").map(|r| r.as_str().map(str::to_string).unwrap_or_else(|| r.to_string())).unwrap_or_default().chars().take(80).collect::<String>(),
+        Err(e) => e.to_string().chars().take(160).collect(),
+    };
+    let timed = |f: std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>>>>| async move {
+        let t = Date::now().as_millis();
+        let r = f.await;
+        (r, Date::now().as_millis() - t)
+    };
+    let mut rows = vec![];
+    // Workers AI (ตัวหลัก) — เรียกตรง ไม่ผ่านตัวสำรอง
+    let ai = ctx.env.ai("AI")?;
+    let (r, ms) = timed(Box::pin(ai.run("@cf/meta/llama-4-scout-17b-16e-instruct", text_q.clone()))).await;
+    rows.push(serde_json::json!({"name": "cloudflare", "model": "@cf/meta/llama-4-scout-17b-16e-instruct", "text": {"ok": r.is_ok(), "ms": ms, "reply": short(&r)}}));
+    // ตัวสำรองทุกตัวที่ตั้ง key ไว้ (เรียกพร้อมกัน)
+    let list = BACKUPS.with(|v| v.borrow().clone());
+    let jobs = list.iter().map(|(b, key)| {
+        let (tq, iq) = (text_q.clone(), image_q.clone());
+        async move {
+            let call = |q: Value| async move { call_backup(b, key, &q).await.map_err(|(st, e)| Error::RustError(format!("{st} {e}"))) };
+            let (t, tms) = timed(Box::pin(call(tq))).await;
+            let img = if b.vision { Some(timed(Box::pin(call(iq))).await) } else { None };
+            let mut row = serde_json::json!({"name": b.name, "model": b.model, "text": {"ok": t.is_ok(), "ms": tms, "reply": short(&t)}});
+            if let Some((i, ims)) = img {
+                row["image"] = serde_json::json!({"ok": i.is_ok(), "ms": ims, "reply": short(&i)});
+            }
+            row
+        }
+    });
+    rows.extend(futures_util::future::join_all(jobs).await);
+    let missing: Vec<&str> = BACKUPS_ORDER.iter().filter(|b| !list.iter().any(|(x, _)| x.name == b.name)).map(|b| b.name).collect();
+    json_response(200, serde_json::json!({"results": rows, "no_key": missing}).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_neurons_from_usage() {
+        // Scout: 1,000 token เข้า + 500 token ออก = 24.545 + 38.6365 ≈ 63.18 neurons
+        let out = serde_json::json!({"response": "x", "usage": {"prompt_tokens": 1000, "completion_tokens": 500}});
+        let n = neurons("@cf/meta/llama-4-scout-17b-16e-instruct", &out);
+        assert!((n - 63.1815).abs() < 0.01, "{n}");
+        // gpt-oss-120b: 2,000 เข้า + 1,000 ออก = 63.636 + 68.182 ≈ 131.82
+        let out = serde_json::json!({"usage": {"input_tokens": 2000, "output_tokens": 1000}});
+        let n = neurons("@cf/openai/gpt-oss-120b", &out);
+        assert!((n - 131.818).abs() < 0.01, "{n}");
+    }
+
+    #[test]
+    fn backup_request_and_reply_shape() {
+        let input = serde_json::json!({"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}], "max_tokens": 300, "temperature": 0.0});
+        let by = |name: &str| BACKUPS_ORDER.iter().find(|b| b.name == name).unwrap();
+        let (g, n) = (by("gemini-hydrogen"), by("nemotron-vl"));
+        assert!(has_image(&input));
+        assert!(!has_image(&serde_json::json!({"messages": [{"role": "user", "content": "hi"}]})));
+        let d = backup_body(&Backup { name: "x", secret: "X", url: "", model: "m", think: Think::Default, vision: false }, &input, Some("low"));
+        assert_eq!(d["max_tokens"], 1324);
+        assert!(d.get("reasoning_effort").is_none() && d.get("chat_template_kwargs").is_none());
+        // ชื่อไม่ซ้ำกัน (ใช้เป็นกุญแจตอนพักตัวที่โดนจำกัด)
+        assert_eq!(BACKUPS_ORDER[0].name, "gemini-hydrogen");
+        // ลำดับทั้งสองสายต้องครบทุกตัว ไม่ตกหล่น ไม่ซ้ำ
+        for order in [&FAST_ORDER, &DEEP_ORDER] {
+            let mut o: Vec<_> = order.to_vec();
+            o.sort();
+            let mut all: Vec<_> = BACKUPS_ORDER.iter().map(|b| b.name).collect();
+            all.sort();
+            assert_eq!(o, all);
+        }
+        let q = backup_body(by("groq-gpt-oss"), &input, None);
+        assert_eq!((q["max_tokens"].as_u64(), q["reasoning_effort"].as_str()), (Some(1324), Some("low")));
+        // OpenRouter: ต้องเป็นตัวฟรีเท่านั้น (ไม่มีวันเรียกรุ่นที่คิดเงิน)
+        for b in BACKUPS_ORDER.iter().filter(|b| b.url == OPENROUTER_URL) {
+            assert!(b.model == "openrouter/free" || b.model.ends_with(":free"), "{}", b.model);
+        }
+        let mut names: Vec<_> = BACKUPS_ORDER.iter().map(|b| b.name).collect();
+        names.dedup();
+        assert_eq!(names.len(), BACKUPS_ORDER.len());
+        let b = backup_body(g, &input, Some("low"));
+        assert_eq!(b["model"], "gemini-4-hydrogen");
+        assert_eq!(b["max_tokens"], 2348);
+        assert_eq!(b["reasoning_effort"], "low");
+        assert_eq!(b["messages"], input["messages"]);
+        assert_eq!(backup_body(g, &input, None)["reasoning_effort"], "low");
+        assert_eq!(backup_body(by("gemini-hydrogen"), &input, None)["model"], "gemini-4-hydrogen");
+        let b = backup_body(n, &input, Some("low"));
+        assert_eq!(b["max_tokens"], 300);
+        assert_eq!(b["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(b.get("reasoning_effort").is_none());
+        let out = serde_json::json!({"choices": [{"message": {"content": "  สวัสดีค่ะ "}}], "usage": {"prompt_tokens": 5}});
+        let gemma = |c: &str| serde_json::json!({"choices": [{"message": {"content": c}}]});
+        assert_eq!(backup_reply("gemma", &gemma("<thought>คิดก่อน</thought>\nห้า")).unwrap()["response"], "ห้า");
+        assert!(backup_reply("gemma", &gemma("<thought>* Input: 2+3 ...")).is_none());
+        assert_eq!(backup_reply("glm", &gemma("<think>x</think>ok")).unwrap()["response"], "ok");
+        let r = backup_reply("gemini", &out).unwrap();
+        assert_eq!((r["response"].as_str(), r["provider"].as_str()), (Some("สวัสดีค่ะ"), Some("gemini")));
+        let out = serde_json::json!({"choices": [{"message": {"content": "<think>hmm</think>\nตอบค่ะ"}}]});
+        assert_eq!(backup_reply("nvidia", &out).unwrap()["response"], "ตอบค่ะ");
+        assert!(backup_reply("x", &serde_json::json!({"choices": [{"message": {"content": ""}}]})).is_none());
+        assert!(is_quota("AiError: 4006: you have used up your daily free allocation"));
+        assert!(!is_quota("AiError: 3040: out of capacity"));
+        assert!(is_hard_quota("AiError: 3036: you have used up your daily free allocation"));
+        assert!(!is_hard_quota("AiError: 4006: you have used up your daily free allocation"));
+    }
+
+    #[test]
+    fn missing_or_bad_usage_is_zero() {
+        assert_eq!(neurons("x", &serde_json::json!({"response": "hi"})), 0.0);
+        assert_eq!(neurons("x", &serde_json::json!({"usage": {"prompt_tokens": -5, "completion_tokens": "abc"}})), 0.0);
+    }
+}

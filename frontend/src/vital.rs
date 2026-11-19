@@ -78,13 +78,32 @@ impl Vital {
         }
     }
 
-    /// คำพูดของตัวละครตอนแรงหมด (แทนคำพูดประจำตัว)
-    pub fn plea(self, l: Lang) -> Option<&'static str> {
-        match self {
-            Vital::Fainted => Some(tr(l, "…ไม่มีเงินเหลือเลย หมดแรงแล้ว ช่วยเติมรายรับให้หน่อยนะ…", "…no money left… I've fainted. Please add some income…")),
-            Vital::Weak => Some(tr(l, "เงินใกล้หมดแล้ว… แรงจะไม่ไหวแล้วน้า", "Money's almost gone… I'm running out of strength")),
-            _ => None,
-        }
+    /// คำพูดสำรองตอนแรงหมด (ใช้เมื่อยังไม่มีคำพูดประจำวันจาก AI — ปกติ AI แต่งให้ตามพลังทีมอยู่แล้ว)
+    /// มีหลายประโยค: แต่ละตัวพูดไม่เหมือนกัน และเปลี่ยนทุกวัน (เลือกจาก วันที่ + ชื่อตัวละคร)
+    pub fn plea(self, l: Lang, who: crate::cast::Who) -> Option<&'static str> {
+        const WEAK: [(&str, &str); 6] = [
+            ("เงินใกล้หมดแล้ว… แรงจะไม่ไหวแล้วน้า", "Money's almost gone… I'm running out of strength"),
+            ("ช่วงนี้ขอประหยัดหน่อยนะ ใกล้หมดแรงแล้ว", "Let's go easy for a bit — I'm nearly out of energy"),
+            ("กระปุกเบาลงเยอะเลย… วันนี้ใช้เท่าที่จำเป็นนะ", "The piggy bank feels light… only spend what you need today"),
+            ("ยังไหวอยู่! แต่ถ้าได้รายรับเพิ่มจะดีมากเลย", "Still hanging in there! Some income would help a lot"),
+            ("เหนื่อยนิดหน่อย… พรุ่งนี้ลองใช้น้อยลงด้วยกันนะ", "A bit tired… let's try spending less tomorrow"),
+            ("เงินเหลือน้อยแล้ว อะไรไม่ด่วนรอไว้ก่อนเนอะ", "Money's running low — let's hold off on non-urgent stuff"),
+        ];
+        const FAINTED: [(&str, &str); 4] = [
+            ("…ไม่มีเงินเหลือเลย หมดแรงแล้ว ช่วยเติมรายรับให้หน่อยนะ…", "…no money left… I've fainted. Please add some income…"),
+            ("…กระปุกว่างเปล่า… ขอรายรับมาชุบชีวิตหน่อย…", "…the piggy bank is empty… some income would revive me…"),
+            ("…หมดแรงแล้ว… มีเงินเข้าเมื่อไหร่บอกด้วยนะ…", "…out of energy… tell me when money comes in…"),
+            ("…เป็นลมแป๊บ… เติมรายรับแล้วจะลุกขึ้นมาช่วยต่อ…", "…fainted for a bit… add income and I'll be back to help…"),
+        ];
+        let pool: &[(&str, &str)] = match self {
+            Vital::Fainted => &FAINTED,
+            Vital::Weak => &WEAK,
+            _ => return None,
+        };
+        // วันที่ (YYYY-MM-DD) + ชื่อตัวละคร → เลขสุ่มคงที่ทั้งวัน
+        let seed = format!("{}{}", crate::i18n::today(), who.key()).bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+        let (th, en) = pool[seed as usize % pool.len()];
+        Some(tr(l, th, en))
     }
 }
 
@@ -214,18 +233,18 @@ pub fn TeamHealth() -> impl IntoView {
     let st = use_app();
     let Some(cur) = use_context::<Current>() else { return ().into_any() };
     view! {
-        <div class=move || format!("team-hp hp-{}", cur.0.get().id())>
+        <div class=move || format!("team-hp hp-{}", cur.0.try_get().unwrap_or(Vital::Fine).id())>
             <span class="hp-hearts" aria-hidden="true">
                 {move || {
-                    let n = cur.0.get().hearts();
+                    let n = cur.0.try_get().unwrap_or(Vital::Fine).hearts();
                     (0..5).map(|i| view! { <i class:on={i < n} style=format!("--i:{i}")></i> }).collect_view()
                 }}
             </span>
-            <small>{move || { let l = st.lang.get(); format!("{} {}", tr(l, "พลังทีม:", "Team energy:"), cur.0.get().name(l)) }}</small>
+            <small>{move || { let l = st.lang.get(); format!("{} {}", tr(l, "พลังทีม:", "Team energy:"), cur.0.try_get().unwrap_or(Vital::Fine).name(l)) }}</small>
         </div>
-        <Show when=move || { cur.0.get() <= Vital::Weak }>
+        <Show when=move || { cur.0.try_get().unwrap_or(Vital::Fine) <= Vital::Weak }>
             <div class="revive">
-                <p>{move || if cur.0.get() == Vital::Fainted {
+                <p>{move || if cur.0.try_get().unwrap_or(Vital::Fine) == Vital::Fainted {
                     tr(st.lang.get(), "ทุกตัวหมดแรงเพราะไม่มีเงินในกระปุก จดรายรับเพื่อชุบชีวิตทีม", "The team fainted — there's no money in the bank. Add income to revive them")
                 } else {
                     tr(st.lang.get(), "เงินใกล้หมด ทีมเริ่มไม่ไหวแล้ว", "Money is almost gone — the team is getting weak")

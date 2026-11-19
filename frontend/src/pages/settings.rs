@@ -162,10 +162,26 @@ pub fn SettingsPage() -> impl IntoView {
                     })
                     .collect_view()}
             </div>
+            <h3 class="hand theme-head">{move || tr(st.lang.get(), "ตัวอักษร", "Font")}</h3>
+            <FontPicker/>
+            <h3 class="hand theme-head">{move || tr(st.lang.get(), "ท้องฟ้าหลังการ์ดเงิน", "Sky behind balance")}</h3>
+            <p class="muted small">{move || tr(st.lang.get(), "อากาศเปลี่ยนตามสภาพเงิน (แจ่มใส · มีเมฆ · ฝนตก · รุ้งวันเงินเข้า) สีฟ้าเปลี่ยนตามเวลาจริง",
+                "Weather follows your money (clear · cloudy · rain · rainbow on payday), colours follow the time of day")}</p>
+            <div class="seg">
+                {[(true, "เปิด", "On"), (false, "ปิด", "Off")]
+                    .into_iter()
+                    .map(|(v, th, en)| view! {
+                        <button class:on=move || st.sky.get() == v on:click=move |_| st.set_sky(v)>
+                            {move || tr(st.lang.get(), th, en)}
+                        </button>
+                    })
+                    .collect_view()}
+            </div>
         </div>
 
         <AboutCard/>
         <crate::cast::TeamCard/>
+        <AutoLogCard/>
         <PushCard/>
         <QuickLinkCard/>
 
@@ -251,8 +267,8 @@ fn PushCard() -> impl IntoView {
         <div class="card">
             <h3 class="hand"><span inner_html=icons::svg("bell", 30, "#ffe59a")></span>{move || tr(st.lang.get(), " แจ้งเตือนให้จด", " Daily reminder")}</h3>
             <p class="muted small">{move || tr(st.lang.get(),
-                "ทุก 2 ทุ่ม ถ้าวันนั้นยังไม่ได้จดอะไรเลย หมูจะเด้งเตือนหนึ่งครั้ง (ถ้าจดแล้วจะไม่กวน)",
-                "At 8 pm, if you haven't logged anything that day, Piggy sends one gentle nudge")}</p>
+                "เตือนวันละครั้งตอนที่คุณมักจด (เรียนรู้เอง เริ่มต้น 2 ทุ่ม) ถ้าวันนั้นยังไม่ได้จด หรือน่าจะลืมจดของประจำ — จดครบแล้วจะไม่กวน",
+                "One nudge a day at the time you usually log (learned, 8 pm to start) — only if nothing's logged or a regular looks forgotten")}</p>
             {move || {
                 let l = st.lang.get();
                 match status.get() {
@@ -286,6 +302,54 @@ fn PushCard() -> impl IntoView {
                 }
             }}
         </div>
+    }
+}
+
+/// การ์ด "จดให้เอง": ของประจำที่อนุญาตให้จดอัตโนมัติ (โชว์เฉพาะตอนมี) — แตะเลิกได้ทีละรายการ
+#[component]
+fn AutoLogCard() -> impl IntoView {
+    let st = use_app();
+    move || {
+        let l = st.lang.get();
+        let autos = st.profile.with(|p| p.as_ref().map(|p| p.discipline.auto_log.clone()).unwrap_or_default());
+        if autos.is_empty() {
+            return ().into_any();
+        }
+        let rows = autos.into_iter().map(|a| {
+            let when = if a.weekend { tr(l, "วันหยุด", "days off") } else { tr(l, "วันทำงาน", "workdays") };
+            let label = format!("{} {} · {when}", a.note, crate::i18n::money(a.amount));
+            let key = a.key.clone();
+            let stop = move |_| {
+                let Some(mut p) = st.profile.get_untracked() else { return };
+                p.discipline.auto_log.retain(|x| x.key != key);
+                if !p.discipline.auto_no.contains(&key) {
+                    p.discipline.auto_no.push(key.clone());
+                }
+                spawn_local(async move {
+                    match api::save_profile(st, &p).await {
+                        Ok(saved) => {
+                            st.profile.set(Some(saved));
+                            st.persist_cache();
+                            st.notify(tr(st.lang.get_untracked(), "เลิกจดให้แล้ว", "Stopped"));
+                        }
+                        Err(e) => st.notify(e),
+                    }
+                });
+            };
+            view! {
+                <li class="miss-row">
+                    <span class="miss-name">{label}</span>
+                    <button class="link small" on:click=stop>{tr(l, "เลิก", "Stop")}</button>
+                </li>
+            }
+        }).collect_view();
+        view! {
+            <div class="card">
+                <h3 class="hand">{tr(l, "น้องต่ายจดให้เอง", "Auto-logged regulars")}</h3>
+                <p class="muted small">{tr(l, "จดให้ทุกวันหลังเวลาที่คุณมักซื้อ วันไหนไม่ได้ซื้อ แตะลบที่หน้าแรกได้", "Logged daily after your usual time — remove it on the home screen on days you skip")}</p>
+                <ul class="miss-list">{rows}</ul>
+            </div>
+        }.into_any()
     }
 }
 
@@ -459,6 +523,33 @@ fn AboutCard() -> impl IntoView {
                 </div>
                 <button class="btn inline" on:click=save_income>{move || tr(st.lang.get(), "บันทึก", "Save")}</button>
             </div>
+        </div>
+    }
+}
+
+/// เลือกชุดตัวอักษร: แต่ละปุ่มโชว์ตัวอย่างด้วยฟอนต์ของชุดนั้นจริง (กดแล้วเปลี่ยนทั้งแอปทันที)
+#[component]
+fn FontPicker() -> impl IntoView {
+    let st = use_app();
+    crate::fonts::load_previews();
+    view! {
+        <div class="font-list" role="radiogroup">
+            {crate::fonts::SETS
+                .iter()
+                .map(|f| {
+                    let key = f.key;
+                    view! {
+                        <button type="button" role="radio" class=format!("font-opt fo-{key}")
+                            class:on=move || st.font.get() == key aria-checked=move || (st.font.get() == key).to_string()
+                            on:click=move |_| st.set_font(key)>
+                            <span class="fo-name">{move || tr(st.lang.get(), f.th, f.en)}</span>
+                            <span class="fo-sample">{crate::fonts::SAMPLE}</span>
+                            <span class="fo-note">{move || tr(st.lang.get(), f.note_th, f.note_en)}</span>
+                            <span class="fo-check" aria-hidden="true">"✓"</span>
+                        </button>
+                    }
+                })
+                .collect_view()}
         </div>
     }
 }

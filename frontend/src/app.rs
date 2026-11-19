@@ -22,6 +22,8 @@ pub fn App() -> impl IntoView {
         on_cleanup(move || timer.clear());
     }
     st.set_lang(st.lang.get_untracked());
+    // คำพูดประจำวันของทีม: แต่งใหม่เมื่อสภาพเปลี่ยน (เช่น เพิ่งจดรายการแรกของวัน)
+    crate::lines::watch(st);
 
     // ขั้นตอนเปิดแอป (ทำครั้งเดียว)
     spawn_local(async move {
@@ -134,7 +136,6 @@ fn ErrorView(msg: String) -> impl IntoView {
 
 #[component]
 fn Login() -> impl IntoView {
-    use crate::cast::{sticker, Who};
     let st = use_app();
     let go = move |_| {
         if let Some(cfg) = st.config.get_untracked() {
@@ -153,27 +154,11 @@ fn Login() -> impl IntoView {
             let _ = r.class_list().remove_1("lock-scroll");
         }
     });
-    // ทีมที่ยืนล้อมน้องหมู 4 มุมเวที: (ตัวละคร, คลาสตำแหน่ง) — ตำแหน่งจริงอยู่ใน style.css (.pal-*)
-    const RING: [(Who, &str); 4] = [(Who::Cat, "pal-cat"), (Who::Owl, "pal-owl"), (Who::Rabbit, "pal-rabbit"), (Who::Fox, "pal-fox")];
     view! {
         <div class="center-screen login">
             <div class="login-top"><LangSwitch/></div>
-            // เวที: น้องหมูตรงกลาง ทีมยืนล้อม แล้วโค้ชชิบะวิ่งไล่กระรอกผ่านหน้าเวทีเป็นระยะ
-            // เวที: น้องหมูตรงกลาง + ทีม 4 ตัว — ยืดเต็มที่ว่างที่เหลือ แล้วย่อฉากข้างในให้พอดีเสมอ (container query) → ไม่ล้นจอ
-            <div class="stage" aria-hidden="true">
-                <div class="stage-in">
-                    <i class="stage-floor"></i>
-                    {move || {
-                        let l = st.lang.get();
-                        RING.iter().enumerate().map(|(i, (w, cls))| view! {
-                            <span class=format!("pal {cls}") style=format!("--i:{i}")>
-                                {sticker(*w, l, 100)}
-                            </span>
-                        }).collect_view()
-                    }}
-                    <div class="stage-pig" inner_html=move || crate::mascot::svg(st.lang.get())></div>
-                </div>
-            </div>
+            // หนังสั้น "หนึ่งวันของกระปุก" (ดู film.rs) — ยืดเต็มที่ว่างที่เหลือ แล้วย่อให้พอดีจอเสมอ
+            <div class="stage"><crate::film::Film/></div>
             <div class="login-panel">
                 <h1 class="title login-title">{move || tr(st.lang.get(), "กระปุกจด", "PiggyNote")}</h1>
                 <p class="lead">{move || tr(st.lang.get(),
@@ -217,6 +202,19 @@ fn Main() -> impl IntoView {
         let income = st.txs.with(|t| crate::skin::income_today(t, snap.today));
         crate::skin::Skin::pick(&snap, income)
     })));
+    // จดของประจำให้เอง: เช็กทุกนาทีตามนาฬิกาแอป (ถึงเวลาแล้วยังไม่ได้จด → จดให้)
+    Effect::new(move |_| {
+        st.clock.track();
+        crate::smart::run_autos(st);
+    });
+    // สมองตรวจตัวเอง: จำคำทาย 7 วันข้างหน้าไว้วันละครั้ง แล้วอีก 7 วันค่อยเทียบกับที่ใช้จริง (ดู smart.rs)
+    Effect::new(move |_| {
+        if let Some(m) = st.mind.get() {
+            if m.as_of == st.clock.get_untracked().today {
+                crate::smart::remember_forecast(m.as_of, m.next7.iter().map(|x| x.1).sum());
+            }
+        }
+    });
     view! {
         <header class="top">
             <span class="mood-pig" inner_html=move || icons::svg(pages::snapshot(st).mood_icon(), 42, "#ffc2d1")></span>
@@ -240,7 +238,8 @@ fn Main() -> impl IntoView {
                 }}</span>
             </Show>
             // รูปโปรไฟล์ (ถ้าตั้งไว้) — แตะเพื่อไปหน้าตั้งค่า
-            {move || st.avatar.get().map(|src| view! {
+            // หน้าหลักโชว์รูปในการ์ดเงินคงเหลือแล้ว เลยซ่อนบนแถบหัวเฉพาะหน้านั้น
+            {move || st.avatar.get().filter(|_| st.tab.get() != Tab::Home).map(|src| view! {
                 <button class="avatar" aria-label=move || tr(st.lang.get(), "โปรไฟล์", "Profile") on:click=move |_| st.tab.set(Tab::Settings)>
                     <img src=src alt=""/>
                 </button>
@@ -352,6 +351,7 @@ fn ModalHost() -> impl IntoView {
             let body = match m {
                 Modal::TxDetail(tx) => pages::tx_detail(st, l, tx).into_any(),
                 Modal::Overspend(advice) => pages::overspend_modal(st, l, advice).into_any(),
+                Modal::Payday(split) => pages::payday_modal(st, l, split).into_any(),
                 Modal::ConfirmWipe => view! {
                     <span inner_html=icons::svg("warn", 64, "#ffe59a")></span>
                     <h3>{tr(l, "ลบข้อมูลทั้งหมด?", "Delete everything?")}</h3>
@@ -426,7 +426,7 @@ fn quick_link() -> Option<QuickLink> {
         let note = get.get("note").map(|n| n.trim().chars().take(80).collect::<String>()).filter(|n| !n.is_empty());
         return Some(match amount {
             Some(amount) => QuickLink::Save(NewTx { kind, amount, category, note, date: crate::i18n::today() }),
-            None => QuickLink::Open(Some(crate::state::Prefill { kind, category, amount: None, note })),
+            None => QuickLink::Open(Some(crate::state::Prefill { kind, category, amount: None, note, date: None })),
         });
     }
     match get.get("tab").map(String::as_str) {

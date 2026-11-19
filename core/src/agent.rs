@@ -1,0 +1,563 @@
+//! แม่หมอเหมียวจัดการแอปให้ได้ — "สั่งเป็นภาษาพูด แล้วแมวเตรียมให้ ผู้ใช้กดยืนยัน"
+//!
+//! ขั้นตอน:
+//! 1. AI ตอบเป็นข้อความ + แนบ `<actions>[...]</actions>` (JSON) ถ้าผู้ใช้ขอให้ทำอะไรในแอป
+//! 2. `extract` ดึงรายการออกมา แล้ว `check` ตรวจทุกช่องอย่างเข้ม (ยอดเงิน หมวด วันที่ ความยาวชื่อ)
+//!    อะไรที่ไม่ผ่าน → ทิ้ง ไม่มีทางหลุดไปแก้ข้อมูลจริง
+//! 3. หน้าแอปโชว์การ์ด "แม่หมอเหมียวจะทำ: …" ให้กดยืนยันก่อน **ทุกครั้ง** แล้วค่อยลงมือ
+//!
+//! AI จึงทำได้แค่ "เสนอ" — คนที่กดเปลี่ยนข้อมูลจริงคือผู้ใช้เสมอ
+
+use crate::category;
+use crate::model::{Kind, LoanDir};
+use chrono::{Duration, NaiveDate};
+use serde::{Deserialize, Serialize};
+
+/// หน้าที่แมวเปิดให้ได้
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Screen {
+    Home,
+    Add,
+    Stats,
+    History,
+    Settings,
+    Recurring,
+    Loans,
+    Scan,
+    Habits,
+    Savings,
+    Wishlist,
+}
+
+/// สิ่งที่แมวทำในแอปได้ (ทุกอย่างต้องให้ผู้ใช้กดยืนยันก่อน)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Action {
+    /// จดรายรับ/รายจ่าย
+    AddTx { kind: Kind, amount: f64, category: String, #[serde(default)] note: Option<String>, #[serde(default)] date: Option<NaiveDate> },
+    /// แก้รายการล่าสุดที่จดเอง (ยอด/หมวด/โน้ต)
+    EditLastTx { #[serde(default)] amount: Option<f64>, #[serde(default)] category: Option<String>, #[serde(default)] note: Option<String> },
+    /// ลบรายการล่าสุดที่จดเอง
+    DeleteLastTx,
+    /// ตั้งงบต่อวัน (null = ยกเลิก ให้แอปคิดเอง)
+    SetDailyBudget { amount: Option<f64> },
+    /// ตั้งวันที่อยากให้เงินพอใช้ถึง (null = ยกเลิก)
+    SetGoalDate { date: Option<NaiveDate> },
+    /// ตั้งงบรายเดือนของหมวด (null = ยกเลิก)
+    SetCategoryLimit { category: String, amount: Option<f64> },
+    /// ชื่อเล่นที่ให้แมวเรียก
+    SetNickname { name: String },
+    /// ยืนยันว่าวันนั้นไม่ได้ใช้เงิน
+    NoSpend { date: NaiveDate },
+    /// รายรับ/รายจ่ายประจำทุกเดือน
+    AddRecurring { kind: Kind, name: String, amount: f64, day: u32, category: String },
+    /// รายจ่ายก้อนที่รู้ล่วงหน้า
+    AddPlanned { name: String, amount: f64, date: NaiveDate, #[serde(default)] category: Option<String> },
+    /// ใส่ "พักก่อนซื้อ"
+    AddWish { name: String, price: f64 },
+    /// เป้าออมเงิน
+    AddSavingsGoal { name: String, target: f64, #[serde(default)] deadline: Option<NaiveDate> },
+    /// ยืม/ให้ยืม
+    /// `paid_for` = เขาจ่ายค่าของให้เราแทน (ไม่ได้ให้เงินสด) เช่น "ตัดผม" → จดเป็นรายจ่ายด้วย ยอดเงินจะไม่เพิ่มเอง
+    AddLoan { direction: LoanDir, person: String, amount: f64, #[serde(default)] due: Option<NaiveDate>, #[serde(default)] paid_for: Option<String> },
+    /// รายได้ต่อเดือนโดยประมาณ (ช่วยทำนายช่วงแรก)
+    SetMonthlyIncome { amount: f64 },
+    /// ธีมมืด/สว่าง/ตามเครื่อง
+    SetTheme { theme: String },
+    /// ภาษา th/en
+    SetLang { lang: String },
+    /// เปิดหน้าในแอป (ไม่เปลี่ยนข้อมูล → ไม่ต้องยืนยัน)
+    Open { screen: Screen },
+    // ── จัดการของที่มีอยู่แล้ว: อ้างด้วย ref (รหัสย่อ 8 ตัวแรกของ id ที่อยู่ในข้อมูลที่ส่งให้ AI) ──
+    /// แก้รายการไหนก็ได้ (ใส่เฉพาะช่องที่จะเปลี่ยน)
+    EditTx {
+        #[serde(rename = "ref")]
+        target: String,
+        #[serde(default)] kind: Option<Kind>,
+        #[serde(default)] amount: Option<f64>,
+        #[serde(default)] category: Option<String>,
+        #[serde(default)] note: Option<String>,
+        #[serde(default)] date: Option<NaiveDate>,
+    },
+    /// ลบรายการไหนก็ได้
+    DeleteTx {
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    /// บันทึกการคืนเงินยืม/ให้ยืม (amount null = คืนครบทั้งหมด)
+    RepayLoan {
+        #[serde(rename = "ref")]
+        target: String,
+        #[serde(default)] amount: Option<f64>,
+    },
+    DeleteLoan {
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    /// เลิกรายการประจำ (รายการที่ลงไปแล้วยังอยู่)
+    DeleteRecurring {
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    /// หยอด (+) / ถอน (−) เป้าออม
+    SavingsMove {
+        #[serde(rename = "ref")]
+        target: String,
+        amount: f64,
+    },
+    /// ลบเป้าออม (เงินที่ออมไว้กลับเข้ามือ)
+    DeleteSavingsGoal {
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    /// ตัดสินใจของใน "พักก่อนซื้อ": buy = ซื้อ (จดเป็นรายจ่าย) / false = ไม่ซื้อ
+    DecideWish {
+        #[serde(rename = "ref")]
+        target: String,
+        buy: bool,
+    },
+    /// ลบรายจ่ายล่วงหน้า
+    DeletePlanned {
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    /// ปรับ "เงินในมือตอนนี้" ให้ตรงกับเงินจริง
+    SetBalance { amount: f64 },
+}
+
+/// คำอธิบายให้ AI รู้ว่าสั่งอะไรได้บ้าง (ใส่ใน system prompt)
+pub fn catalog(today: NaiveDate) -> String {
+    let exp: Vec<&str> = category::list(Kind::Expense).iter().map(|c| c.id).collect();
+    let inc: Vec<&str> = category::list(Kind::Income).iter().map(|c| c.id).collect();
+    format!(
+        "APP ACTIONS: when the user asks you to DO something in the app (record, change, set, add, delete, open a screen), \
+reply briefly AND append ONE block at the very end: <actions>[...]</actions> containing a JSON array (max 5) of objects. \
+The app shows each action as a card the user must confirm — so never claim it is already done; say you prepared it for them to confirm. \
+Do not add actions for plain questions. Never invent amounts, dates or names the user did not give (ask instead). Today is {today}. Dates are YYYY-MM-DD (Gregorian). \
+Allowed objects:\n\
+{{\"do\":\"add_tx\",\"kind\":\"expense|income\",\"amount\":N,\"category\":ID,\"note\":\"text|null\",\"date\":\"YYYY-MM-DD|null\"}} — record spending/income (date null = today)\n\
+{{\"do\":\"edit_last_tx\",\"amount\":N|null,\"category\":ID|null,\"note\":\"text|null\"}} — fix the most recent entry\n\
+{{\"do\":\"delete_last_tx\"}}\n\
+{{\"do\":\"set_daily_budget\",\"amount\":N|null}}\n\
+{{\"do\":\"set_goal_date\",\"date\":\"YYYY-MM-DD|null\"}} — the day money must last until\n\
+{{\"do\":\"set_category_limit\",\"category\":ID,\"amount\":N|null}} — monthly limit for a category\n\
+{{\"do\":\"set_nickname\",\"name\":\"text\"}}\n\
+{{\"do\":\"no_spend\",\"date\":\"YYYY-MM-DD\"}} — mark a day with no spending\n\
+{{\"do\":\"add_recurring\",\"kind\":\"expense|income\",\"name\":\"text\",\"amount\":N,\"day\":1-31,\"category\":ID}} — every month\n\
+{{\"do\":\"add_planned\",\"name\":\"text\",\"amount\":N,\"date\":\"YYYY-MM-DD\",\"category\":ID|null}} — a known future expense\n\
+{{\"do\":\"add_wish\",\"name\":\"text\",\"price\":N}} — wait-before-buying list\n\
+{{\"do\":\"add_savings_goal\",\"name\":\"text\",\"target\":N,\"deadline\":\"YYYY-MM-DD|null\"}}\n\
+{{\"do\":\"add_loan\",\"direction\":\"lend|borrow\",\"person\":\"text\",\"amount\":N,\"due\":\"YYYY-MM-DD|null\",\"paid_for\":\"text|null\"}} — lend = they owe me. borrow + paid_for = someone paid FOR something of mine instead of giving me cash (e.g. a friend paid my haircut → paid_for \"ตัดผม\"); the app then also logs it as spending. person = WHO, never the thing bought\n\
+{{\"do\":\"set_monthly_income\",\"amount\":N}}\n\
+{{\"do\":\"set_theme\",\"theme\":\"dark|light|auto\"}}\n\
+{{\"do\":\"set_lang\",\"lang\":\"th|en\"}}\n\
+{{\"do\":\"open\",\"screen\":\"home|add|stats|history|settings|recurring|loans|scan|habits|savings|wishlist\"}}\n\
+To change EXISTING things use its ref from ALL_DATA (the [ref] at the start of LEDGER / RECURRING / LOAN lines; for savings goals, wishlist and planned items use their \"id\"):\n\
+{{\"do\":\"edit_tx\",\"ref\":\"REF\",\"kind\":\"expense|income|null\",\"amount\":N|null,\"category\":ID|null,\"note\":\"text|null\",\"date\":\"YYYY-MM-DD|null\"}} — only the fields to change, others null\n\
+{{\"do\":\"delete_tx\",\"ref\":\"REF\"}}\n\
+{{\"do\":\"repay_loan\",\"ref\":\"REF\",\"amount\":N|null}} — record money paid back (null = fully repaid)\n\
+{{\"do\":\"delete_loan\",\"ref\":\"REF\"}}\n\
+{{\"do\":\"delete_recurring\",\"ref\":\"REF\"}} — stop a monthly item (past entries stay)\n\
+{{\"do\":\"savings_move\",\"ref\":\"REF\",\"amount\":N}} — positive = put money into the goal, negative = take it back out\n\
+{{\"do\":\"delete_savings_goal\",\"ref\":\"REF\"}} — saved money returns to the balance\n\
+{{\"do\":\"decide_wish\",\"ref\":\"REF\",\"buy\":true|false}} — true = bought it (records the expense), false = decided not to buy\n\
+{{\"do\":\"delete_planned\",\"ref\":\"REF\"}}\n\
+{{\"do\":\"set_balance\",\"amount\":N}} — the user says how much money they really have right now; corrects the balance\n\
+Never invent a ref that is not in ALL_DATA. Expense category IDs: {}. Income category IDs: {}.",
+        exp.join(", "),
+        inc.join(", ")
+    )
+}
+
+/// ดึง `<actions>[...]</actions>` ออกจากคำตอบ → (ข้อความที่เหลือ, รายการที่อ่านได้)
+/// อ่านทีละชิ้น ชิ้นไหนผิดรูปแบบก็ข้ามไป ไม่ทำให้ทั้งก้อนพัง
+pub fn extract(text: &str) -> (String, Vec<Action>) {
+    let lower = text.to_lowercase();
+    let Some(start) = lower.find("<actions>") else { return (text.trim().to_string(), vec![]) };
+    let body_start = start + "<actions>".len();
+    let end = lower[body_start..].find("</actions>").map(|i| body_start + i);
+    let body = &text[body_start..end.unwrap_or(text.len())];
+    let rest = format!("{}{}", &text[..start], end.map(|e| &text[e + "</actions>".len()..]).unwrap_or(""));
+    let json = body.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
+    let items: Vec<serde_json::Value> = match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(serde_json::Value::Array(v)) => v,
+        Ok(v @ serde_json::Value::Object(_)) => vec![v],
+        _ => vec![],
+    };
+    let actions = items.into_iter().filter_map(|v| serde_json::from_value::<Action>(v).ok()).take(5).collect();
+    (rest.trim().to_string(), actions)
+}
+
+fn money(v: f64) -> Result<f64, &'static str> {
+    if v.is_finite() && v > 0.0 && v <= 10_000_000.0 { Ok((v * 100.0).round() / 100.0) } else { Err("amount") }
+}
+fn name(s: &str) -> Result<String, &'static str> {
+    let t: String = s.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+    if t.is_empty() { Err("name") } else { Ok(t) }
+}
+fn note(s: Option<String>) -> Option<String> {
+    s.map(|n| n.trim().chars().filter(|c| !c.is_control()).take(80).collect::<String>()).filter(|n| !n.is_empty() && n != "null")
+}
+fn cat(kind: Kind, id: &str) -> String {
+    category::find_or_other(kind, id.trim()).id.to_string()
+}
+fn day_in(d: NaiveDate, today: NaiveDate, past: i64, future: i64) -> Result<NaiveDate, &'static str> {
+    if d >= today - Duration::days(past) && d <= today + Duration::days(future) { Ok(d) } else { Err("date") }
+}
+
+/// ตรวจและจัดรูปให้ปลอดภัย: ยอดต้องเป็นบวกไม่เกิน 10 ล้าน หมวดต้องมีจริง (ไม่งั้น = อื่นๆ)
+/// วันที่ต้องไม่ไกลเกินเหตุ ชื่อสั้นไม่เกิน 60 ตัวอักษร — ไม่ผ่าน = Err (ทิ้งรายการนั้น)
+pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
+    Ok(match a {
+        Action::AddTx { kind, amount, category, note: n, date } => Action::AddTx {
+            kind,
+            amount: money(amount)?,
+            category: cat(kind, &category),
+            note: note(n),
+            date: Some(day_in(date.unwrap_or(today), today, 366, 0)?),
+        },
+        Action::EditLastTx { amount, category, note: n } => {
+            let amount = amount.map(money).transpose()?;
+            let n = note(n);
+            if amount.is_none() && category.is_none() && n.is_none() {
+                return Err("nothing to change");
+            }
+            Action::EditLastTx { amount, category: category.map(|c| c.trim().to_string()), note: n }
+        }
+        Action::DeleteLastTx => Action::DeleteLastTx,
+        Action::SetDailyBudget { amount } => Action::SetDailyBudget { amount: amount.map(money).transpose()? },
+        Action::SetGoalDate { date } => Action::SetGoalDate { date: date.map(|d| day_in(d, today, 0, 730)).transpose()? },
+        Action::SetCategoryLimit { category, amount } => {
+            let c = category::find(Kind::Expense, category.trim()).ok_or("category")?.id.to_string();
+            Action::SetCategoryLimit { category: c, amount: amount.map(money).transpose()? }
+        }
+        Action::SetNickname { name: n } => Action::SetNickname { name: name(&n)?.chars().take(30).collect() },
+        Action::NoSpend { date } => Action::NoSpend { date: day_in(date, today, 120, 0)? },
+        Action::AddRecurring { kind, name: n, amount, day, category } => {
+            if !(1..=31).contains(&day) {
+                return Err("day");
+            }
+            Action::AddRecurring { kind, name: name(&n)?, amount: money(amount)?, day, category: cat(kind, &category) }
+        }
+        Action::AddPlanned { name: n, amount, date, category } => Action::AddPlanned {
+            name: name(&n)?,
+            amount: money(amount)?,
+            date: day_in(date, today, 0, 730)?,
+            category: Some(cat(Kind::Expense, category.as_deref().unwrap_or("other"))),
+        },
+        Action::AddWish { name: n, price } => Action::AddWish { name: name(&n)?, price: money(price)? },
+        Action::AddSavingsGoal { name: n, target, deadline } => Action::AddSavingsGoal {
+            name: name(&n)?,
+            target: money(target)?,
+            deadline: deadline.map(|d| day_in(d, today, 0, 3650)).transpose()?,
+        },
+        Action::AddLoan { direction, person, amount, due, paid_for } => Action::AddLoan {
+            direction,
+            person: name(&person)?,
+            amount: money(amount)?,
+            due: due.map(|d| day_in(d, today, 0, 3650)).transpose()?,
+            // จ่ายแทนกันมีความหมายแค่ตอน "เรายืม" (ให้ยืม = เงินออกจากเราอยู่แล้วไม่ว่าจะให้เงินหรือจ่ายแทน)
+            paid_for: if direction == LoanDir::Borrow { note(paid_for) } else { None },
+        },
+        Action::SetMonthlyIncome { amount } => Action::SetMonthlyIncome { amount: money(amount)? },
+        Action::SetTheme { theme } => {
+            let t = theme.trim().to_lowercase();
+            if !["dark", "light", "auto"].contains(&t.as_str()) {
+                return Err("theme");
+            }
+            Action::SetTheme { theme: t }
+        }
+        Action::SetLang { lang } => {
+            let l = lang.trim().to_lowercase();
+            if l != "th" && l != "en" {
+                return Err("lang");
+            }
+            Action::SetLang { lang: l }
+        }
+        Action::Open { screen } => Action::Open { screen },
+        Action::EditTx { target, kind, amount, category, note: n, date } => {
+            let target = reference(&target)?;
+            let amount = amount.map(money).transpose()?;
+            let date = date.map(|d| day_in(d, today, 3660, 0)).transpose()?;
+            let category = category.map(|c| c.trim().to_string()).filter(|c| !c.is_empty() && c != "null");
+            let n = note(n);
+            if kind.is_none() && amount.is_none() && category.is_none() && n.is_none() && date.is_none() {
+                return Err("nothing to change");
+            }
+            Action::EditTx { target, kind, amount, category, note: n, date }
+        }
+        Action::DeleteTx { target } => Action::DeleteTx { target: reference(&target)? },
+        Action::RepayLoan { target, amount } => Action::RepayLoan { target: reference(&target)?, amount: amount.map(money).transpose()? },
+        Action::DeleteLoan { target } => Action::DeleteLoan { target: reference(&target)? },
+        Action::DeleteRecurring { target } => Action::DeleteRecurring { target: reference(&target)? },
+        Action::SavingsMove { target, amount } => {
+            let a = if amount < 0.0 { -money(-amount)? } else { money(amount)? };
+            Action::SavingsMove { target: reference(&target)?, amount: a }
+        }
+        Action::DeleteSavingsGoal { target } => Action::DeleteSavingsGoal { target: reference(&target)? },
+        Action::DecideWish { target, buy } => Action::DecideWish { target: reference(&target)?, buy },
+        Action::DeletePlanned { target } => Action::DeletePlanned { target: reference(&target)? },
+        Action::SetBalance { amount } => {
+            if !amount.is_finite() || amount.abs() > 10_000_000.0 {
+                return Err("amount");
+            }
+            Action::SetBalance { amount: (amount * 100.0).round() / 100.0 }
+        }
+    })
+}
+
+/// รหัสอ้างอิงที่ AI ส่งมา: ตัวอักษร/ตัวเลข/ขีด 4–40 ตัว (ไม่งั้นทิ้ง)
+fn reference(r: &str) -> Result<String, &'static str> {
+    let r = r.trim().trim_start_matches('#');
+    if (4..=40).contains(&r.chars().count()) && r.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        Ok(r.to_string())
+    } else {
+        Err("ref")
+    }
+}
+
+/// รหัสย่อของสิ่งของในแอป (8 ตัวแรกของ id) — ใช้ใน APP DATA และให้ AI อ้างกลับมา
+pub fn short_ref(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+/// หาของจากรหัสย่อ: ต้องเจอ "ตัวเดียว" เท่านั้น (เจอหลายตัว = ไม่แน่ใจ ไม่ทำ)
+pub fn resolve<'a, T>(items: &'a [T], target: &str, id: impl Fn(&T) -> &str) -> Option<&'a T> {
+    let mut found = items.iter().filter(|x| id(x).starts_with(target) || short_ref(id(x)) == target);
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+impl Action {
+    /// เปลี่ยนข้อมูลไหม (เปิดหน้าเฉยๆ ไม่ต้องยืนยัน)
+    pub fn changes_data(&self) -> bool {
+        !matches!(self, Action::Open { .. })
+    }
+    /// ลบ/แก้ของเดิม → การ์ดสีเตือน
+    pub fn destructive(&self) -> bool {
+        matches!(
+            self,
+            Action::DeleteLastTx
+                | Action::EditLastTx { .. }
+                | Action::EditTx { .. }
+                | Action::DeleteTx { .. }
+                | Action::DeleteLoan { .. }
+                | Action::DeleteRecurring { .. }
+                | Action::DeleteSavingsGoal { .. }
+                | Action::DeletePlanned { .. }
+                | Action::SetBalance { .. }
+        )
+    }
+}
+
+fn baht(v: f64) -> String {
+    let whole = v.trunc() as i64;
+    let s = whole.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    let frac = ((v.abs() - v.abs().trunc()) * 100.0).round() as i64;
+    format!("฿{}{}{}", if v < 0.0 { "-" } else { "" }, out, if frac > 0 { format!(".{frac:02}") } else { String::new() })
+}
+
+fn date_th(d: NaiveDate) -> String {
+    const M: [&str; 12] = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+    format!("{} {}", chrono::Datelike::day(&d), M[chrono::Datelike::month0(&d) as usize])
+}
+
+/// ข้อความบนการ์ดยืนยัน
+pub fn describe(a: &Action, th: bool) -> String {
+    let d = |x: NaiveDate| if th { date_th(x) } else { x.format("%-d %b").to_string() };
+    let c = |k: Kind, id: &str| {
+        let c = category::find_or_other(k, id);
+        if th { c.th.to_string() } else { c.en.to_string() }
+    };
+    match (a, th) {
+        (Action::AddTx { kind, amount, category, note, date }, true) => format!(
+            "จด{} {} หมวด{}{}{}",
+            if *kind == Kind::Income { "รายรับ" } else { "รายจ่าย" },
+            baht(*amount),
+            c(*kind, category),
+            note.as_ref().map(|n| format!(" \"{n}\"")).unwrap_or_default(),
+            date.map(|x| format!(" วันที่ {}", d(x))).unwrap_or_default()
+        ),
+        (Action::AddTx { kind, amount, category, note, date }, false) => format!(
+            "Record {} {} in {}{}{}",
+            if *kind == Kind::Income { "income" } else { "expense" },
+            baht(*amount),
+            c(*kind, category),
+            note.as_ref().map(|n| format!(" \"{n}\"")).unwrap_or_default(),
+            date.map(|x| format!(" on {}", d(x))).unwrap_or_default()
+        ),
+        (Action::EditLastTx { amount, category, note }, th) => {
+            let mut parts = vec![];
+            if let Some(a) = amount { parts.push(if th { format!("ยอดเป็น {}", baht(*a)) } else { format!("amount {}", baht(*a)) }); }
+            if let Some(k) = category { parts.push(if th { format!("หมวดเป็น {}", c(Kind::Expense, k)) } else { format!("category {}", c(Kind::Expense, k)) }); }
+            if let Some(n) = note { parts.push(if th { format!("โน้ตเป็น \"{n}\"") } else { format!("note \"{n}\"") }); }
+            if th { format!("แก้รายการล่าสุด: {}", parts.join(", ")) } else { format!("Edit latest entry: {}", parts.join(", ")) }
+        }
+        (Action::DeleteLastTx, true) => "ลบรายการล่าสุดที่จดไว้".into(),
+        (Action::DeleteLastTx, false) => "Delete the latest entry".into(),
+        (Action::SetDailyBudget { amount: Some(a) }, true) => format!("ตั้งงบวันละ {}", baht(*a)),
+        (Action::SetDailyBudget { amount: None }, true) => "ยกเลิกงบต่อวัน (ให้แอปคิดเอง)".into(),
+        (Action::SetDailyBudget { amount: Some(a) }, false) => format!("Set daily budget to {}", baht(*a)),
+        (Action::SetDailyBudget { amount: None }, false) => "Remove the daily budget".into(),
+        (Action::SetGoalDate { date: Some(x) }, true) => format!("ตั้งเป้าให้เงินพอใช้ถึง {}", d(*x)),
+        (Action::SetGoalDate { date: None }, true) => "ยกเลิกวันเป้าหมาย".into(),
+        (Action::SetGoalDate { date: Some(x) }, false) => format!("Make the money last until {}", d(*x)),
+        (Action::SetGoalDate { date: None }, false) => "Remove the goal date".into(),
+        (Action::SetCategoryLimit { category, amount: Some(a) }, true) => format!("ตั้งงบหมวด{} เดือนละ {}", c(Kind::Expense, category), baht(*a)),
+        (Action::SetCategoryLimit { category, amount: None }, true) => format!("ยกเลิกงบหมวด{}", c(Kind::Expense, category)),
+        (Action::SetCategoryLimit { category, amount: Some(a) }, false) => format!("Limit {} to {}/month", c(Kind::Expense, category), baht(*a)),
+        (Action::SetCategoryLimit { category, amount: None }, false) => format!("Remove the {} limit", c(Kind::Expense, category)),
+        (Action::SetNickname { name }, true) => format!("เปลี่ยนชื่อเล่นเป็น \"{name}\""),
+        (Action::SetNickname { name }, false) => format!("Change nickname to \"{name}\""),
+        (Action::NoSpend { date }, true) => format!("บันทึกว่า {} ไม่ได้ใช้เงิน", d(*date)),
+        (Action::NoSpend { date }, false) => format!("Mark {} as a no-spend day", d(*date)),
+        (Action::AddRecurring { kind, name, amount, day, .. }, true) => format!("ตั้ง{}ประจำ \"{name}\" {} ทุกวันที่ {day}", if *kind == Kind::Income { "รายรับ" } else { "รายจ่าย" }, baht(*amount)),
+        (Action::AddRecurring { kind, name, amount, day, .. }, false) => format!("Add monthly {} \"{name}\" {} on day {day}", if *kind == Kind::Income { "income" } else { "expense" }, baht(*amount)),
+        (Action::AddPlanned { name, amount, date, .. }, true) => format!("เพิ่มรายจ่ายล่วงหน้า \"{name}\" {} วันที่ {}", baht(*amount), d(*date)),
+        (Action::AddPlanned { name, amount, date, .. }, false) => format!("Plan \"{name}\" {} on {}", baht(*amount), d(*date)),
+        (Action::AddWish { name, price }, true) => format!("ใส่ \"{name}\" {} ไว้ในพักก่อนซื้อ", baht(*price)),
+        (Action::AddWish { name, price }, false) => format!("Park \"{name}\" ({}) in the wishlist", baht(*price)),
+        (Action::AddSavingsGoal { name, target, deadline }, true) => format!("ตั้งเป้าออม \"{name}\" {}{}", baht(*target), deadline.map(|x| format!(" ภายใน {}", d(x))).unwrap_or_default()),
+        (Action::AddSavingsGoal { name, target, deadline }, false) => format!("Savings goal \"{name}\" {}{}", baht(*target), deadline.map(|x| format!(" by {}", d(x))).unwrap_or_default()),
+        (Action::AddLoan { direction, person, amount, due, paid_for }, true) => format!("จด{} {} {}{}{}", if *direction == LoanDir::Lend { "ให้ยืม:" } else { "ยืมจาก" }, person, baht(*amount), due.map(|x| format!(" นัดคืน {}", d(x))).unwrap_or_default(), paid_for.as_ref().map(|w| format!(" (เขาจ่ายค่า{w}ให้ → จดเป็นรายจ่ายด้วย)")).unwrap_or_default()),
+        (Action::AddLoan { direction, person, amount, due, paid_for }, false) => format!("{} {} {}{}{}", if *direction == LoanDir::Lend { "Lent to" } else { "Borrowed from" }, person, baht(*amount), due.map(|x| format!(", due {}", d(x))).unwrap_or_default(), paid_for.as_ref().map(|w| format!(" (they paid for {w} → also logged as spending)")).unwrap_or_default()),
+        (Action::SetMonthlyIncome { amount }, true) => format!("ตั้งรายได้ต่อเดือนประมาณ {}", baht(*amount)),
+        (Action::SetMonthlyIncome { amount }, false) => format!("Set monthly income to about {}", baht(*amount)),
+        (Action::SetTheme { theme }, true) => format!("เปลี่ยนธีมเป็น{}", match theme.as_str() { "dark" => "โหมดมืด", "light" => "โหมดสว่าง", _ => "ตามเครื่อง" }),
+        (Action::SetTheme { theme }, false) => format!("Switch to {} theme", theme),
+        (Action::SetLang { lang }, true) => format!("เปลี่ยนภาษาเป็น{}", if lang == "en" { "อังกฤษ" } else { "ไทย" }),
+        (Action::SetLang { lang }, false) => format!("Switch language to {}", if lang == "en" { "English" } else { "Thai" }),
+        (Action::EditTx { kind, amount, category, note, date, .. }, th) => {
+            let mut parts = vec![];
+            if let Some(k) = kind { parts.push(match (k, th) { (Kind::Income, true) => "เป็นรายรับ".to_string(), (Kind::Expense, true) => "เป็นรายจ่าย".into(), (Kind::Income, false) => "make it income".into(), (Kind::Expense, false) => "make it an expense".into() }); }
+            if let Some(a) = amount { parts.push(if th { format!("ยอดเป็น {}", baht(*a)) } else { format!("amount {}", baht(*a)) }); }
+            if let Some(k) = category { let kk = kind.unwrap_or(Kind::Expense); parts.push(if th { format!("หมวดเป็น {}", c(kk, k)) } else { format!("category {}", c(kk, k)) }); }
+            if let Some(n) = note { parts.push(if th { format!("โน้ตเป็น \"{n}\"") } else { format!("note \"{n}\"") }); }
+            if let Some(x) = date { parts.push(if th { format!("วันที่เป็น {}", d(*x)) } else { format!("date {}", d(*x)) }); }
+            if th { format!("แก้รายการ: {}", parts.join(", ")) } else { format!("Edit entry: {}", parts.join(", ")) }
+        }
+        (Action::DeleteTx { .. }, true) => "ลบรายการ".into(),
+        (Action::DeleteTx { .. }, false) => "Delete entry".into(),
+        (Action::RepayLoan { amount: Some(a), .. }, true) => format!("บันทึกการคืนเงิน {}", baht(*a)),
+        (Action::RepayLoan { amount: None, .. }, true) => "บันทึกว่าคืนครบแล้ว".into(),
+        (Action::RepayLoan { amount: Some(a), .. }, false) => format!("Record a {} repayment", baht(*a)),
+        (Action::RepayLoan { amount: None, .. }, false) => "Mark as fully repaid".into(),
+        (Action::DeleteLoan { .. }, true) => "ลบรายการยืม/ให้ยืม".into(),
+        (Action::DeleteLoan { .. }, false) => "Delete loan".into(),
+        (Action::DeleteRecurring { .. }, true) => "เลิกรายการประจำ (ที่ลงไปแล้วยังอยู่)".into(),
+        (Action::DeleteRecurring { .. }, false) => "Stop recurring item (past entries stay)".into(),
+        (Action::SavingsMove { amount, .. }, true) if *amount >= 0.0 => format!("หยอดเป้าออม {}", baht(*amount)),
+        (Action::SavingsMove { amount, .. }, true) => format!("ถอนจากเป้าออม {}", baht(-*amount)),
+        (Action::SavingsMove { amount, .. }, false) if *amount >= 0.0 => format!("Add {} to savings goal", baht(*amount)),
+        (Action::SavingsMove { amount, .. }, false) => format!("Take {} out of savings goal", baht(-*amount)),
+        (Action::DeleteSavingsGoal { .. }, true) => "ลบเป้าออม (เงินที่ออมกลับเข้ามือ)".into(),
+        (Action::DeleteSavingsGoal { .. }, false) => "Delete savings goal (money returns to balance)".into(),
+        (Action::DecideWish { buy: true, .. }, true) => "ตัดสินใจซื้อ (จดเป็นรายจ่าย)".into(),
+        (Action::DecideWish { buy: false, .. }, true) => "ตัดสินใจไม่ซื้อ".into(),
+        (Action::DecideWish { buy: true, .. }, false) => "Buy it (records the expense)".into(),
+        (Action::DecideWish { buy: false, .. }, false) => "Decide not to buy".into(),
+        (Action::DeletePlanned { .. }, true) => "ลบรายจ่ายล่วงหน้า".into(),
+        (Action::DeletePlanned { .. }, false) => "Delete planned expense".into(),
+        (Action::SetBalance { amount }, true) => format!("ปรับเงินในมือตอนนี้เป็น {}", baht(*amount)),
+        (Action::SetBalance { amount }, false) => format!("Set money on hand to {}", baht(*amount)),
+        (Action::Open { screen }, th) => {
+            let (t, e) = match screen {
+                Screen::Home => ("หน้าแรก", "Home"),
+                Screen::Add => ("หน้าจด", "Add"),
+                Screen::Stats => ("สถิติ", "Stats"),
+                Screen::History => ("ประวัติ", "History"),
+                Screen::Settings => ("ตั้งค่า", "Settings"),
+                Screen::Recurring => ("รายการประจำ", "Recurring"),
+                Screen::Loans => ("ยืม/ให้ยืม", "Loans"),
+                Screen::Scan => ("สแกนใบเสร็จ", "Scan"),
+                Screen::Habits => ("วินัยการเงิน", "Habits"),
+                Screen::Savings => ("เป้าออม", "Savings"),
+                Screen::Wishlist => ("พักก่อนซื้อ", "Wishlist"),
+            };
+            if th { format!("เปิดหน้า{t}") } else { format!("Open {e}") }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn pulls_actions_out_of_a_reply() {
+        let r = "เตรียมให้แล้วค่ะ กดยืนยันได้เลย\n<actions>[{\"do\":\"set_daily_budget\",\"amount\":150},{\"do\":\"add_tx\",\"kind\":\"expense\",\"amount\":45,\"category\":\"drink\",\"note\":\"ชานม\",\"date\":null},{\"do\":\"hack_the_planet\"}]</actions>";
+        let (text, acts) = extract(r);
+        assert_eq!(text, "เตรียมให้แล้วค่ะ กดยืนยันได้เลย");
+        assert_eq!(acts.len(), 2, "{acts:?}"); // ชิ้นที่ไม่รู้จักถูกทิ้ง
+        assert_eq!(acts[0], Action::SetDailyBudget { amount: Some(150.0) });
+        // ไม่มีบล็อก → ข้อความเดิม ไม่มีงาน
+        assert_eq!(extract("สวัสดีค่ะ"), ("สวัสดีค่ะ".into(), vec![]));
+        // ปิดแท็กไม่ครบก็ยังอ่านได้ และไม่โชว์ JSON ให้ผู้ใช้เห็น
+        let (t, a) = extract("ok <actions>[{\"do\":\"open\",\"screen\":\"wishlist\"}]");
+        assert_eq!((t.as_str(), a.len()), ("ok", 1));
+    }
+
+    #[test]
+    fn checks_every_field_strictly() {
+        let today = d("2026-11-17");
+        // ยอดติดลบ / มหาศาล / วันที่อนาคต → ไม่ผ่าน
+        assert!(check(Action::AddTx { kind: Kind::Expense, amount: -5.0, category: "food".into(), note: None, date: None }, today).is_err());
+        assert!(check(Action::AddTx { kind: Kind::Expense, amount: 1e9, category: "food".into(), note: None, date: None }, today).is_err());
+        assert!(check(Action::AddTx { kind: Kind::Expense, amount: 50.0, category: "food".into(), note: None, date: Some(d("2026-11-20")) }, today).is_err());
+        // หมวดมั่ว → อื่นๆ, วันที่ว่าง → วันนี้, โน้ตยาวถูกตัด
+        let ok = check(Action::AddTx { kind: Kind::Expense, amount: 45.456, category: "boba".into(), note: Some("ช".repeat(200)), date: None }, today).unwrap();
+        match ok {
+            Action::AddTx { amount, category, note, date, .. } => {
+                assert_eq!((amount, category.as_str(), date), (45.46, "other", Some(today)));
+                assert_eq!(note.unwrap().chars().count(), 80);
+            }
+            _ => unreachable!(),
+        }
+        assert!(check(Action::AddRecurring { kind: Kind::Income, name: "แม่ให้".into(), amount: 2000.0, day: 40, category: "salary".into() }, today).is_err());
+        assert!(check(Action::SetCategoryLimit { category: "nope".into(), amount: Some(500.0) }, today).is_err());
+        assert!(check(Action::SetTheme { theme: "neon".into() }, today).is_err());
+        assert!(check(Action::EditLastTx { amount: None, category: None, note: None }, today).is_err());
+        assert!(check(Action::SetGoalDate { date: Some(d("2026-11-30")) }, today).is_ok());
+    }
+
+    #[test]
+    fn references_existing_items_safely() {
+        let today = d("2026-11-17");
+        let a: Action = serde_json::from_str(r#"{"do":"delete_tx","ref":"a1b2c3d4"}"#).unwrap();
+        assert_eq!(check(a, today).unwrap(), Action::DeleteTx { target: "a1b2c3d4".into() });
+        // ref แปลกๆ (โค้ด/ช่องว่าง) → ทิ้ง
+        assert!(check(Action::DeleteTx { target: "a1; drop".into() }, today).is_err());
+        assert!(check(Action::EditTx { target: "a1b2c3d4".into(), kind: None, amount: None, category: None, note: None, date: None }, today).is_err());
+        assert!(check(Action::SavingsMove { target: "g1234567".into(), amount: -200.0 }, today).is_ok());
+        assert!(check(Action::SetBalance { amount: 0.0 }, today).is_ok());
+        // หาของจากรหัสย่อ ต้องเจอตัวเดียว
+        let ids = vec!["a1b2c3d4-0000".to_string(), "a1b2ffff-0000".to_string()];
+        assert_eq!(resolve(&ids, "a1b2c3d4", |s| s.as_str()).map(|s| s.as_str()), Some("a1b2c3d4-0000"));
+        assert!(resolve(&ids, "a1b2", |s| s.as_str()).is_none());
+        assert!(Action::DeleteTx { target: "x".into() }.destructive());
+    }
+
+    #[test]
+    fn describes_actions_for_the_confirm_card() {
+        assert_eq!(describe(&Action::SetDailyBudget { amount: Some(150.0) }, true), "ตั้งงบวันละ ฿150");
+        assert_eq!(
+            describe(&Action::AddTx { kind: Kind::Expense, amount: 1250.5, category: "food".into(), note: Some("ชาบู".into()), date: None }, true),
+            "จดรายจ่าย ฿1,250.50 หมวดอาหาร \"ชาบู\""
+        );
+        assert!(!Action::Open { screen: Screen::Stats }.changes_data());
+        assert!(Action::DeleteLastTx.destructive());
+        assert!(catalog(d("2026-11-17")).contains("drink"));
+    }
+}

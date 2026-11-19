@@ -6,12 +6,16 @@
 //! Supabase จึงรู้ว่าใครเรียก และ Row Level Security จะกันไม่ให้เห็นข้อมูลคนอื่น
 
 mod ask;
+mod verify;
+mod context;
+mod write;
 mod avatar;
 mod brain;
 mod cron;
 mod push;
 mod receipt;
 mod supa;
+mod usage;
 
 use piggy_core::model::{validate_loan, validate_recurring, LoanUpdate};
 use piggy_core::{is_uuid, jwt, model, plan, NewLoan, NewRecurring, NewTx, Profile, Recurring};
@@ -88,7 +92,9 @@ struct SyncRequest {
 
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    Router::new()
+    crate::usage::init(&env);
+    let usage_env = env.clone();
+    let response = Router::new()
         // ค่า Supabase สาธารณะ → แก้ใน wrangler.toml ที่เดียว ไม่ต้อง build หน้าเว็บใหม่
         .get("/api/config", |_, ctx| {
             let s = Supa::from_env(&ctx.env)?;
@@ -343,6 +349,14 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         // ───── สแกนใบเสร็จ ─────
         .post_async("/api/ask/interpret", ask::interpret)
         .post_async("/api/ask/chat", ask::chat)
+        // พลังลูกแก้ววันนี้: ใช้โควตา AI ไปเท่าไหร่ (นับเอง เพราะ Cloudflare ไม่บอก)
+        .get_async("/api/ask/quota", usage::quota)
+        // ชุดทดสอบความแม่น — ทำงานเฉพาะเครื่องทดสอบ (EVAL_MODE=1) บนเว็บจริงตอบ 404
+        .post_async("/api/eval/chat", ask::eval)
+        // ทดสอบ AI ทุกตัว — เปิดเฉพาะช่วงเวลาที่ตั้ง SELFTEST_UNTIL ตอน deploy (ดู usage::selftest)
+        .get_async("/api/ai/selftest", usage::selftest)
+        .post_async("/api/ai/lines", write::lines)
+        .post_async("/api/ai/month", write::month)
         .post_async("/api/receipts/scan", receipt::scan)
         // ───── สมองหมู: สรุปนิสัยการใช้เงินรายสัปดาห์ ─────
         .get_async("/api/brain", brain::list)
@@ -430,22 +444,28 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         })
         .or_else_any_method("/api/*path", |_, _| error(404, "not found"))
         .run(req, env)
-        .await
+        .await;
+    // บันทึกยอด AI ที่ใช้ไปในคำขอนี้ (ไม่มีอะไรค้าง = ไม่ทำอะไร)
+    usage::flush(&usage_env).await;
+    response
 }
 
 /// ทำงานตาม [triggers] ใน wrangler.toml
-///   "0 1 * * *"  = 08:00 น. เวลาไทย → อีเมลเตือนนัดคืนเงิน
-///   "0 13 * * *" = 20:00 น. เวลาไทย → แจ้งเตือนให้จด ถ้าวันนี้ยังไม่ได้จด
+///   "0 1 * * *" = 08:00 น. เวลาไทย → อีเมลเตือนนัดคืนเงิน + คัมภีร์ประจำสัปดาห์ (วันเสาร์)
+///   "0 * * * *" = ทุกชั่วโมง → แจ้งเตือนให้จด ตามเวลาที่แต่ละคนมักจด (cron::smart_push)
 #[event(scheduled)]
 async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
-    let r = if event.cron() == "0 13 * * *" { cron::evening_push(&env).await } else { cron::run(&env).await };
+    crate::usage::init(&env);
+    let daily = event.cron() == "0 1 * * *";
+    let r = if daily { cron::run(&env).await } else { cron::smart_push(&env).await };
     if let Err(e) = r {
         console_error!("cron failed: {e}");
     }
     // เช้าวันเสาร์: ม้วนคัมภีร์ประจำสัปดาห์ใหม่ให้ทุกคน (ฟังก์ชันเช็กวันเอง วันอื่นไม่ทำอะไร)
-    if event.cron() != "0 13 * * *" {
+    if daily {
         if let Err(e) = brain::weekly_all(&env).await {
             console_error!("brain weekly failed: {e}");
         }
     }
+    usage::flush(&env).await;
 }

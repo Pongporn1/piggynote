@@ -65,3 +65,33 @@ fn tx(id:&str,date:&str,amount:f64,cat:&str,note:&str)->Tx {
     }
     assert!(ask::quick("โอนเงินให้เพื่อน").is_none());
 }
+
+#[test]
+fn reads_purchase_amount_only_when_clear() {
+    use piggy_core::ask::purchase_amount;
+    assert_eq!(purchase_amount("ถ้าซื้อรองเท้า 1,500 บาทวันนี้ จะพอไหม"), Some(1500.0));
+    assert_eq!(purchase_amount("ซื้อหูฟัง 2.5k ไหวไหม"), Some(2500.0));
+    assert_eq!(purchase_amount("อยากซื้อมือถือ 2หมื่น ได้ไหม"), Some(20000.0));
+    assert_eq!(purchase_amount("Can I afford a 799 baht game?"), Some(799.0));
+    assert_eq!(purchase_amount("อยากกินชาบูราคา699บาทอะ"), Some(699.0));
+    assert_eq!(purchase_amount("อยากได้หูฟัง 1,200 บาท"), Some(1200.0));
+    // พูดถึงของที่อยากได้ แต่ไม่มีราคา หรือแค่เล่าว่าจ่ายไปแล้ว → ไม่ใช่คำถามซื้อ
+    assert_eq!(purchase_amount("อยากกินชาบูจัง"), None);
+    assert_eq!(purchase_amount("เมื่อวานกินชาบู 699 บาท"), None);
+    // ไม่ชัด → ไม่เดา
+    assert_eq!(purchase_amount("ซื้อรองเท้าดีไหม"), None);
+    assert_eq!(purchase_amount("ซื้อ 2 คู่ คู่ละ 500 พอไหม"), None);
+    assert_eq!(purchase_amount("ถ้าลดรายจ่ายวันละ 20 บาท เงินจะพอถึงวันไหน?"), None);
+    assert_eq!(purchase_amount("เดือนนี้ใช้ไป 3000 แล้วเหรอ"), None);
+}
+
+#[test]
+fn reads_spending_rate_questions() {
+    use piggy_core::ask::spend_rate;
+    assert_eq!(spend_rate("ถ้าใช้วันละ150จะอยู่ได้ถึงวันไหน"), Some(150.0));
+    assert_eq!(spend_rate("ใช้วันละ 1,200 บาท พอถึงสิ้นเดือนไหม"), Some(1200.0));
+    assert_eq!(spend_rate("If I spend 200 a day, how long will it last?"), Some(200.0));
+    // ลด/ประหยัด = คนละคำถาม, ไม่ได้ถามว่าอยู่ได้ถึงไหน = ไม่ใช่
+    assert_eq!(spend_rate("ถ้าลดรายจ่ายวันละ 20 บาท เงินจะพอถึงวันไหน?"), None);
+    assert_eq!(spend_rate("เมื่อวานใช้วันละ 300"), None);
+}

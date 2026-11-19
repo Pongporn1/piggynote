@@ -1,0 +1,378 @@
+{
+  "summary": {
+    "total": "10/14",
+    "by_category": {
+      "natural": "10/14"
+    },
+    "answers_with_made_up_money_before_guard": "0/14",
+    "made_up_money_left_after_retry_removed": "0/14",
+    "avg_seconds": "10.7"
+  },
+  "results": [
+    {
+      "i": 47,
+      "r": 0,
+      "cat": "natural",
+      "q": "ขอบคุณนะ",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3630,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "ไม่เป็นไรค่ะ คุณบอน ดื่มอย่างมีสติบ้างก็ดีนะ เหมียว",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 48,
+      "r": 0,
+      "cat": "natural",
+      "q": "โอเค งั้นพรุ่งนี้งดก่อน",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3428,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "ดีเลยคุณบอน! **พรุ่งนี้** จะตั้งเป็นวัน **งดจ่าย** แล้วนะ 🐾",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 49,
+      "r": 0,
+      "cat": "natural",
+      "q": "แล้วอาทิตย์นี้ล่ะ",
+      "soft": false,
+      "pass": false,
+      "fail": [
+        "ขึ้นต้นซ้ำเดิม: \"คุณบอน อาทิต\""
+      ],
+      "ms": 11407,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "คุณบอน อาทิตย์นี้ใช้จ่ายไป **130 บาท** ค่ะ  \n- **อาหาร** 85 บาท  \n- **เครื่องดื่ม** 45 บาท  \n\nดูแล้วสบายดีเลยนะ ถ้าต้องการตั้งเป้าหมายลดเครื่องดื่มก็บอกมาได้เลย 😊",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 50,
+      "r": 0,
+      "cat": "natural",
+      "q": "เดือนนี้ใช้เงินเยอะไปไหม",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 4009,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "proud",
+          "text": "คุณบอน ใช้เงินเดือนนี้ **1,344 บาทจากรายได้ 3,000 บาท** (≈ 45 % ของรายได้) ถือว่า **อยู่ในระดับดี** ยังเหลือเงินเพื่อออมและจ่ายบิลได้เลยค่ะ  \n**ช้อปปิ้งเป็นรายการใหญ่สุด 459 บาท**, **บิลค่าเน็ต 299 บาท**, **เครื่องดื่ม 280 บาท**, **อาหาร 185 บาท** – ถ้าลดการซื้อของไม่จำเป็นหรือชานมบ้าง จะช่วยเพิ่มเงินออมได้เร็วขึ้นนะ 🐾",
+          "who": "cat"
+        },
+        {
+          "mood": "happy",
+          "text": "ลองเพิ่ม **เงินออมเป้าหมายหูฟัง** ให้เต็ม 400 บาทเร็ว ๆ นี้ จะทำให้เงินเหลือใช้ต่อเดือนมากขึ้นและใกล้เป้าหมายเร็วขึ้นค่ะ!",
+          "who": "squirrel"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 51,
+      "r": 0,
+      "cat": "natural",
+      "q": "เบื่อจัง เงินไม่พอใช้เลย",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 12921,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "sad",
+          "text": "**คุณบอน** ค่ะ เข้าใจเลยว่าเงินไม่พอทำให้รู้สึกเบื่อและเครียดแค่ไหน **เงินในมือตอนนี้ 4,722 บาท** ยังพอใช้ได้จน **20 ธันวาคม 2026** ตามการคาดการณ์ของแอปนะคะ 😊  \n\nลองดู **งบประมาณวันนี้ 150 บาท** ที่เหลืออยู่เต็มเลย — พอจะทำอาหารที่บ้านหรือดื่มน้ำเย็นแทนชานมได้บ้างไหมคะ? การลด **ค่าเครื่องดื่ม** เล็กน้อย (เดือนนี้ใช้ **415 บาท** มากกว่าขีดจำกัด 400 บาท) จะช่วยให้เหลือเงินไปออม **เป้าหมายหูฟัง 400 บาท** มากขึ้นเลยค่ะ  \n\nถ้าต้องการวางแผนใหม่หรือปรับขีดจำกัดหมวดใด‑หมวดหนึ่ง บอกมานะคะ เราจะจัดการให้พร้อม!",
+          "who": "cat"
+        },
+        {
+          "mood": "happy",
+          "text": "อย่าลืม **ทำสตรีกการใช้จ่ายต่อเนื่อง** จะทำให้คุณเห็นความก้าวหน้าและรู้สึกดีขึ้นทุกวันค่ะ!",
+          "who": "shiba"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 52,
+      "r": 0,
+      "cat": "natural",
+      "q": "ฮัลโหล",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 7331,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "สวัสดีค่ะ คุณบอน เหมียวมาเพื่อช่วยคุณเรื่องการเงินและดูดวงเศรษฐศาสตร์ของคุณค่ะ มีอะไรที่ต้องการปรึกษาหรือถามบ้างคะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 53,
+      "r": 0,
+      "cat": "natural",
+      "q": "thanks!",
+      "soft": false,
+      "pass": false,
+      "fail": [
+        "มีภาษาไทยปน: คุณบอน"
+      ],
+      "ms": 38191,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "You're welcome, คุณบอน! No problem at all, meow.",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 47,
+      "r": 1,
+      "cat": "natural",
+      "q": "ขอบคุณนะ",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 4695,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "ไม่เป็นไรนะคะ คุณบอน ดื่มอย่างมีสติบ้าง เดี๋ยวบิลหนัก ๆ มาค่ะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 48,
+      "r": 1,
+      "cat": "natural",
+      "q": "โอเค งั้นพรุ่งนี้งดก่อน",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 2492,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "proud",
+          "text": "ดีเลยค่ะ **พรุ่งนี้งดชานม** จะทำให้กระเป๋าอิ่มขึ้นอีกหน่อยนะ 🐾 **ทำสำเร็จ** แล้ว",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 49,
+      "r": 1,
+      "cat": "natural",
+      "q": "แล้วอาทิตย์นี้ล่ะ",
+      "soft": false,
+      "pass": false,
+      "fail": [
+        "ขึ้นต้นซ้ำเดิม: \"คุณบอน อาทิต\""
+      ],
+      "ms": 2459,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "คุณบอน อาทิตย์นี้ใช้จ่าย **130 บาท** ค่ะ  \n- **อาหาร 85 บาท**  \n- **ชานม 45 บาท**  \n\nเหมียวเห็นว่าใช้จ่ายค่อนข้างสมดุลนะ 🍵",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 50,
+      "r": 1,
+      "cat": "natural",
+      "q": "เดือนนี้ใช้เงินเยอะไปไหม",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 6399,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "proud",
+          "text": "ใช่ค่ะ **เดือนนี้ใช้เงิน 1,344 บาท** จาก **รายได้ 3,000 บาท** ทำให้คุณยังเหลือ **1,656 บาท** อยู่ในกระเป๋า 🎉 และยังมากกว่า **ประมาณ 60 บาทต่อวัน** ที่คาดไว้เลยนะคะ **ยังอยู่ในงบดีเลย**",
+          "who": "cat"
+        },
+        {
+          "mood": "happy",
+          "text": "โฮ่ง! คงไว้ซึ่งความสม่ำเสมอ อย่าลืมตรวจสอบ **งบวันนี้ 150 บาท** อีกครั้งนะ!",
+          "who": "shiba"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 51,
+      "r": 1,
+      "cat": "natural",
+      "q": "เบื่อจัง เงินไม่พอใช้เลย",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 7860,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เข้าใจความรู้สึกนะคะ **เงินไม่พอใช้** ทำให้เครียดได้ง่ายเลย 😿 ตอนนี้คุณมี **4,722 บาท** อยู่ในมือและ **วันนี้เหลือ 150 บาท** ให้ใช้ได้ตาม **งบวันนี้** แล้วคาดว่าเงินจะพอใช้ได้จนถึง **2026‑12‑20** นะคะ  \n\nลอง **ลดการซื้อชานม** หรือกำหนด **วันหยุดเงิน** สักวันในสัปดาห์ เพื่อให้มีบัฟเฟอร์และไม่ต้องกังวลกับค่าใช้จ่ายประจำวันค่ะ",
+          "who": "cat"
+        },
+        {
+          "mood": "happy",
+          "text": "โฮ่ง! ลองตั้ง **วันไม่มีจ่าย** 1–2 วันต่อสัปดาห์ ดูจะช่วยให้เงินอุ่นขึ้นได้นะ!",
+          "who": "shiba"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 52,
+      "r": 1,
+      "cat": "natural",
+      "q": "ฮัลโหล",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 19189,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "สวัสดีค่ะ คุณบอน เหมียวมาเพื่อช่วยคุณเรื่องการเงินและเป็นเพื่อนคู่คิดที่ดีของคุณนะคะ มีอะไรที่ต้องการปรึกษาหรือถามบ้างคะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 53,
+      "r": 1,
+      "cat": "natural",
+      "q": "thanks!",
+      "soft": false,
+      "pass": false,
+      "fail": [
+        "ยาวเกินจังหวะ (262 ตัวอักษร)",
+        "มีภาษาไทยปน: คุณบอน"
+      ],
+      "ms": 25950,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "You're welcome, คุณบอน! \n\nLet me break it down for you:\n\n* -35 baht on food (ก๋วยเตี๋ยวหอ4)\n* -50 baht on food (ข้าวมันไก่)\n* -45 baht on drink (ชานม)\n\nThat's a total of 130 baht. Not bad!\n\nBy the way, you're still doing great with your daily budget. Keep it up!",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    }
+  ]
+}

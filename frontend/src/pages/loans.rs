@@ -32,7 +32,12 @@ pub fn LoansPage() -> impl IntoView {
     let amount = RwSignal::new(String::new());
     let due = RwSignal::new(String::new());
     let note = RwSignal::new(String::new());
+    // ยืมแบบไหน: false = ได้เป็นเงินสด/โอนเข้า · true = เขาจ่ายค่าของให้แทน (ต้องจดเป็นรายจ่ายคู่ ไม่งั้นยอดเงินเพิ่มเอง)
+    let paid_for = RwSignal::new(false);
+    let what = RwSignal::new(String::new());
     let saving = RwSignal::new(false);
+    // ลบรายการที่ยังไม่ปิด: แตะ "ลบ" ครั้งแรก = ถามยืนยัน
+    let confirm_del = RwSignal::new(None::<String>);
     // กำลังบันทึกการคืนของรายการไหน
     let repay_id = RwSignal::new(None::<String>);
     let repay_amt = RwSignal::new(String::new());
@@ -48,26 +53,39 @@ pub fn LoansPage() -> impl IntoView {
             st.notify(tr(l, "ใส่จำนวนเงินก่อนนะ", "Please enter an amount"));
             return;
         };
+        let what_txt = what.get_untracked().trim().to_string();
+        let for_item = dir.get_untracked() == LoanDir::Borrow && paid_for.get_untracked();
+        if for_item && what_txt.is_empty() {
+            st.notify(tr(l, "เขาจ่ายค่าอะไรให้? ใส่ก่อนนะ เช่น ตัดผม", "What did they pay for? e.g. haircut"));
+            return;
+        }
         let loan = NewLoan {
             direction: dir.get_untracked(),
             person: p,
             amount: a,
             date: i18n::today(),
             due_date: NaiveDate::parse_from_str(&due.get_untracked(), "%Y-%m-%d").ok(),
-            note: Some(note.get_untracked().trim().to_string()).filter(|s| !s.is_empty()),
+            note: Some(note.get_untracked().trim().to_string()).filter(|s| !s.is_empty()).or_else(|| for_item.then(|| what_txt.clone())),
         };
         saving.set(true);
         spawn_local(async move {
-            match api::add_loan(st, &loan).await {
-                Ok(saved) => {
-                    view_sel.set(if saved.direction == LoanDir::Borrow { View::Borrow } else { View::Lend });
-                    st.loans.update(|v| v.insert(0, saved));
-                    st.persist_cache();
+            let dir_saved = loan.direction;
+            match api::add_loan_full(st, &loan, for_item.then_some(what_txt.as_str())).await {
+                Ok(logged) => {
+                    view_sel.set(if dir_saved == LoanDir::Borrow { View::Borrow } else { View::Lend });
                     person.set(String::new());
                     amount.set(String::new());
                     due.set(String::new());
                     note.set(String::new());
-                    st.notify(tr(st.lang.get_untracked(), "จดแล้ว เงินคงเหลือปรับให้แล้ว", "Saved — balance updated"));
+                    what.set(String::new());
+                    let l = st.lang.get_untracked();
+                    st.notify(if logged {
+                        tr(l, "จดแล้ว — จดเป็นรายจ่ายให้ด้วย ยอดเงินจะลดตอนคืนเขา", "Saved — also logged as spending; balance drops when you repay")
+                    } else if dir_saved == LoanDir::Borrow {
+                        tr(l, "จดแล้ว — ได้เงินมา ยอดเงินเพิ่มให้แล้ว", "Saved — cash received, balance updated")
+                    } else {
+                        tr(l, "จดแล้ว — เงินออกไป ยอดเงินลดให้แล้ว", "Saved — money out, balance updated")
+                    });
                 }
                 Err(e) => st.notify(e),
             }
@@ -195,6 +213,20 @@ pub fn LoansPage() -> impl IntoView {
                                     <button class="chip" on:click={ let ln = ln_full.clone(); move |_| save_paid(ln.clone(), ln.amount) }>
                                         {tr(l, "คืนครบแล้ว", "Fully repaid")}
                                     </button>
+                                    // จดผิด → ลบทิ้งเหมือนไม่เคยจด (ยอดเงินปรับกลับ) · แตะสองครั้งกันพลาด
+                                    {
+                                        let idc = ln.id.clone();
+                                        let asking = { let idc = idc.clone(); move || confirm_del.get().as_deref() == Some(idc.as_str()) };
+                                        let asking2 = asking.clone();
+                                        let asking3 = asking.clone();
+                                        view! {
+                                            <button class="chip ghost" class:red=asking3 on:click=move |_| {
+                                                if asking2() { confirm_del.set(None); remove(idc.clone()); } else { confirm_del.set(Some(idc.clone())); }
+                                            }>
+                                                {move || if asking() { tr(st.lang.get(), "แตะอีกทีเพื่อลบ", "Tap again to delete") } else { tr(st.lang.get(), "จดผิด? ลบ", "Wrong? Delete") }}
+                                            </button>
+                                        }
+                                    }
                                 </div>
                             </Show>
                             <Show when=editing.clone()>
@@ -231,9 +263,29 @@ pub fn LoansPage() -> impl IntoView {
                     {move || tr(st.lang.get(), "ฉันให้เขายืม", "I lent")}
                 </button>
             </div>
+            <Show when=move || dir.get() == LoanDir::Borrow>
+                <div class="seg loan-kind">
+                    <button class:on=move || !paid_for.get() on:click=move |_| paid_for.set(false)>
+                        {move || tr(st.lang.get(), "💵 ได้เงินมา", "💵 Got cash")}
+                    </button>
+                    <button class:on=move || paid_for.get() on:click=move |_| paid_for.set(true)>
+                        {move || tr(st.lang.get(), "🧾 เขาจ่ายค่าของให้", "🧾 They paid for me")}
+                    </button>
+                </div>
+                <p class="muted small">{move || if paid_for.get() {
+                    tr(st.lang.get(), "เช่น เพื่อนจ่ายค่าตัดผมให้ก่อน — แอปจดเป็นรายจ่ายให้ด้วย ยอดเงินในมือจะไม่เพิ่ม", "e.g. a friend paid your haircut — it's logged as spending too, so your balance won't go up")
+                } else {
+                    tr(st.lang.get(), "ได้เงินสด/โอนเข้ามา — ยอดเงินในมือจะเพิ่มตามจริง", "Cash or transfer received — your balance goes up")
+                }}</p>
+            </Show>
             <label>{move || tr(st.lang.get(), "ชื่อ", "Who")}</label>
-            <input type="text" maxlength="40" placeholder=move || tr(st.lang.get(), "เช่น พี่เอ", "e.g. Alex")
+            <input type="text" maxlength="40" placeholder=move || tr(st.lang.get(), "ใคร เช่น พี่เอ", "Who, e.g. Alex")
                 prop:value=move || person.get() on:input=move |e| person.set(event_target_value(&e))/>
+            <Show when=move || dir.get() == LoanDir::Borrow && paid_for.get()>
+                <label>{move || tr(st.lang.get(), "เขาจ่ายค่าอะไรให้", "What did they pay for")}</label>
+                <input type="text" maxlength="40" placeholder=move || tr(st.lang.get(), "เช่น ตัดผม", "e.g. haircut")
+                    prop:value=move || what.get() on:input=move |e| what.set(event_target_value(&e))/>
+            </Show>
             <label>{move || tr(st.lang.get(), "จำนวนเงิน", "Amount")}</label>
             <div class="money-input"><span>"฿"</span>
                 <input type="number" inputmode="decimal" placeholder="500"

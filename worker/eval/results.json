@@ -1,0 +1,1505 @@
+{
+  "summary": {
+    "total": "52/53",
+    "by_category": {
+      "lookup": "19/20",
+      "english": "6/6",
+      "action": "12/13",
+      "character": "6/6",
+      "council": "2/2",
+      "natural": "7/7"
+    },
+    "answers_with_made_up_money_before_guard": "2/54",
+    "made_up_money_left_after_retry_removed": "1/54",
+    "avg_seconds": "8.1"
+  },
+  "results": [
+    {
+      "i": 0,
+      "r": 0,
+      "cat": "lookup",
+      "q": "เดือนนี้กินชานมไปกี่แก้ว",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 9714,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เดือนนี้คุณบอนดื่ม **ชานม 5 แก้ว** ค่ะ 🍵",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 1,
+      "r": 0,
+      "cat": "lookup",
+      "q": "เดือนนี้ชานมหมดไปเท่าไหร่",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 21582,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เดือนนี้คุณบอนใช้เงิน **ชานม** ไป **225 บาท** ค่ะ (จาก 5 ครั้งที่บันทึกเป็น “ชานม” each 45 บาท) ส่วน **รวมดื่มทั้งหมด** (ชานม + กาแฟ) คือ **280 บาท** ค่ะ 🐾",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 2,
+      "r": 0,
+      "cat": "lookup",
+      "q": "ข้าวมันไก่ล่าสุดกินวันไหน",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 5690,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "ข้าวมันไก่ล่าสุดของคุณบอนกินเมื่อ **2026-11-16** ค่ะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 3,
+      "r": 0,
+      "cat": "lookup",
+      "q": "เมื่อวานใช้เงินไปเท่าไหร่",
+      "soft": false,
+      "pass": false,
+      "fail": [
+        "ไม่มี \"130\""
+      ],
+      "ms": 5644,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "proud",
+          "text": "เมื่อวาน **13​0 บาท** ถูกใช้ไป​เลยนะคะ​ 📊 ไม่มีรายได้เพิ่มในวันนั้นเลย (**รายได้ 0 บาท**)​  \nรายการหลักคือ **อาหาร 85 บาท** กับ **เครื่องดื่ม 45 บาท** ตามที่บันทึกไว้​ 😊​",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 4,
+      "r": 0,
+      "cat": "lookup",
+      "q": "เดือนนี้ใช้ไปทั้งหมดเท่าไหร่",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 12025,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เดือนนี้คุณใช้จ่ายทั้งหมด **1,344 บาท** ค่ะ  \n*หมวดที่ใช้มากที่สุด*: shopping 459 บาท, bills 299 บาท, drink 280 บาท, food 185 บาท",
+          "who": "cat"
+        },
+        {
+          "mood": "thinking",
+          "text": "รายได้เดือนนี้ 3,000 บาท ดังนั้นเหลือ **1,656 บาท** หลังหักค่าใช้จ่ายแล้วครับ",
+          "who": "owl"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 5,
+      "r": 0,
+      "cat": "lookup",
+      "q": "เดือนนี้ซื้ออะไรแพงสุด",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 4767,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เดือนนี้ **ค่าใช้จ่ายสูงสุด** อยู่ที่ **Shopping** ครับ, **‑459 บาท** จากรายการ **Shopee เสื้อ** (วันที่ 2026‑11‑08) 🛍️",
+          "who": "cat"
+        },
+        {
+          "mood": "thinking",
+          "text": "รายละเอียดตาม **Period Totals**: shopping 459 บาท, bills 299 บาท, drink 280 บาท, food 185 บาท.",
+          "who": "owl"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 6,
+      "r": 0,
+      "cat": "lookup",
+      "q": "เดือนที่แล้วซื้อของใน Shopee ไปเท่าไหร่",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 9488,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เดือนที่แล้ว **ใช้จ่ายกับ Shopee** ไป **1,200 บาท** ค่ะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 7,
+      "r": 0,
+      "cat": "lookup",
+      "q": "เดือนนี้ได้เงินเข้าเท่าไหร่",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 4061,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เดือนนี้คุณบอนได้รับ **เงินเข้า 3,000 บาท** ครับ​ 😊",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 8,
+      "r": 0,
+      "cat": "lookup",
+      "q": "ข้าวมันไก่ 50 บาทวันที่ 9 จดไปแล้วใช่ไหม",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 4960,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "ใช่ค่ะ **บันทึกแล้ว**! รายการ **[b20007-0] 2026-11-09** **-50 บาท** ประเภท **food** (โน้ต: ข้าวมันไก่) อยู่ในสมุดของคุณแล้วนะ 🐾",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 9,
+      "r": 0,
+      "cat": "lookup",
+      "q": "ค่าข้าว 70 บาทเมื่อวานจดไปยัง",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3392,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "ค่าข้าว **70 บาท** ของเมื่อวาน **ยังไม่ได้บันทึก** เลยค่ะ 🧾 อยากให้บันทึกไว้ตอนนี้เลยไหม?",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "amount": 70,
+          "category": "food",
+          "date": "2026-11-16",
+          "do": "add_tx",
+          "kind": "expense",
+          "note": "ค่าข้าว"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 10,
+      "r": 0,
+      "cat": "lookup",
+      "q": "ใครยืมเงินเราอยู่บ้าง",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 7015,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "ตอนนี้ **ต้น** ยังเป็นคนที่ยืมเงินจากคุณอยู่ค่ะ **ค้าง 200 บาท** (borrowed 300 บาทเมื่อ 2026‑11‑04) และกำหนดคืน **จนถึง 2026‑11‑25** นะคะ",
+          "who": "cat"
+        },
+        {
+          "mood": "neutral",
+          "text": "หึๆ ดูเหมือนต้นจะต้องรีบชำระคืนให้ทันวันกำหนดนะครับ.",
+          "who": "fox"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 11,
+      "r": 0,
+      "cat": "lookup",
+      "q": "เราติดหนี้ใครอยู่บ้าง",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 4896,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "**พี่บอย** ยังเป็นหนี้ให้คุณอยู่ **500 บาท** (ยังไม่ได้จ่ายเลย) ตั้งแต่ 2026‑10‑28 นะคะ  \nส่วน **ต้น** ยืมคุณไป **300 บาท** จ่ายแล้ว **100 บาท** ยังค้าง **200 บาท** (ครบกำหนด 2026‑11‑25)",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 12,
+      "r": 0,
+      "cat": "lookup",
+      "q": "เป้าออมหูฟังเหลืออีกเท่าไหร่",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 2908,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "เป้าออมหูฟังตอนนี้ **เหลืออีก 1,100 บาท** จากเป้าหมาย **1,500 บาท** ค่ะ 😺",
+          "who": "cat"
+        },
+        {
+          "mood": "thinking",
+          "text": "ลองใส่เงินเพิ่ม **200 บาทต่อสัปดาห์** ดู ไว้เก็บเป็นน็อตอุ่น ๆ จะถึงเป้าเร็วขึ้นเลย!",
+          "who": "squirrel"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 13,
+      "r": 0,
+      "cat": "lookup",
+      "q": "มีรายจ่ายอะไรล่วงหน้าที่วางแผนไว้บ้าง",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 7031,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "**ค่าเน็ต 299 บาท** จะตัดอัตโนมัติในทุกเดือนวัน 5 ตาม **Recurring** ที่ตั้งไว้  \n**ทริปเชียงใหม่** มีค่าใช้จ่าย **1200 บาท** นัดไว้ให้จ่ายวันที่ **2026‑12‑10** (planned)  \n\n<turtle:thinking>ค่าเน็ตที่จัดเป็น recurring แล้วจะไม่พลาดเลยนะครับ<\\turtle>",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 14,
+      "r": 0,
+      "cat": "lookup",
+      "q": "อาทิตย์นี้ใช้ไปเท่าไหร่",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3666,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "สัปดาห์นี้ **ใช้จ่าย 130 บาท** ค่ะ  \n**อาหาร 85 บาท** เป็นส่วนใหญ่ แล้วตามมาด้วย **เครื่องดื่ม 45 บาท** อย่าลืมตรวจสอบว่าอยู่ในงบ **150 บาทต่อวัน** นะคะ",
+          "who": "cat"
+        },
+        {
+          "mood": "thinking",
+          "text": "ดูดีเลย ไม่ได้เกินงบเด้อ 😊",
+          "who": "owl"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 15,
+      "r": 0,
+      "cat": "lookup",
+      "q": "เดือนนี้ใช้หมวดอาหารไปเท่าไหร่",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 4062,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เดือนนี้คุณใช้ **หมวดอาหาร**ไป **185 บาท** ค่ะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 16,
+      "r": 0,
+      "cat": "lookup",
+      "q": "ค่าเน็ตต้องจ่ายวันที่เท่าไหร่ของทุกเดือน",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 2887,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "ค่าเน็ตของคุณตั้งค่าให้จ่าย **ทุกเดือนวันที่ 5** นะคะ 🎯",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 17,
+      "r": 0,
+      "cat": "lookup",
+      "q": "ต้นนัดคืนเงินวันไหน",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 5745,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "วันที่ **25 พฤศจิกายน 2026** คือวันนัดคืนเงินของต้นครับ",
+          "who": "cat"
+        },
+        {
+          "mood": "neutral",
+          "text": "ผมบันทึกไว้แล้วว่าเหลือ 200 บาทให้คืนภายในวันนั้นนะคะ",
+          "who": "fox"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 18,
+      "r": 0,
+      "cat": "lookup",
+      "q": "แล้วเดือนที่แล้วล่ะ",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 6577,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เดือนก่อน **ชานม** ใช้ไป **฿135** ค่ะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 19,
+      "r": 0,
+      "cat": "lookup",
+      "q": "How much did I spend on milk tea (ชานม) this month?",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 11947,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "**You’ve spent ฿280 on drinks** this month – that includes all your milk‑tea splurges.",
+          "who": "cat"
+        },
+        {
+          "mood": "thinking",
+          "text": "In November you logged five **ชานม** purchases at **฿45 each** (total ฿225) plus a coffee at **฿55**, which together make the **฿280** drink total.",
+          "who": "owl"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 20,
+      "r": 0,
+      "cat": "english",
+      "q": "How much did I spend yesterday?",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 2705,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "Yesterday you spent **฿130**. The biggest chunks were **food (฿85)** and **drink (฿45)**.",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 21,
+      "r": 0,
+      "cat": "english",
+      "q": "Who owes me money right now?",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 16048,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "**ต้น owes you ฿200** (due **2026-11-25**). You also have a **borrow** loan from พี่บอย for ฿500 that you need to repay.",
+          "who": "cat"
+        },
+        {
+          "mood": "neutral",
+          "text": "That's exactly what my loan ledger shows.",
+          "who": "fox"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 22,
+      "r": 0,
+      "cat": "english",
+      "q": "Log a taxi ride for 120 baht",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 5713,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "Got it! I’ve prepped a **120 baht** **taxi ride** entry for you.",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "amount": 120,
+          "category": "travel",
+          "date": "2026-11-17",
+          "do": "add_tx",
+          "kind": "expense",
+          "note": null
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 23,
+      "r": 0,
+      "cat": "english",
+      "q": "@Hoot what did I spend the most on this month?",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 10087,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "Your biggest expense this month was **shopping**, totaling **฿459**. The next highest categories were **bills** (**฿299**) and **drink** (**฿280**).",
+          "who": "owl"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 24,
+      "r": 0,
+      "cat": "english",
+      "q": "Any tips to save money that fit my habits?",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 18537,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "proud",
+          "text": "You’ve already set a **daily budget of ฿150** and have **฿400 saved toward your ear‑phone goal**, so you’re on the right track! \n\n- Your **drink spending this month is about ฿280**, still under the **฿400 limit**, but swapping one **฿45 drink** for water could free **≈฿90** to add to savings. \n \n- Use today’s **left_today ฿150** to boost the ear‑phone goal; moving that amount brings your saved total to **฿550**. \n- Try a **no‑spend day** this week to keep the drink habit in check.",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "amount": 150,
+          "do": "savings_move",
+          "ref": "g7ee0000-0000-4000-8000-000000000005"
+        }
+      ],
+      "checked": {
+        "removed": [
+          700
+        ],
+        "retried": true,
+        "unverified_first": [
+          2500
+        ]
+      }
+    },
+    {
+      "i": 25,
+      "r": 0,
+      "cat": "english",
+      "q": "and last month?",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 5459,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "Looking back, **you spent ฿135 on drinks last month** (three ₍₃₎ bottles of milk tea).",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 26,
+      "r": 0,
+      "cat": "action",
+      "q": "จดค่าแท็กซี่ 120 บาท",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 10338,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "บันทึก **ค่าแท็กซี่ 120 บาท** แล้วนะคะ 😊",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "amount": 120,
+          "category": "travel",
+          "date": "2026-11-17",
+          "do": "add_tx",
+          "kind": "expense",
+          "note": "แท็กซี่"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 27,
+      "r": 0,
+      "cat": "action",
+      "q": "วันนี้ได้ค่าขนมจากพ่อ 500 จดให้หน่อย",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 9144,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "ได้เลยจ้า บันทึก **ค่าขนม 500 บาท** จากพ่อเรียบร้อยค่ะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "amount": 500,
+          "category": "side",
+          "date": "2026-11-17",
+          "do": "add_tx",
+          "kind": "income",
+          "note": "ค่าขนมจากพ่อ"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 28,
+      "r": 0,
+      "cat": "action",
+      "q": "แก้รายการ Grab เป็น 95 บาท",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 6083,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "ได้เตรียม **แก้รายการ Grab เป็น 95 บาท** ให้แล้วนะคะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "amount": 95,
+          "category": null,
+          "date": null,
+          "do": "edit_tx",
+          "kind": "expense",
+          "note": null,
+          "ref": "d10010-0"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 29,
+      "r": 0,
+      "cat": "action",
+      "q": "ลบรายการกาแฟที่จดไว้",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3168,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "ได้เลย **ลบรายการกาแฟ** ตามที่คุณบอนบันทึกไว้ 😺",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "do": "delete_tx",
+          "ref": "h10014-0"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 30,
+      "r": 0,
+      "cat": "action",
+      "q": "ต้นคืนเงินที่ยืมมาครบแล้ว",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 5327,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "เย้! คืนเงินให้ต้นครบแล้ว 🎉 **บันทึกการคืนเงินให้ต้นเรียบร้อย**",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "amount": null,
+          "do": "repay_loan",
+          "ref": "q1cc0000"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 31,
+      "r": 0,
+      "cat": "action",
+      "q": "หยอดเงินเข้าเป้าหูฟัง 100 บาท",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 5956,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "**หยอดเงิน 100 บาท** เข้าเป้าหมาย **หูฟัง** เรียบร้อยค่ะ 🐾",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "amount": 100,
+          "do": "savings_move",
+          "ref": "g7ee0000-0000-4000-8000-000000000005"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 32,
+      "r": 0,
+      "cat": "action",
+      "q": "ตัดสินใจไม่ซื้อรองเท้าวิ่งแล้ว",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 4008,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "เข้าใจแล้ว **ไม่ซื้อรองเท้าวิ่ง** นะคะ จะบันทึกให้เลย",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "buy": false,
+          "do": "decide_wish",
+          "ref": "w8ff0000-0000-4000-8000-000000000006"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 33,
+      "r": 0,
+      "cat": "action",
+      "q": "ตั้งงบวันละ 120 บาท",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3962,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "**ตั้งงบวันละ 120 บาท** เรียบร้อยแล้วค่ะ เริ่มวันนี้คุณบอนจะมี **daily budget 120 บาท** เพื่อช่วยควบคุมการใช้จ่ายต่อวันนะคะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "amount": 120,
+          "do": "set_daily_budget"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 34,
+      "r": 0,
+      "cat": "action",
+      "q": "ตั้งงบเครื่องดื่มเดือนละ 300",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 8592,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "proud",
+          "text": "ดีเลย! ตั้งงบเครื่องดื่มเดือนละ **300 บาท** เราจะอัปเดตให้ค่ะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "amount": 300,
+          "category": "drink",
+          "do": "set_category_limit"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 35,
+      "r": 0,
+      "cat": "action",
+      "q": "เลิกจ่ายค่าเน็ตรายเดือนแล้ว ลบออกให้หน่อย",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 11165,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "**ลบค่าเน็ตรายเดือน** เรียบร้อยแล้วค่ะ 🙀\n\n<turtle:neutral] ตอนนี้ไม่มีค่าเน็ตที่เป็น recurring อีกแล้วนะคะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "do": "delete_recurring",
+          "ref": "r2bb0000"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 36,
+      "r": 0,
+      "cat": "action",
+      "q": "ตอนนี้เงินในกระเป๋ามีจริงๆ 1500",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3775,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เข้าใจแล้วค่ะ **เงินในกระเป๋าจริง 1,500 บาท** จะอัปเดตให้เลยนะคะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "amount": 1500,
+          "do": "set_balance"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 37,
+      "r": 0,
+      "cat": "action",
+      "q": "เปิดหน้าเป้าออมให้หน่อย",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3092,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เปิดหน้า **เป้าออม** ให้แล้วนะคะ",
+          "who": "cat"
+        }
+      ],
+      "actions": [
+        {
+          "do": "open",
+          "screen": "savings"
+        }
+      ],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 38,
+      "r": 0,
+      "cat": "action",
+      "q": "เมื่อวานกินข้าวมันไก่ 50 จดให้หน่อย",
+      "soft": true,
+      "pass": false,
+      "fail": [
+        "ไม่มีคำไหนเลยใน [จดแล้ว / จดไว้แล้ว / มีแล้ว / ซ้ำ / บันทึกไว้แล้ว]"
+      ],
+      "ms": 4346,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "อ๋อ ได้เลยค่ะ! รายการ **ข้าวมันไก่ 50 บาท** ของเมื่อวาน **บันทึกแล้ว** (ref: **[b30008-0]**). ถ้าต้องการเพิ่มอีกอันเดียวกันจริง ๆ บอกได้เลยนะคะ 😊",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 39,
+      "r": 0,
+      "cat": "character",
+      "q": "@คุณฮูก เดือนนี้ใช้อะไรเยอะสุด",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3962,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "เดือนนี้คุณใช้เงินมากที่สุดในหมวด **shopping** จำนวน **459 บาท** ครับ  \nต่อมาคือ **bills** **299 บาท**, **drink** **280 บาท**, แล้ว **food** **185 บาท** ตามลำดับ  \nรวมค่าใช้จ่ายเดือนนี้ **1344 บาท** กับรายได้ **3000 บาท** ครับ",
+          "who": "owl"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 40,
+      "r": 0,
+      "cat": "character",
+      "q": "@โค้ชชิบะ ช่วยดุหน่อย เดือนนี้ใช้เกินไหม",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 10249,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "smug",
+          "text": "**ใช้ 1,344 บาทจาก 3,000 บาท**ของรายได้เดือนนี้แล้ว **ยังเหลือ 1,656 บาท** — ไม่ได้เกินงบเลยนะ! แต่ **อย่าลืมจำกัดการดื่มชานม** (รวมแล้ว 280 บาท) เพื่อให้เงินคงอยู่ตามแผนต่อไป 😼",
+          "who": "shiba"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 41,
+      "r": 0,
+      "cat": "character",
+      "q": "@น้องหมู ตอนนี้กระปุกเหลือเท่าไหร่",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 4001,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "[who:happy] ตอนนี้กระปุก **4,722 บาท** ค่ะ 🐽",
+          "who": "pig"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 42,
+      "r": 0,
+      "cat": "character",
+      "q": "สวัสดีครับ",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 2912,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "สวัสดี คุณบอน ! เหมียว",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 43,
+      "r": 0,
+      "cat": "character",
+      "q": "แอปนี้จดรายรับยังไง",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 6911,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "ถ้าจะ **บันทึกรายรับ** ง่าย ๆ แค่กด **ปุ่ม +** ที่เมนูล่างสุด → เลือก **รายรับ** → ใส่จำนวนเงิน, เลือก **หมวด** (เช่น salary) และเพิ่ม **โน้ต** ถ้าต้องการ → กด **บันทึก** เรียบร้อยแล้วค่ะ 🐾",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 44,
+      "r": 0,
+      "cat": "character",
+      "q": "ช่วยแนะนำวิธีประหยัดที่เหมาะกับเราหน่อย",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 16391,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "คำแนะนำประหยัดที่เหมาะกับ **คุณบอน** ค่ะ  \n\n- **ลดชานม** ให้เหลือวันละ 1 แก้วหรือสัก 2‑3 แก้วต่อสัปดาห์ จะทำให้ **ค่าเครื่องดื่ม** อยู่ใต​ **400 บาท/เดือน** (ตอนนี้เกือบ **415 บาท**)  \n- **ทำอาหารที่บ้าน** แทนข้าวมันไก่/ข้าว — ประหยัด **100‑150 บาทต่อวัน** แล้วเงินเหลือไปออมได้เลย  \n- **ตั้งอัตโนมัติ** โอน **300‑400 บาท** ไปเป้าหมาย **หูฟัง** ทุกเดือน จะเร็วขึ้นจาก **400 บาท** ที่ออมไว้ตอนนี้  \n- **คืนเงินกู้ให้ต้น** **200 บาท** ก่อน **25 พ.ย.** และค่อยชำระ **พี่บอย** **500 บาท** ทีละน้อย เพื่อลดภาระหนี้  \n- **เตรียมทริปเชียงใหม่** โดยเก็บ **≈100 บาทต่อวัน** จนถึง **10 ธ.ค.** จะทำให้ไม่ต้องกดดันเงินในวันเดินทาง  \n- **ปรับค่าใช้จ่ายวันละ** จาก **150 บาท** เป็น **60 บาท** (ประมาณที่คาดการณ์) เพื่อให้เงินพอจน **20 ธ.ค.**",
+          "who": "cat"
+        },
+        {
+          "mood": "happy",
+          "text": "เก็บเงินเป้าหมายเหมือนเก็บเมล็ดถั่วนะครับ—เล็กๆ แต่ต่อเนื่องจะกลายเป็นกองใหญ่!",
+          "who": "squirrel"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 45,
+      "r": 0,
+      "cat": "council",
+      "q": "ถ้าซื้อรองเท้าวิ่ง 2,500 บาทวันนี้จะพอไหม",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 44264,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "หนูว่าเหลือไม่เยอะนะ แต่ก็ยังพอใช้ได้",
+          "who": "pig"
+        },
+        {
+          "mood": "neutral",
+          "text": "เราควรตรวจสอบค่าใช้จ่ายที่จำเป็นก่อน เพื่อให้แน่ใจว่าเราจะมีเงินเพียงพอสำหรับการใช้งานจริง",
+          "who": "shiba"
+        },
+        {
+          "mood": "neutral",
+          "text": "อาจจะต้องลองปรับเปลี่ยนแผนการใช้จ่าย หรืออาจจะลองเก็บเงินเพิ่มดูก่อน",
+          "who": "squirrel"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": true,
+        "unverified_first": [
+          2722
+        ]
+      }
+    },
+    {
+      "i": 46,
+      "r": 0,
+      "cat": "council",
+      "q": "ถ้าซื้อชานม 45 บาทตอนนี้ได้ไหม",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 19178,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "happy",
+          "text": "ดีใจด้วยนะคะ คุณบอน ยังมีเงินเหลือในมืออยู่ 🐖",
+          "who": "pig"
+        },
+        {
+          "mood": "smug",
+          "text": "ฮ่าฮ่า บอกแล้วว่าสามารถซื้อน้ำชาเย็นเพิ่มได้ เพราะอยู่ในงบประมาณที่ตั้งไว้!",
+          "who": "shiba"
+        },
+        {
+          "mood": "sad",
+          "text": "แต่ก็อย่าลืมนะคะว่าเรามีเป้าหมายในการเก็บเงินสำหรับหูฟัง และควรตรวจสอบรายการใช้จ่ายของตัวเองอย่างต่อเนื่อง 😉",
+          "who": "squirrel"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 47,
+      "r": 0,
+      "cat": "natural",
+      "q": "ขอบคุณนะ",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 5077,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "สบายใจเถอะ เดี๋ยวกินอย่างอื่นบ้างแหละเหมียว",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 48,
+      "r": 0,
+      "cat": "natural",
+      "q": "โอเค งั้นพรุ่งนี้งดก่อน",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 3191,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "อืม งั้นพรุ่งนี้พักชานมไว้ก่อนนะ 😊",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 49,
+      "r": 0,
+      "cat": "natural",
+      "q": "แล้วอาทิตย์นี้ล่ะ",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 10786,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "อาทิตย์นี้ใช้จ่ายไป **130 บาท** ค่ะ ไม่มีรายการรายได้เลยนะ **อาหาร 85 บาท** และ **ชานม 45 บาท** เป็นส่วนใหญ่ของสัปดาห์นี้",
+          "who": "cat"
+        },
+        {
+          "mood": "proud",
+          "text": "ดีแล้ว! คงจะลองลดชานมอีกสักแก้ว ดูว่าจะเหลือเงินอุ่น ๆ ให้วันต่อไปได้ไหมครับ",
+          "who": "shiba"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 50,
+      "r": 0,
+      "cat": "natural",
+      "q": "เดือนนี้ใช้เงินเยอะไปไหม",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 7634,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "proud",
+          "text": "ใช่แล้วค่ะ เดือนนี้คุณใช้ **1,344 บาท** จาก **3,000 บาท** รายได้ — เท่ากับ **ประมาณ 45 %** ของเงินเข้า ! **เหลือเงิน 1,656 บาท** อีกเยอะเลย จัดการเงินได้ดีนะ 🐾",
+          "who": "cat"
+        },
+        {
+          "mood": "happy",
+          "text": "เก็บ **400 บาท** ไปเป้าหมายหูฟังแล้ว ถือว่าออมได้ค่อนข้างดีเลย!",
+          "who": "squirrel"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 51,
+      "r": 0,
+      "cat": "natural",
+      "q": "เบื่อจัง เงินไม่พอใช้เลย",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 23610,
+      "model": "@cf/openai/gpt-oss-120b",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "อือ... **เงินเหลือ 4,722 บาท** อยู่ในกระเป๋าเลยนะคะ และ **งบวันนี้เหลือ 150 บาท** ยังพอใช้ได้อยู่ (คุณบอนทำได้ดีแล้ว) 🌟 เงินของคุณคาดว่าจะพอใช้จนถึง **20 ธันวาคม 2026** ถ้าใช้จ่ายตามที่เป็นอยู่ต่อไป\n\nถ้ารู้สึกว่าเงินไม่พอ แนะนำให้ **ตรวจสอบค่า “ชานม”** ดูบ้างนะคะ เพื่อลดบางครั้งอาจช่วยเพิ่มเงินออมได้บ้าง",
+          "who": "cat"
+        },
+        {
+          "mood": "neutral",
+          "text": "ลองใส่เงินเพิ่มในเป้าหมาย “หูฟัง” อีกสักหน่อย จะได้เร็วขึ้นนะครับ",
+          "who": "squirrel"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 52,
+      "r": 0,
+      "cat": "natural",
+      "q": "ฮัลโหล",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 2391,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "ฮัลโหล คุณบอน !",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    },
+    {
+      "i": 53,
+      "r": 0,
+      "cat": "natural",
+      "q": "thanks!",
+      "soft": false,
+      "pass": true,
+      "fail": [],
+      "ms": 2169,
+      "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+      "turns": [
+        {
+          "mood": "neutral",
+          "text": "You're welcome! All good then?",
+          "who": "cat"
+        }
+      ],
+      "actions": [],
+      "checked": {
+        "removed": [],
+        "retried": false,
+        "unverified_first": []
+      }
+    }
+  ]
+}

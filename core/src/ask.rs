@@ -56,6 +56,59 @@ pub fn quick(question: &str) -> Option<Intent> {
     }
 }
 
+/// "ถ้าซื้อ X บาท จะพอไหม" — อ่านยอดจากคำถามตรงๆ (ไม่ให้ AI เดาตัวเลข)
+/// ต้องมีคำว่าซื้อ/จ่าย + คำถามว่าพอ/ไหวไหม และมีตัวเลขแค่ตัวเดียว (รับ 1,500 / 1.5k / 2พัน)
+pub fn purchase_amount(question: &str) -> Option<f64> {
+    let q = question.to_lowercase();
+    let buy = ["ซื้อ", "จ่าย", "สอย", "buy", "purchase", "spend", "afford"].iter().any(|k| q.contains(k));
+    // "อยากกินชาบู 699 บาท" / "อยากได้หูฟัง 1,200" — บอกว่าอยากได้ของราคาเท่านี้ ก็ถือเป็นคำถามว่าซื้อได้ไหม
+    let want = ["อยากกิน", "อยากได้", "อยากซื้อ", "อยากไป", "จะกิน", "ไปกิน", "i want", "want to buy", "craving"].iter().any(|k| q.contains(k))
+        && (q.contains("บาท") || q.contains('฿') || q.contains("baht"));
+    let ask = ["พอไหม", "พอมั้ย", "พอป่ะ", "พอรึเปล่า", "พอหรือเปล่า", "ไหวไหม", "ไหวมั้ย", "ได้ไหม", "ได้มั้ย", "ดีไหม", "จะพอ", "afford", "can i", "should i", "enough", "?"].iter().any(|k| q.contains(k));
+    if !(want || (buy && ask)) || q.contains("วันละ") || q.contains("per day") {
+        return None;
+    }
+    let cleaned = q.replace(',', "");
+    let mut nums = vec![];
+    let chars: Vec<char> = cleaned.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') { i += 1; }
+            let mut v: f64 = chars[start..i].iter().collect::<String>().parse().ok()?;
+            let rest: String = chars[i..].iter().take(7).collect::<String>().trim_start().to_string();
+            if rest.starts_with('k') || rest.starts_with("พัน") { v *= 1000.0; }
+            else if rest.starts_with("หมื่น") { v *= 10000.0; }
+            nums.push(v);
+        } else {
+            i += 1;
+        }
+    }
+    (nums.len() == 1 && nums[0] > 0.0 && nums[0] <= 10_000_000.0).then(|| nums[0])
+}
+
+/// "ถ้าใช้วันละ 150 จะอยู่ได้ถึงวันไหน" — อ่านอัตราใช้ต่อวันจากคำถามตรงๆ (คิดเลขในเครื่อง ไม่ให้ AI คิด)
+/// ไม่นับ "ลด/ประหยัดวันละ X" (อันนั้นคือ scenario) และต้องถามว่าพอถึงเมื่อไหร่/กี่วัน
+pub fn spend_rate(question: &str) -> Option<f64> {
+    let q = question.to_lowercase().replace(',', "");
+    if ["ลด", "ประหยัด", "เก็บ", "ออม", "save", "less"].iter().any(|k| q.contains(k)) {
+        return None;
+    }
+    let asks = ["ถึงวันไหน", "ถึงไหน", "อยู่ได้", "พอถึง", "กี่วัน", "พอใช้", "พอไหม", "how long", "until when", "last"].iter().any(|k| q.contains(k));
+    let at = ["วันละ", "per day", "a day", "/day", "ต่อวัน"].iter().filter_map(|k| q.find(k).map(|i| (i, k.len()))).min()?;
+    if !asks {
+        return None;
+    }
+    // ตัวเลขติดหลังคำว่า "วันละ" ("วันละ 150") หรือติดหน้า ("200 a day", "150 บาทต่อวัน")
+    let num = |s: String| s.parse::<f64>().ok().filter(|v| *v > 0.0 && *v <= 1_000_000.0);
+    let tail = q[at.0 + at.1..].trim_start().trim_start_matches('฿').trim_start();
+    let after: String = tail.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let head = q[..at.0].trim_end().trim_end_matches("บาท").trim_end_matches("baht").trim_end();
+    let before: String = head.chars().rev().take_while(|c| c.is_ascii_digit() || *c == '.').collect::<Vec<_>>().into_iter().rev().collect();
+    num(after).or_else(|| num(before))
+}
+
 /// A hypothetical saving must be explicit and unambiguous; never accept a model-invented amount.
 pub fn constrain(intent: Intent, question: &str) -> Intent {
     if !intent.valid() { return Intent::Unsupported; }

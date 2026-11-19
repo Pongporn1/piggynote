@@ -20,6 +20,21 @@
     try {
       var t = localStorage.getItem("piggynote.theme");
       if (t === "\"dark\"" || t === "\"light\"") document.documentElement.setAttribute("data-theme", JSON.parse(t));
+      // ชุดตัวอักษร (ต้องตรงกับ src/fonts.rs): ตั้งก่อนวาด ตัวอักษรจะได้ไม่กระพริบเปลี่ยนแบบ
+      var F = {
+        modern: "family=Anuphan:wght@400;500;600;700&family=Prompt:wght@600",
+        formal: "family=Sarabun:wght@400;500;600;700&family=Noto+Serif+Thai:wght@600",
+        clear: "family=Noto+Sans+Thai:wght@400;500;600;700&family=IBM+Plex+Sans+Thai:wght@600",
+        round: "family=Mitr:wght@300;400;500;600"
+      };
+      var f = JSON.parse(localStorage.getItem("piggynote.font") || "null");
+      if (F[f]) {
+        document.documentElement.setAttribute("data-font", f);
+        var l = document.createElement("link");
+        l.id = "font-" + f; l.rel = "stylesheet";
+        l.href = "https://fonts.googleapis.com/css2?" + F[f] + "&display=swap";
+        document.head.appendChild(l);
+      }
     } catch (e) {}
     // iPhone: กันการถ่างสองนิ้วซูม (แตะสองครั้งซูมกันด้วย CSS touch-action ใน style.css)
     ["gesturestart", "gesturechange", "gestureend"].forEach(function (n) {

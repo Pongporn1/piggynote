@@ -23,6 +23,8 @@ pub fn HistoryPage() -> impl IntoView {
 
     view! {
         <crate::cast::Buddy who=crate::cast::Who::Owl say=("ทุกรายการ ผมเก็บเข้าแฟ้มเรียบร้อยครับ", "Every entry, neatly filed")/>
+        // คุณฮูกเตือนรายการแปลกๆ (จดซ้ำ / ยอดแปลก / หมวดพุ่ง / ค่าบริการรายเดือน)
+        <super::owl::OwlAlerts/>
         // ถามคุณฮูก: ยอดของวัน/เดือน/ปีไหนก็ได้ (ดู owl.rs)
         <super::owl::OwlLookup/>
         <div class="seg">

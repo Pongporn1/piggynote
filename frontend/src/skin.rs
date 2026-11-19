@@ -466,6 +466,8 @@ pub fn HomePig() -> impl IntoView {
 }
 
 /// สถานะเกมเป็นข้อมูลรอง กดเปิดดูสกิน พลังทีม และปุ่มจดรายรับได้เมื่อต้องการ
+// ตอนนี้ไม่ได้ใช้บนหน้าหลักแล้ว (ผู้ใช้ขอเอาแถว "ทีมกระปุก" ออก) เก็บไว้เผื่อนำกลับมา
+#[allow(dead_code)]
 #[component]
 pub fn HomeStatus() -> impl IntoView {
     let st = use_app();
@@ -477,13 +479,13 @@ pub fn HomeStatus() -> impl IntoView {
                 <span>{move || tr(st.lang.get(), "ทีมกระปุก", "Piggy team")}</span>
                 <span class="balance-team-state">{move || {
                     let l = st.lang.get();
-                    health.map(|h| h.0.get().name(l)).unwrap_or_else(|| tr(l, "ดูสถานะ", "View status"))
+                    health.and_then(|h| h.0.try_get()).map(|v| v.name(l)).unwrap_or_else(|| tr(l, "ดูสถานะ", "View status"))
                 }}</span>
                 <span class="balance-team-chevron" aria-hidden="true">"⌄"</span>
             </summary>
             <div class="balance-team-body">
                 <span class="skin-chip">
-                    {move || { let l = st.lang.get(); format!("{} {}", tr(l, "สกิน:", "Skin:"), cur.0.get().name(l)) }}
+                    {move || { let l = st.lang.get(); format!("{} {}", tr(l, "สกิน:", "Skin:"), cur.0.try_get().map(|s| s.name(l)).unwrap_or_default()) }}
                 </span>
                 <crate::vital::TeamHealth/>
             </div>

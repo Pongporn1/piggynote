@@ -1,6 +1,7 @@
 //! หน้าสถิติ: สรุปรายเดือน (รวมรายจ่ายประจำ), ใช้เฉลี่ยวันละเท่าไหร่ (เฉพาะใช้จ่ายทั่วไป), กราฟรายวัน, ใช้กับอะไรบ้าง, ซื้ออะไรบ่อย
 
 use super::cat_name;
+use crate::cast::{sticker, Who};
 use crate::i18n::{self, money, tr, Lang};
 use crate::icons;
 use crate::sketch;
@@ -222,7 +223,91 @@ fn MonthRecap() -> impl IntoView {
                     <div class="recap-top">{top}</div>
                 }.into_any()
             }}
+            // คุณฮูกเล่าเรื่องเงินของเดือนนี้ (AI) — เปลี่ยนเดือนก็เปลี่ยนเรื่อง
+            {move || { let (y, m) = ym.get(); view! { <MonthStory y=y m=m/> } }}
         </div>
+    }
+}
+
+/// เรื่องเล่าประจำเดือนโดยคุณฮูก: แอปคิดตัวเลข (lookup::month_facts) → AI เล่าเป็นเรื่อง + นิสัยที่เปลี่ยน + เป้าเดือนหน้า
+/// เก็บไว้ในเครื่องต่อเดือน (เดือนที่ยังไม่จบ เล่าใหม่ได้วันละครั้ง) → ไม่เปลืองโควต้า
+#[component]
+fn MonthStory(y: i32, m: u32) -> impl IntoView {
+    use gloo_storage::{LocalStorage, Storage};
+    const KEY: &str = "piggynote.stories";
+    let st = use_app();
+    let today = st.clock.get_untracked().today;
+    let finished = (y, m) < (today.year(), today.month());
+    let l0 = st.lang.get_untracked();
+    // เดือนที่จบแล้ว: เรื่องเดียวตลอด / เดือนนี้: ใหม่ทุกวัน
+    let key = format!("{y}-{m:02}|{}|{}", if l0 == Lang::Th { "th" } else { "en" }, if finished { "final".to_string() } else { today.to_string() });
+    let cached = LocalStorage::get::<std::collections::HashMap<String, String>>(KEY).unwrap_or_default().get(&key).cloned();
+    let key = StoredValue::new(key);
+    let story = RwSignal::new(cached);
+    let busy = RwSignal::new(false);
+    let failed = RwSignal::new(false);
+    let has_data = st.txs.with_untracked(|t| piggy_core::lookup::month_facts(t, y, m, today, true).is_some());
+    let tell = move |_| {
+        let l = st.lang.get_untracked();
+        let th = l == Lang::Th;
+        let Some(mut facts) = st.txs.with_untracked(|t| piggy_core::lookup::month_facts(t, y, m, today, th)) else { return };
+        if let Some(n) = st.profile.get_untracked().and_then(|p| p.nickname).map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+            facts.push_str(&format!("\nuser_name={}", n.chars().take(30).collect::<String>()));
+        }
+        busy.set(true);
+        failed.set(false);
+        let key = key.get_value();
+        leptos::task::spawn_local(async move {
+            match crate::api::ai_month(st, if th { "th" } else { "en" }, &facts).await {
+                Ok(text) => {
+                    let mut all = LocalStorage::get::<std::collections::HashMap<String, String>>(KEY).unwrap_or_default();
+                    // เก็บแค่ 24 เรื่องล่าสุด
+                    if all.len() > 24 {
+                        let mut ks: Vec<String> = all.keys().cloned().collect();
+                        ks.sort();
+                        for k in ks.into_iter().take(all.len() - 24) { all.remove(&k); }
+                    }
+                    all.insert(key, text.clone());
+                    let _ = LocalStorage::set(KEY, &all);
+                    story.try_set(Some(text));
+                }
+                Err(_) => { failed.try_set(true); }
+            }
+            busy.try_set(false);
+        });
+    };
+    view! {
+        <Show when=move || has_data>
+            <div class="month-story">
+                {move || match story.get() {
+                    Some(t) => view! {
+                        <div class="story-page">
+                            <div class="story-head">
+                                {sticker(Who::Owl, st.lang.get(), 46)}
+                                <b class="hand">{tr(st.lang.get(), "บันทึกของคุณฮูก", "Mr. Hoot's journal")}</b>
+                            </div>
+                            {t.split('\n').map(str::trim).filter(|p| !p.is_empty()).map(|p| view! { <p>{p.to_string()}</p> }).collect_view()}
+                            <small class="muted">{tr(st.lang.get(), "เขียนโดย AI จากตัวเลขจริงของเดือนนี้", "Written by AI from this month's real numbers")}</small>
+                        </div>
+                    }.into_any(),
+                    None => view! {
+                        <button class="btn story-btn" disabled=move || busy.get() on:click=tell>
+                            {sticker(Who::Owl, st.lang.get(), 34)}
+                            {move || if busy.get() {
+                                tr(st.lang.get(), "คุณฮูกกำลังเขียนบันทึก...", "Mr. Hoot is writing...")
+                            } else if finished {
+                                tr(st.lang.get(), "ให้คุณฮูกเล่าเรื่องเงินเดือนนี้", "Ask Mr. Hoot for this month's story")
+                            } else {
+                                tr(st.lang.get(), "ให้คุณฮูกเล่าเรื่องเงินเดือนนี้ (ถึงวันนี้)", "Ask Mr. Hoot for this month's story so far")
+                            }}
+                        </button>
+                        <Show when=move || failed.get()>
+                            <p class="small red center">{move || tr(st.lang.get(), "ตอนนี้ติดต่อ AI ไม่ได้ ลองใหม่อีกครั้งนะครับ", "Couldn't reach the AI. Please try again.")}</p>
+                        </Show>
+                    }.into_any(),
+                }}
+            </div>
+        </Show>
     }
 }
 
@@ -258,6 +343,16 @@ fn insight_line(l: Lang, i: &Insight) -> (&'static str, &'static str, String) {
             Lang::Th => format!("ของไม่จำเป็น {:.0}% ซื้อช่วงดึก (หลัง 3 ทุ่ม) — {times} ครั้ง รวม {} ลองรอถึงเช้าค่อยตัดสินใจ", pct, money(total.round())),
             Lang::En => format!("{:.0}% of your non-essentials are bought late at night (after 9 pm) — {times} times, {} — try sleeping on it", pct, money(total.round())),
         }),
+        Insight::IncomeRhythm { label, category, amount, every_days, next } => {
+            let c = category::find_or_other(Kind::Income, category);
+            let name = if label.is_empty() { cat_name(l, c).to_string() } else { label.clone() };
+            (c.icon, c.color, match (l, *every_days == 7) {
+                (Lang::Th, true) => format!("\"{name}\" เข้าทุกสัปดาห์ราว {} (ครั้งหน้า {}) — ตั้งเป็นรายรับประจำไว้ สมองจะนับเงินก้อนนี้ล่วงหน้า", money(*amount), i18n::date_short(l, *next)),
+                (Lang::Th, false) => format!("\"{name}\" เข้าทุกเดือนราว {} (ครั้งหน้า {}) — ตั้งเป็นรายรับประจำไว้ สมองจะนับเงินก้อนนี้ล่วงหน้า", money(*amount), i18n::date_short(l, *next)),
+                (Lang::En, true) => format!("\"{name}\" comes in weekly, about {} (next {}) — add it as recurring income so forecasts count it", money(*amount), i18n::date_short(l, *next)),
+                (Lang::En, false) => format!("\"{name}\" comes in monthly, about {} (next {}) — add it as recurring income so forecasts count it", money(*amount), i18n::date_short(l, *next)),
+            })
+        }
         Insight::Subscription { label, category, amount, day } => {
             let c = cat(category);
             (c.icon, c.color, match l {
@@ -276,6 +371,7 @@ fn model_name(l: Lang, k: ModelKind) -> &'static str {
         ModelKind::Weekly => tr(l, "จังหวะรายสัปดาห์", "weekly rhythm"),
         ModelKind::Monthly => tr(l, "จังหวะรายสัปดาห์ + ช่วงของเดือน", "weekly + time-of-month rhythm"),
         ModelKind::WeeklyCalm => tr(l, "จังหวะรายสัปดาห์ (กรองวันจ่ายก้อนใหญ่)", "weekly rhythm (big one-offs filtered)"),
+        ModelKind::Blend => tr(l, "ผสมหลายวิธีตามความแม่นของแต่ละวิธี", "a blend of methods, weighted by accuracy"),
     }
 }
 
@@ -324,6 +420,32 @@ fn BrainCard() -> impl IntoView {
             Lang::Th => format!("วิธีที่เข้ากับคุณที่สุดตอนนี้: {}", model_name(l, m.learned.kind)),
             Lang::En => format!("Best-fitting method for you: {}", model_name(l, m.learned.kind)),
         };
+        // สมองตรวจตัวเอง: คำทาย 7 วันที่เคยบอกไว้ เทียบกับที่ใช้จริง (เก็บในเครื่อง ดู smart.rs)
+        let self_check = st.txs.with(|t| crate::smart::forecast_check(t, today)).map(|(miss, n, (p, a))| {
+            let t = match l {
+                Lang::Th => format!("ตรวจตัวเองย้อนหลัง: คำทาย 7 วัน {n} ครั้งล่าสุด พลาดเฉลี่ย {miss:.0}% (ครั้งล่าสุดทาย {} ใช้จริง {})", money(p.round()), money(a.round())),
+                Lang::En => format!("Self-check: last {n} seven-day forecasts missed by {miss:.0}% on average (latest: said {}, actual {})", money(p.round()), money(a.round())),
+            };
+            view! { <p class="small">{t}</p> }
+        });
+        // สิ่งที่สมองใช้ทายอยู่ตอนนี้
+        let mut notes: Vec<String> = vec![];
+        if m.payday_cycle {
+            notes.push(tr(l, "รู้รอบเงินเข้าของคุณแล้ว: ทายตาม \"หลังเงินเข้า / กลางรอบ / ก่อนเงินเข้า\" แทนวันที่ในปฏิทิน", "Knows your payday cycle: forecasts follow after-payday / mid-cycle / pre-payday, not the calendar").into());
+        }
+        if m.lump_per_day >= 1.0 {
+            notes.push(match l {
+                Lang::Th => format!("แยกรายจ่ายก้อนใหญ่นานๆ ที (เฉลี่ยวันละ {}) ออกจากรายจ่ายทั่วไป ช่วงวันที่ทายจึงสมจริงขึ้น", money(m.lump_per_day.round())),
+                Lang::En => format!("Big one-off buys (about {}/day on average) are modelled separately for a more honest range", money(m.lump_per_day.round())),
+            });
+        }
+        if m.recorded_days < m.learned.days {
+            notes.push(match l {
+                Lang::Th => format!("รู้ยอดจริง {} จาก {} วัน — วันที่ว่างไว้ นับเป็น ฿0 แค่ครึ่งเดียว (อาจลืมจด) กด \"ไม่ได้ใช้เงิน\" ในหน้าแรกให้สมองรู้ได้", m.recorded_days, m.learned.days),
+                Lang::En => format!("Known spending on {} of {} days — blank days count as only half a ฿0 day (might be forgotten); confirm no-spend days on Home", m.recorded_days, m.learned.days),
+            });
+        }
+        let notes = (!notes.is_empty()).then(|| view! { <ul class="brain-notes small muted">{notes.into_iter().map(|n| view! { <li>{n}</li> }).collect_view()}</ul> });
 
         // คาดการณ์ 7 วันข้างหน้า
         let total7: f64 = m.next7.iter().map(|x| x.1).sum();
@@ -356,7 +478,9 @@ fn BrainCard() -> impl IntoView {
                 <span class="w100" inner_html=sketch::progress(n as f64 / 90.0, "#bfe8d2", "brain")></span>
                 <p class="small muted">{learn_line}</p>
                 {accuracy}
+                {self_check}
                 <p class="small muted">{method}</p>
+                {notes}
                 {m.used_prior.then(|| view! { <p class="small muted">{tr(l,
                     "ช่วงนี้ข้อมูลยังน้อย เลยใช้ข้อมูล \"เกี่ยวกับฉัน\" ช่วยตั้งต้น — ยิ่งจดนานจะยิ่งเชื่อข้อมูลจริงมากขึ้น",
                     "Data is still thin, so your \"About me\" info seeds the forecast — real data takes over as you log")}</p> })}

@@ -11,6 +11,7 @@
 use crate::model::{Kind, Tx};
 use crate::plan::ESSENTIAL;
 use chrono::{Duration, NaiveDate};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// ดูพฤติกรรมย้อนหลังกี่วัน
@@ -19,7 +20,8 @@ const WINDOW: i64 = 14;
 const NEGOTIABLE: [&str; 2] = ["food", "travel"];
 
 /// หนึ่งขั้นของแผน — เก็บเป็นข้อมูล หน้าจอค่อยแปลเป็นประโยคไทย/อังกฤษ
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
 pub enum Step {
     /// ซื้อ `label` ให้น้อยลง: จากสัปดาห์ละ `from_week` ครั้ง เหลือ `to_week` ครั้ง (ครั้งละราว `price`)
     Fewer { label: String, category: String, price: f64, from_week: u32, to_week: u32, save_per_day: f64 },
@@ -29,7 +31,51 @@ pub enum Step {
     Cheaper { category: String, from: f64, to: f64, save_per_day: f64 },
 }
 
+/// ชนิดของขั้น (ไว้จำว่าผู้ใช้ทำแบบไหนได้จริง)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    Fewer,
+    Trim,
+    Cheaper,
+}
+
+const DEFAULT_ORDER: [StepKind; 3] = [StepKind::Fewer, StepKind::Trim, StepKind::Cheaper];
+
 impl Step {
+    pub fn kind(&self) -> StepKind {
+        match self {
+            Step::Fewer { .. } => StepKind::Fewer,
+            Step::Trim { .. } => StepKind::Trim,
+            Step::Cheaper { .. } => StepKind::Cheaper,
+        }
+    }
+
+    /// ผู้ใช้ทำตามขั้นนี้ได้ไหม ในช่วง `from`–`to` (นับเฉพาะรายจ่ายที่จดเอง)
+    /// - ซื้อน้อยครั้งลง: ซื้อไม่เกินที่ตั้งไว้ (เทียบเป็นต่อสัปดาห์)
+    /// - ลดทั้งหมวด: ใช้ต่อวันลดลงได้อย่างน้อย 80% ของที่ตั้งเป้า
+    /// - เลือกร้านถูกลง: จ่ายต่อครั้งเฉลี่ยไม่เกินเป้า + 5%
+    pub fn kept(&self, txs: &[Tx], from: NaiveDate, to: NaiveDate) -> bool {
+        let days = ((to - from).num_days() + 1).max(1) as f64;
+        let mine = |c: &str| -> Vec<&Tx> {
+            txs.iter().filter(|t| t.kind == Kind::Expense && !t.is_auto() && t.category == c && t.date >= from && t.date <= to).collect()
+        };
+        match self {
+            Step::Fewer { label, category, to_week, .. } => {
+                let n = mine(category).iter().filter(|t| t.note.as_deref().is_some_and(|n| n.trim().to_lowercase() == label.trim().to_lowercase())).count() as f64;
+                n / days * 7.0 <= *to_week as f64 + 0.5
+            }
+            Step::Trim { category, now_per_day, save_per_day } => {
+                let per_day = mine(category).iter().map(|t| t.amount).sum::<f64>() / days;
+                per_day <= now_per_day - save_per_day * 0.8
+            }
+            Step::Cheaper { category, to, .. } => {
+                let v = mine(category);
+                v.is_empty() || v.iter().map(|t| t.amount).sum::<f64>() / v.len() as f64 <= to * 1.05
+            }
+        }
+    }
+
     pub fn save_per_day(&self) -> f64 {
         match self {
             Step::Fewer { save_per_day, .. } | Step::Trim { save_per_day, .. } | Step::Cheaper { save_per_day, .. } => *save_per_day,
@@ -103,6 +149,20 @@ pub struct Context {
     pub savings: f64,
     /// เงินที่คนอื่นยังไม่คืนเรา
     pub owed_to_me: f64,
+    /// ลำดับขั้นที่จะลองก่อน (จาก `preferred_order`) — None = ลำดับปกติ
+    pub order: Option<[StepKind; 3]>,
+}
+
+/// เรียงชนิดขั้นตามที่ผู้ใช้ "ทำได้จริง" บ่อยสุดในอดีต (โอกาสสำเร็จแบบเผื่อข้อมูลน้อย: (สำเร็จ+1) ÷ (ครั้ง+2))
+/// เสมอกัน → ใช้ลำดับปกติ (ง่าย → ยาก)
+pub fn preferred_order(history: &[(StepKind, bool)]) -> [StepKind; 3] {
+    let rate = |k: StepKind| {
+        let (ok, n): (f64, f64) = history.iter().filter(|h| h.0 == k).fold((0.0, 0.0), |a, h| (a.0 + if h.1 { 1.0 } else { 0.0 }, a.1 + 1.0));
+        (ok + 1.0) / (n + 2.0)
+    };
+    let mut order = DEFAULT_ORDER;
+    order.sort_by(|a, b| rate(*b).total_cmp(&rate(*a)));
+    order
 }
 
 fn round5_down(v: f64) -> f64 {
@@ -167,62 +227,76 @@ pub fn scheduled(txs: &[Tx], schedule: &crate::cash::Schedule, spent_today: f64,
     }
     let mut repeats: Vec<Group> = groups.into_values().filter(|g| g.count >= 3).collect();
     repeats.sort_by(|a, b| b.total.total_cmp(&a.total).then(a.label.cmp(&b.label)));
-    for g in repeats.into_iter().take(2) {
-        if remaining < 1.0 {
-            break;
+    // ทำทีละขั้นตามลำดับที่ผู้ใช้ "ทำได้จริง" บ่อยสุด (ดู `preferred_order`) — ค่าเริ่มต้น: ซื้อน้อยครั้งลง → ลดทั้งหมวด → เลือกร้านถูกลง
+    let mut trimmed: Vec<&str> = vec![];
+    for kind in ctx.order.unwrap_or(DEFAULT_ORDER) {
+        match kind {
+            StepKind::Fewer => {
+                    for g in repeats.drain(..).take(2) {
+                        if trimmed.contains(&g.category) {
+                            continue; // ลดทั้งหมวดไปแล้ว ไม่นับซ้ำ
+                        }
+                        if remaining < 1.0 {
+                            break;
+                        }
+                        let price = g.total / g.count as f64;
+                        let from_week = (g.count as f64 / data_days * 7.0).round() as u32;
+                        if from_week < 2 || price <= 0.0 {
+                            continue;
+                        }
+                        // ลดเท่าที่จำเป็น แต่ไม่เกินครึ่งหนึ่งของที่เคยซื้อ
+                        let needed = (remaining * 7.0 / price).ceil() as u32;
+                        let cut = needed.clamp(1, from_week - from_week / 2);
+                        let save = cut as f64 * price / 7.0;
+                        *cat_per_day.entry(g.category).or_default() -= g.total / data_days;
+                        steps.push(Step::Fewer { label: g.label, category: g.category.to_string(), price, from_week, to_week: from_week - cut, save_per_day: save });
+                        remaining -= save;
+                    }
+            }
+            StepKind::Trim => {
+                    // ── ขั้น 2: หมวดไม่จำเป็นที่เหลือ → ลดไม่เกินครึ่ง ──
+                    let mut flex: Vec<(&str, f64)> =
+                        cat_per_day.iter().filter(|(c, v)| !ESSENTIAL.contains(*c) && **v >= 5.0).map(|(c, v)| (*c, *v)).collect();
+                    flex.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+                    for (c, v) in flex.into_iter().take(2) {
+                        let save = (v * 0.5).min(remaining);
+                        if save < 3.0 {
+                            continue;
+                        }
+                        trimmed.push(c);
+                        steps.push(Step::Trim { category: c.to_string(), now_per_day: v, save_per_day: save });
+                        remaining -= save;
+                    }
+            }
+            StepKind::Cheaper => {
+                    // ── ขั้น 3: หมวดจำเป็นที่เลือกร้านได้ → จ่ายต่อครั้งถูกลง (ไม่เกิน 25%) ──
+                    for c in NEGOTIABLE {
+                        if remaining < 3.0 {
+                            break;
+                        }
+                        let of_cat: Vec<&&Tx> = recent.iter().filter(|t| t.category == c).collect();
+                        let per_day = of_cat.iter().map(|t| t.amount).sum::<f64>() / data_days;
+                        if of_cat.len() < 3 || per_day <= 0.0 {
+                            continue;
+                        }
+                        let from = of_cat.iter().map(|t| t.amount).sum::<f64>() / of_cat.len() as f64;
+                        let times_per_day = of_cat.len() as f64 / data_days;
+                        let pct = (remaining / per_day).min(0.25);
+                        // ปัดเป้าลงเป็นเลขจำง่าย (ลงท้าย 0 หรือ 5)
+                        let mut to = round5_down(from * (1.0 - pct)).max(5.0);
+                        // การปัดลงต้องไม่ทำให้ลดเกิน 25% (เช่น 73 → 50 แรงไป ให้เป็น 55)
+                        if to < from * 0.75 {
+                            to += 5.0;
+                        }
+                        if from - to < 3.0 {
+                            continue;
+                        }
+                        let save = ((from - to) * times_per_day).min(remaining);
+                        steps.push(Step::Cheaper { category: c.to_string(), from, to, save_per_day: save });
+                        remaining -= save;
+                    }
+            }
         }
-        let price = g.total / g.count as f64;
-        let from_week = (g.count as f64 / data_days * 7.0).round() as u32;
-        if from_week < 2 || price <= 0.0 {
-            continue;
-        }
-        // ลดเท่าที่จำเป็น แต่ไม่เกินครึ่งหนึ่งของที่เคยซื้อ
-        let needed = (remaining * 7.0 / price).ceil() as u32;
-        let cut = needed.clamp(1, from_week - from_week / 2);
-        let save = cut as f64 * price / 7.0;
-        *cat_per_day.entry(g.category).or_default() -= g.total / data_days;
-        steps.push(Step::Fewer { label: g.label, category: g.category.to_string(), price, from_week, to_week: from_week - cut, save_per_day: save });
-        remaining -= save;
-    }
-
-    // ── ขั้น 2: หมวดไม่จำเป็นที่เหลือ → ลดไม่เกินครึ่ง ──
-    let mut flex: Vec<(&str, f64)> =
-        cat_per_day.iter().filter(|(c, v)| !ESSENTIAL.contains(*c) && **v >= 5.0).map(|(c, v)| (*c, *v)).collect();
-    flex.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
-    for (c, v) in flex.into_iter().take(2) {
-        let save = (v * 0.5).min(remaining);
-        if save < 3.0 {
-            continue;
-        }
-        steps.push(Step::Trim { category: c.to_string(), now_per_day: v, save_per_day: save });
-        remaining -= save;
-    }
-
-    // ── ขั้น 3: หมวดจำเป็นที่เลือกร้านได้ → จ่ายต่อครั้งถูกลง (ไม่เกิน 25%) ──
-    for c in NEGOTIABLE {
-        if remaining < 3.0 {
-            break;
-        }
-        let of_cat: Vec<&&Tx> = recent.iter().filter(|t| t.category == c).collect();
-        let per_day = of_cat.iter().map(|t| t.amount).sum::<f64>() / data_days;
-        if of_cat.len() < 3 || per_day <= 0.0 {
-            continue;
-        }
-        let from = of_cat.iter().map(|t| t.amount).sum::<f64>() / of_cat.len() as f64;
-        let times_per_day = of_cat.len() as f64 / data_days;
-        let pct = (remaining / per_day).min(0.25);
-        // ปัดเป้าลงเป็นเลขจำง่าย (ลงท้าย 0 หรือ 5)
-        let mut to = round5_down(from * (1.0 - pct)).max(5.0);
-        // การปัดลงต้องไม่ทำให้ลดเกิน 25% (เช่น 73 → 50 แรงไป ให้เป็น 55)
-        if to < from * 0.75 {
-            to += 5.0;
-        }
-        if from - to < 3.0 {
-            continue;
-        }
-        let save = ((from - to) * times_per_day).min(remaining);
-        steps.push(Step::Cheaper { category: c.to_string(), from, to, save_per_day: save });
-        remaining -= save;
     }
 
     let covered = (need_cut - remaining.max(0.0)).min(current);
@@ -243,13 +317,22 @@ pub fn scheduled(txs: &[Tx], schedule: &crate::cash::Schedule, spent_today: f64,
     let gap = after.shortfall;
     let mut rescue = Vec::new();
     if gap >= 1.0 {
+        // ปิดส่วนที่ขาดทีละทาง: กระปุกออม → ทวงเงินที่ให้ยืม → ที่ยังเหลือค่อยหารายได้เพิ่ม
+        // (เดิมบอก "หารายได้เพิ่ม" เท่ากับยอดที่ขาดทั้งก้อน ทั้งที่ทวงเงินคืนก็ช่วยไปส่วนหนึ่งแล้ว)
+        let mut left = gap;
         if ctx.savings >= 1.0 {
-            rescue.push(Rescue::UseSavings { amount: ctx.savings.min(gap) });
+            let use_ = ctx.savings.min(left);
+            rescue.push(Rescue::UseSavings { amount: use_ });
+            left -= use_;
         }
-        if ctx.owed_to_me >= 1.0 {
-            rescue.push(Rescue::CollectLoans { amount: ctx.owed_to_me });
+        if ctx.owed_to_me >= 1.0 && left >= 1.0 {
+            let get = ctx.owed_to_me.min(left);
+            rescue.push(Rescue::CollectLoans { amount: get });
+            left -= get;
         }
-        rescue.push(Rescue::ExtraIncome { amount: gap });
+        if left >= 1.0 {
+            rescue.push(Rescue::ExtraIncome { amount: left });
+        }
     }
     Some(Plan {
         target,
@@ -324,14 +407,20 @@ mod tests {
     #[test]
     fn says_so_honestly_when_cutting_is_not_enough() {
         // ได้วันละ 50 → ต้องลด 200 จาก 250: ลดจนสุดก็ไม่พอ
-        let ctx = Context { savings: 500.0, owed_to_me: 110.0, expected_per_day: None };
+        let ctx = Context { savings: 500.0, owed_to_me: 110.0, expected_per_day: None, order: None };
         let p = plan(&week(), d("2026-11-14"), d("2026-11-30"), 850.0, ctx).unwrap();
         assert_eq!(p.effort, Effort::NotEnough);
         assert!(p.still_short > 100.0 && p.coverage() < 0.5);
         // ทำตามแผนแล้วอยู่ได้ไม่ถึงเป้า
         assert!(p.reach > d("2026-11-14") && p.reach < d("2026-11-30"));
         let gap = p.still_short * 17.0;
-        assert_eq!(p.rescue, vec![Rescue::UseSavings { amount: 500.0 }, Rescue::CollectLoans { amount: 110.0 }, Rescue::ExtraIncome { amount: gap }]);
+        // กระปุก 500 + ทวงคืน 110 ช่วยไปแล้ว → หารายได้เพิ่มแค่ส่วนที่เหลือ (ไม่ใช่ทั้งก้อน)
+        assert_eq!(p.rescue, vec![Rescue::UseSavings { amount: 500.0 }, Rescue::CollectLoans { amount: 110.0 }, Rescue::ExtraIncome { amount: gap - 610.0 }]);
+        // ขาดน้อยกว่าที่ทวงคืนได้ → ทวงแค่เท่าที่ขาด และไม่ต้องหารายได้เพิ่ม
+        let small = Context { savings: 0.0, owed_to_me: 1_000_000.0, expected_per_day: None, order: None };
+        let q = plan(&week(), d("2026-11-14"), d("2026-11-30"), 850.0, small).unwrap();
+        let g = q.still_short * 17.0;
+        assert_eq!(q.rescue, vec![Rescue::CollectLoans { amount: g }]);
         // ข้าวลดไม่เกิน 25%: 80 → 60
         assert!(p.steps.iter().any(|s| matches!(s, Step::Cheaper { to, .. } if *to == 60.0)));
         // มื้อละ 73 → เป้า 55 (ไม่ปัดลงไปถึง 50 ซึ่งเกิน 25%)
@@ -349,5 +438,37 @@ mod tests {
         let ctx = Context { expected_per_day: Some(300.0), ..Default::default() };
         assert_eq!(plan(&week(), d("2026-11-14"), d("2026-11-30"), 3910.0, ctx).unwrap().need_cut, 70.0);
         assert!(plan(&[], d("2026-11-14"), d("2026-11-30"), 10.0, Context::default()).is_none());
+    }
+
+    #[test]
+    fn learns_which_kind_of_step_you_actually_keep() {
+        // เคยทำ "ลดทั้งหมวด" ได้ 2/2 ครั้ง แต่ "ซื้อน้อยครั้งลง" พลาด 2/2 → ลองลดทั้งหมวดก่อน
+        let hist = [(StepKind::Fewer, false), (StepKind::Fewer, false), (StepKind::Trim, true), (StepKind::Trim, true)];
+        let order = preferred_order(&hist);
+        assert_eq!(order[0], StepKind::Trim);
+        assert_eq!(order[2], StepKind::Fewer);
+        assert_eq!(preferred_order(&[]), DEFAULT_ORDER);
+        let base = plan(&week(), d("2026-11-14"), d("2026-11-30"), 850.0, Context::default()).unwrap();
+        let mine = plan(&week(), d("2026-11-14"), d("2026-11-30"), 850.0, Context { order: Some(order), ..Default::default() }).unwrap();
+        assert_eq!(base.steps[0].kind(), StepKind::Fewer);
+        assert_eq!(mine.steps[0].kind(), StepKind::Trim);
+        // ลดทั้งหมวดไปแล้ว ไม่ซ้ำด้วย "ซื้อน้อยครั้งลง" ในหมวดเดียวกัน
+        let trimmed: Vec<&String> = mine.steps.iter().filter_map(|s| match s { Step::Trim { category, .. } => Some(category), _ => None }).collect();
+        assert!(mine.steps.iter().all(|s| !matches!(s, Step::Fewer { category, .. } if trimmed.contains(&category))));
+    }
+
+    #[test]
+    fn checks_whether_a_step_was_kept() {
+        let tx = |day: &str, amt: f64, cat: &str, note: &str| Tx { id: "x".into(), kind: Kind::Expense, amount: amt, category: cat.into(), note: Some(note.into()), date: d(day), created_at: None, source_key: None };
+        let week2 = vec![tx("2026-11-16", 45.0, "drink", "ชานม"), tx("2026-11-18", 45.0, "drink", "ชานม"), tx("2026-11-17", 60.0, "food", "ข้าว")];
+        let (from, to) = (d("2026-11-16"), d("2026-11-22"));
+        assert!(Step::Fewer { label: "ชานม".into(), category: "drink".into(), price: 45.0, from_week: 6, to_week: 3, save_per_day: 19.0 }.kept(&week2, from, to));
+        assert!(!Step::Fewer { label: "ชานม".into(), category: "drink".into(), price: 45.0, from_week: 6, to_week: 1, save_per_day: 32.0 }.kept(&week2, from, to));
+        assert!(Step::Cheaper { category: "food".into(), from: 80.0, to: 60.0, save_per_day: 20.0 }.kept(&week2, from, to));
+        assert!(!Step::Trim { category: "drink".into(), now_per_day: 20.0, save_per_day: 10.0 }.kept(&week2, from, to));
+        // เก็บ/อ่านกลับเป็น JSON ได้ (เครื่องจำแผนที่เคยโชว์)
+        let s = Step::Trim { category: "fun".into(), now_per_day: 30.0, save_per_day: 15.0 };
+        let back: Step = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
     }
 }

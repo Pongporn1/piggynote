@@ -60,7 +60,7 @@ pub async fn scan(mut req: Request, ctx: RouteContext<()>) -> Result<Response> {
     });
 
     let ai = ctx.env.ai("AI")?;
-    let out: serde_json::Value = match ai.run(MODEL, input).await {
+    let out: serde_json::Value = match crate::usage::run(&ai, MODEL, input).await {
         Ok(v) => v,
         Err(e) => {
             console_error!("ai error: {e}");

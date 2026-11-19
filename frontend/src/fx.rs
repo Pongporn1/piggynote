@@ -55,7 +55,7 @@ pub fn count_up(id: &'static str, to: f64) -> f64 {
         // ease-out: เร็วตอนต้น ค่อยๆ ช้าลงตอนใกล้ถึง
         let eased = 1.0 - (1.0 - t).powi(3);
         let v = from + (to - from) * eased;
-        el.set_text_content(Some(&i18n::money(if t >= 1.0 { to } else { v.round() })));
+        el.set_inner_html(&i18n::money_big(if t >= 1.0 { to } else { v.round() }).0);
         if t >= 1.0 {
             return done();
         }

@@ -51,6 +51,19 @@ pub fn money(v: f64) -> String {
     money_raw(v)
 }
 
+/// ยอดเงินตัวโตบนหน้าแรก: เศษสตางค์ตัวเล็กลง (เช่น ฿430<small>.07</small>) เพื่อให้ตัวเลขหลักตัวโตได้เต็มที่
+/// คืน (HTML, ความกว้างโดยประมาณเป็น "จำนวนตัวอักษรขนาดเต็ม") — มีแต่ตัวเลข/สัญลักษณ์ ไม่มีข้อความจากผู้ใช้ จึงใส่เป็น HTML ได้ปลอดภัย
+pub fn money_big(v: f64) -> (String, f64) {
+    let s = money(v);
+    match s.find('.') {
+        Some(i) => {
+            let (main, cents) = s.split_at(i);
+            (format!("{main}<small class=\"cents\">{cents}</small>"), main.chars().count() as f64 + cents.chars().count() as f64 * 0.5)
+        }
+        None => (s.clone(), s.chars().count() as f64),
+    }
+}
+
 /// แสดงตัวเลขจริงเสมอ (ใช้ในช่องกรอกตัวเลข)
 pub fn money_raw(v: f64) -> String {
     let neg = v < 0.0;

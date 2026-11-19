@@ -44,6 +44,8 @@ pub enum Modal {
     ConfirmWipe,
     /// เด้งเตือนเมื่อใช้เกินงบ พร้อมคำแนะนำ
     Overspend(Option<Advice>),
+    /// วันเงินเข้า: เสนอแบ่งเงิน (หยอดเป้า + งบต่อวันถึงรอบหน้า)
+    Payday(piggy_core::payday::Split),
 }
 
 /// `Copy` ได้เพราะข้างในเป็น signal (ตัวชี้ไปยังค่า) — ส่งต่อให้ closure ได้สบาย
@@ -64,6 +66,10 @@ pub struct AppState {
     /// ซ่อนตัวเลขเงิน (จำไว้ในเครื่องนี้)
     pub hide: RwSignal<bool>,
     pub theme: RwSignal<Theme>,
+    /// ท้องฟ้าหลังการ์ดเงินคงเหลือ เปิดอยู่ไหม (จำไว้ในเครื่องนี้ ค่าเริ่มต้น = เปิด)
+    pub sky: RwSignal<bool>,
+    /// ชุดตัวอักษร (key ใน fonts::SETS)
+    pub font: RwSignal<&'static str>,
     /// สมองหมู: สิ่งที่เรียนรู้จากรายการทั้งหมด — Memo = คิดใหม่เองเฉพาะตอนข้อมูลเปลี่ยน แล้วจำผลไว้
     /// (None = ข้อมูลยังไม่ถึง 3 วัน)
     pub mind: Memo<Option<Mind>>,
@@ -87,11 +93,14 @@ pub struct Prefill {
     pub category: String,
     pub amount: Option<f64>,
     pub note: Option<String>,
+    /// วันที่ของรายการ (None = วันนี้) — เช่นกด "ลืมจด" ของเมื่อวาน
+    pub date: Option<chrono::NaiveDate>,
 }
 
 const LANG_KEY: &str = "piggynote.lang";
 const HIDE_KEY: &str = "piggynote.hide";
 const THEME_KEY: &str = "piggynote.theme";
+const SKY_KEY: &str = "piggynote.sky";
 
 /// ธีมสี: ตามระบบ / สว่าง / มืด
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +135,7 @@ impl AppState {
                     loans: &loans,
                     planned: &p.discipline.planned,
                     about: &p.discipline.about,
+                    no_spend: &p.discipline.no_spend,
                     horizon_days: 365,
                 })
             })
@@ -156,7 +166,21 @@ impl AppState {
                 Ok("light") => Theme::Light,
                 _ => Theme::Auto,
             }),
+            sky: RwSignal::new(LocalStorage::get::<bool>(SKY_KEY).unwrap_or(true)),
+            font: RwSignal::new(crate::fonts::saved()),
         }
+    }
+
+    /// เปิด/ปิดท้องฟ้าหลังการ์ดเงินคงเหลือ (จำไว้ในเครื่องนี้)
+    /// เปลี่ยนชุดตัวอักษรทั้งแอป (โหลดฟอนต์ที่เลือก + จำไว้ในเครื่อง)
+    pub fn set_font(&self, key: &'static str) {
+        crate::fonts::apply(key);
+        self.font.set(crate::fonts::get(key).key);
+    }
+
+    pub fn set_sky(&self, on: bool) {
+        let _ = LocalStorage::set(SKY_KEY, on);
+        self.sky.set(on);
     }
 
     /// เปลี่ยนธีม: ใส่ data-theme ที่ <html> (CSS ใช้ตัวนี้เลือกสี) และจำไว้ในเครื่อง

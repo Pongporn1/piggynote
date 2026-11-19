@@ -8,7 +8,9 @@
 use super::{cat_name, snapshot};
 use crate::{api, cast::{sticker, Who}, i18n::{self, tr, Lang}, state::{use_app, AppState}};
 use leptos::{prelude::*, task::spawn_local};
-use piggy_core::{ask::{self, Answer, Intent}, cash::Schedule, plan::Projection, Kind, Tx};
+use piggy_core::{agent::Action, ask::{self, Answer, Intent}, highlight::{self, Mark}, cash::Schedule, plan::Projection, Kind, Tx};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// ข้อความหนึ่งฟองในแชต
 #[derive(Clone)]
@@ -19,23 +21,199 @@ pub struct Msg {
     pub text: String,
     /// รายการที่ใช้คิดคำตอบ (กดเปิดดูได้)
     pub evidence: Vec<Tx>,
+    /// อารมณ์ของแมวตอนตอบ (angry, shocked, smug, happy, proud, sad, thinking, neutral) — เล่นแอนิเมชันตามนี้
+    pub mood: String,
+    /// เวลาที่ได้คำตอบ (ms) — เพิ่งตอบ → ค่อยๆ พิมพ์ทีละคำ (เปิดแชตดูใหม่ทีหลังไม่ต้องเล่นซ้ำ)
+    pub at: f64,
+    /// รูปที่ผู้ใช้แนบ (โชว์เฉพาะตอนนี้ ไม่เก็บลงเครื่อง — รูปกินที่)
+    pub images: Vec<String>,
+    /// งานที่แมวเตรียมไว้ให้กดยืนยัน
+    pub actions: Vec<Action>,
+    /// โมเดลที่ใช้ตอบ: fast / deep / vision / local (คิดในเครื่อง)
+    pub model: String,
+    /// รูปนี้คืออะไร (AI อ่านไว้) — เก็บแทนรูป ให้คุยต่อเรื่องรูปเดิมได้
+    pub photo_note: Option<String>,
+    /// ตัวละครที่พูดฟองนี้ (cat, owl, shiba, …) — ผู้ใช้ = ""
+    pub who: String,
+    /// ตัวละครกดรีแอ็กชันข้อความของผู้ใช้: (ตัวละคร, อีโมจิ)
+    pub reaction: Option<(String, String)>,
+}
+
+impl Msg {
+    fn user(text: String, images: Vec<String>) -> Self {
+        Msg { id: 0, me: true, text, evidence: vec![], mood: "neutral".into(), at: 0.0, images, actions: vec![], model: String::new(), photo_note: None, who: String::new(), reaction: None }
+    }
+    fn bot(who: &str, text: String, mood: &str) -> Self {
+        Msg { me: false, who: who.into(), mood: mood.into(), ..Msg::user(text, vec![]) }
+    }
+}
+
+/// สถานะการ์ดงานแต่ละใบ
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Card {
+    Pending,
+    Working,
+    Done(String),
+    Cancelled,
+    Failed(String),
+}
+
+/// ข้อความที่เก็บลงเครื่อง (ไม่เก็บรูปและรายการประกอบ)
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    me: bool,
+    text: String,
+    mood: String,
+    at: f64,
+    #[serde(default)]
+    actions: Vec<Action>,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    had_image: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    photo_note: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    who: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reaction: Option<(String, String)>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct SavedChat {
+    msgs: Vec<Saved>,
+    #[serde(default)]
+    cards: HashMap<String, Card>,
 }
 
 /// สถานะแชต เก็บไว้ระดับแอป (context) → ปิดแผ่นแล้วเปิดใหม่ บทสนทนายังอยู่
+/// และบันทึกลงเครื่อง (แยกตามบัญชี เก็บ 60 ข้อความล่าสุด) → ปิดแอปแล้วเปิดใหม่ก็ยังอยู่
 #[derive(Clone, Copy)]
 pub struct Chat {
     pub msgs: RwSignal<Vec<Msg>>,
     pub busy: RwSignal<bool>,
+    /// สถานะการ์ดงาน: "msg id:ลำดับ" → สถานะ
+    pub cards: RwSignal<HashMap<String, Card>>,
+    /// ที่เก็บในเครื่องของบัญชีนี้ (None = ยังไม่ได้โหลด)
+    key: RwSignal<Option<String>>,
+    /// ระหว่างรอคำตอบ: ใครกำลังทำอะไรอยู่ (โชว์เป็นแถบ "ทีมกำลังทำงาน")
+    pub work: RwSignal<Option<Work>>,
+    /// ได้คำตอบแล้ว ทีมทยอยพูดทีละตัว: ตัวที่กำลังพิมพ์ฟองถัดไป (โชว์ฟองจุดสามจุด)
+    pub typing: RwSignal<Option<Who>>,
+}
+
+/// ขั้นตอนที่ทีมกำลังทำระหว่างรอคำตอบ — เรียงตามลำดับงานจริงของคำถามนั้น
+/// (เช่น มีรูป: แรคคูนอ่านรูป → คุณฮูกเทียบสมุด → แม่หมอคิดคำตอบ) แต่ละขั้นเลื่อนไปตามเวลาโดยประมาณ ขั้นสุดท้ายค้างไว้จนได้คำตอบ
+#[derive(Clone)]
+pub struct Work {
+    pub steps: Vec<(Who, String)>,
+    /// ตัวละครที่ร่วมงาน (โชว์เป็นแถวเล็กๆ เช่น ตอนประชุมสภา)
+    pub crew: Vec<Who>,
+    pub start: f64,
+    /// ตอนส่งคำถาม ลูกแก้วหลักพักอยู่ (ใช้ตัวสำรอง ซึ่งช้ากว่า) → บอกผู้ใช้ตั้งแต่แรก
+    pub backup: bool,
 }
 impl Chat {
     pub fn new() -> Self {
-        Self { msgs: RwSignal::new(vec![]), busy: RwSignal::new(false) }
+        Self { msgs: RwSignal::new(vec![]), busy: RwSignal::new(false), cards: RwSignal::new(HashMap::new()), key: RwSignal::new(None), work: RwSignal::new(None), typing: RwSignal::new(None) }
     }
-    fn push(&self, me: bool, text: String, evidence: Vec<Tx>) {
+    fn push(&self, mut msg: Msg) {
         self.msgs.try_update(|m| {
-            let id = m.last().map(|x| x.id + 1).unwrap_or(0);
-            m.push(Msg { id, me, text, evidence });
+            msg.id = m.last().map(|x| x.id + 1).unwrap_or(0);
+            msg.at = js_sys::Date::now();
+            m.push(msg);
         });
+        self.save();
+    }
+    /// โหลดประวัติของบัญชีนี้ (ครั้งแรกที่เปิดแชต)
+    fn load(&self, st: AppState) {
+        use gloo_storage::{LocalStorage, Storage};
+        let Some(sub) = st.session.get_untracked().and_then(|s| piggy_core::jwt::claims(&s.access_token).map(|c| c.sub)) else { return };
+        let key = format!("piggynote.chat.{sub}");
+        if self.key.get_untracked().as_deref() == Some(key.as_str()) {
+            return;
+        }
+        let saved: SavedChat = LocalStorage::get(&key).unwrap_or_default();
+        let msgs = saved.msgs.into_iter().enumerate().map(|(id, s)| Msg {
+            id, me: s.me, text: s.text, evidence: vec![], mood: s.mood, at: s.at,
+            images: vec![], actions: s.actions, model: if s.had_image && s.me { "photo".into() } else { s.model }, photo_note: s.photo_note,
+            who: if s.me { String::new() } else if s.who.is_empty() { "cat".into() } else { s.who }, reaction: s.reaction,
+        }).collect();
+        // การ์ดที่ค้าง "กำลังทำ" ตอนปิดแอป → กลับเป็นรอยืนยัน
+        let cards = saved.cards.into_iter().map(|(k, c)| (k, if c == Card::Working { Card::Pending } else { c })).collect();
+        self.msgs.set(msgs);
+        self.cards.set(cards);
+        self.key.set(Some(key));
+    }
+    fn save(&self) {
+        use gloo_storage::{LocalStorage, Storage};
+        let Some(key) = self.key.get_untracked() else { return };
+        let msgs = self.msgs.with_untracked(|m| {
+            let from = m.len().saturating_sub(60);
+            m[from..].iter().map(|x| Saved {
+                me: x.me, text: x.text.clone(), mood: x.mood.clone(), at: x.at,
+                actions: x.actions.clone(), model: x.model.clone(), had_image: !x.images.is_empty() || x.model == "photo", photo_note: x.photo_note.clone(),
+                who: x.who.clone(), reaction: x.reaction.clone(),
+            }).collect::<Vec<_>>()
+        });
+        let _ = LocalStorage::set(&key, &SavedChat { msgs, cards: self.cards.get_untracked() });
+    }
+    /// ใส่ "รูปนี้คืออะไร" ให้ข้อความรูปล่าสุดของผู้ใช้
+    fn note_photo(&self, note: String) {
+        self.msgs.try_update(|m| {
+            if let Some(x) = m.iter_mut().rev().find(|x| x.me && !x.images.is_empty()) {
+                x.photo_note = Some(note);
+            }
+        });
+        self.save();
+    }
+    fn clear(&self) {
+        self.msgs.set(vec![]);
+        self.cards.set(HashMap::new());
+        self.save();
+    }
+    fn set_card(&self, key: String, c: Card) {
+        self.cards.update(|m| { m.insert(key, c); });
+        self.save();
+    }
+}
+
+/// แนบรูปได้สูงสุดกี่รูปต่อข้อความ
+const MAX_PHOTOS: usize = 4;
+
+/// รอ ms มิลลิวินาที (ใช้เว้นจังหวะตอนทีมทยอยพูด)
+async fn sleep(ms: i32) {
+    let p = js_sys::Promise::new(&mut |res, _| {
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&res, ms);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(p).await;
+}
+
+/// เครื่องตั้ง "ลดการเคลื่อนไหว" ไว้ไหม → ไม่ต้องเว้นจังหวะ/เล่นแอนิเมชัน
+fn calm() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
+        .is_some_and(|m| m.matches())
+}
+
+/// ข้อความไม่มีเครื่องหมายไฮไลต์ (ไว้ส่งเป็นประวัติให้ AI)
+fn plain(text: &str) -> String {
+    text.replace("**", "")
+}
+
+/// อีโมจิลอยข้างหน้าแมวตามอารมณ์
+fn mood_badge(mood: &str) -> &'static str {
+    match mood {
+        "angry" => "💢",
+        "shocked" => "‼️",
+        "smug" => "😏",
+        "happy" => "✨",
+        "proud" => "⭐",
+        "sad" => "💧",
+        "thinking" => "💭",
+        _ => "",
     }
 }
 
@@ -67,7 +245,7 @@ fn local_answer(st: AppState, intent: &Intent, l: Lang) -> Option<Answer> {
                 lines: vec![
                     format!("{} {} → {}", tr(l, "สมมติใช้เฉลี่ยต่อวัน", "Assumed daily spending"), i18n::money(pace), i18n::money(pace - cut)),
                     format!("{} {}", tr(l, "ก่อนปรับ คาดว่าพอถึง:", "Before, expected through:"), before),
-                    format!("{} {}", tr(l, "หลังลด คาดว่าพอถึง:", "After reduction, expected through:"), after),
+                    format!("{} **{}**", tr(l, "หลังลด คาดว่าพอถึง:", "After reduction, expected through:"), after),
                     tr(l, "เป็นการจำลองแบบใช้เฉลี่ยคงที่ รวมบิลและรายรับตามกำหนด ไม่รับรองว่าจะเกิดจริง และยังไม่ได้เปลี่ยนงบ", "Constant daily-spending scenario including scheduled cash flows. Not a guarantee; your budget is unchanged.").into(),
                 ],
                 evidence: vec![],
@@ -79,8 +257,398 @@ fn local_answer(st: AppState, intent: &Intent, l: Lang) -> Option<Answer> {
     Some(answer)
 }
 
+/// "ถ้าซื้อ X บาทวันนี้ จะพอไหม" — จำลองด้วยสมองตัวเดียวกับหน้าแรก (จังหวะ รอบเงิน บิลที่จะมา)
+fn purchase_answer(st: AppState, amount: f64, l: Lang) -> Option<(Answer, &'static str)> {
+    let snap = snapshot(st);
+    let p = st.profile.get_untracked().unwrap_or_default();
+    let (recs, loans) = (st.recurring.get_untracked(), st.loans.get_untracked());
+    let clock = st.clock.get_untracked();
+    let r = st.txs.with_untracked(|t| {
+        piggy_core::brain::what_if_buy(
+            piggy_core::brain::World { txs: t, clock, balance: snap.balance, recs: &recs, loans: &loans, planned: &p.discipline.planned, about: &p.discipline.about, no_spend: &p.discipline.no_spend, horizon_days: 365 },
+            amount,
+            snap.target,
+            snap.spent_today,
+        )
+    })?;
+    use piggy_core::brain::Verdict;
+    let m = |v: f64| i18n::money(v.round());
+    let target = i18n::date_short(l, r.target);
+    let name = p.nickname.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(|n| format!("คุณ{n}")).unwrap_or_else(|| "คุณ".into());
+    // เงินเข้ารอบหน้า (ถ้ามี) — ทางเลือกที่ทำได้จริงเมื่อยังไม่ควรซื้อตอนนี้
+    let wait = r.next_income.map(|(d, a)| match l {
+        Lang::Th => format!("เงินเข้ารอบหน้า {} ({}) ถ้าอยากได้จริง ใส่ไว้ใน \"พักก่อนซื้อ\" แล้วรอถึงตอนนั้นก่อนนะคะ", i18n::date_short(l, d), m(a)),
+        Lang::En => format!("Next money in: {} ({}). If you really want it, park it in the Wishlist and wait until then.", i18n::date_short(l, d), m(a)),
+    }).unwrap_or_else(|| tr(l, "ถ้าอยากได้จริง ใส่ไว้ใน \"พักก่อนซื้อ\" ก่อน แล้วค่อยกลับมาดูอีกทีนะคะ", "If you really want it, park it in the Wishlist and check back later.").into());
+    let verdict = r.verdict();
+    // น้ำเสียงตามสถานการณ์: ซื้อเกินตัว → โดนแซะ (สุ่มประโยค จะได้ไม่ซ้ำ) / ซื้อได้ → ชมแบบแซวนิดๆ
+    let pick = |opts: &[String]| opts[(js_sys::Math::random() * opts.len() as f64) as usize % opts.len()].clone();
+    let roast_th: Option<String> = (l == Lang::Th).then(|| match verdict {
+        Verdict::CantAfford { .. } => Some(pick(&[
+            format!("จะซื้อของ {} ด้วยเงิน {} เนี่ยนะคะ {name}? ลูกแก้วเหมียวขำจนตกโต๊ะแล้วค่ะ 💢", m(amount), m(r.balance)),
+            format!("{name}คะ เงินในมือยังขาดอีก {} จะเอาอะไรไปจ่ายคะ ใบไม้เหรอ 💢", m(amount - r.balance)),
+            format!("ฝันได้ค่ะ {name} แต่จ่ายจริงตอนนี้ยังไม่ได้นะ"),
+        ])),
+        Verdict::TooTight { .. } => Some(pick(&[
+            format!("ซื้อตอนนี้ก็คือเลือกกินมาม่าไปจนเงินเข้าเลยนะคะ {name}"),
+            format!("ใจเย็นก่อน {name} ซื้อแล้วเหลือไม่พอให้ตัวเองรอดถึงวันเป้าหมายเลยนะ"),
+        ])),
+        Verdict::Tight { .. } => None,
+        Verdict::Fine { .. } => Some(pick(&["ก็ได้ ครั้งนี้ยอมให้ค่ะ ไม่ต้องยิ้มเยอะ 🙄".to_string(), "โอเคค่ะ เงินพอ เหมียวไม่ว่าอะไร... ครั้งนี้นะ".to_string()])),
+    }).flatten();
+    // ภาษาอังกฤษ: นิสัยเดียวกัน (แซะเรื่องเงินเท่านั้น) เรียกชื่อเล่นถ้ามี
+    let nick = p.nickname.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(|n| format!(", {n}")).unwrap_or_default();
+    let roast_en: Option<String> = (l == Lang::En).then(|| match verdict {
+        Verdict::CantAfford { .. } => Some(pick(&[
+            format!("Buying {} with {}{nick}? My crystal ball just rolled off the table laughing 💢", m(amount), m(r.balance)),
+            format!("You're still {} short{nick} — planning to pay with leaves? 💢", m(amount - r.balance)),
+            format!("Dream big{nick}... just not with this balance."),
+        ])),
+        Verdict::TooTight { .. } => Some(pick(&[
+            format!("Buy it now and it's instant noodles until payday{nick}."),
+            format!("Easy there{nick} — after this you won't make it to your goal date."),
+        ])),
+        Verdict::Tight { .. } => None,
+        Verdict::Fine { .. } => Some(pick(&["Fine. Just this once. Don't grin too wide 🙄".to_string(), "Okay, you can afford it. I'm not mad... this time.".to_string()])),
+    }).flatten();
+    let roast = roast_th.or(roast_en);
+    let mood = match verdict {
+        Verdict::CantAfford { .. } | Verdict::TooTight { .. } => "angry",
+        Verdict::Tight { .. } => "thinking",
+        Verdict::Fine { .. } => "happy",
+    };
+    let mut lines = match verdict {
+        Verdict::CantAfford { short } => vec![
+            match l {
+                Lang::Th => format!("ตอนนี้**ยังไม่พอ**ค่ะ {name} 🙀 มีเงินในมือ {} แต่ของราคา {} **ขาดอีก {}**", m(r.balance), m(amount), m(short)),
+                Lang::En => format!("**Not enough** right now 🙀 You have {} but it costs {} — **{} short**.", m(r.balance), m(amount), m(short)),
+            },
+            wait,
+        ],
+        Verdict::TooTight { left, per_day_limit } => vec![
+            match (l, per_day_limit < 1.0) {
+                (Lang::Th, true) => format!("**ไม่แนะนำ**ค่ะ {name} ซื้อแล้วเหลือ {} **ไม่พอใช้ถึง {target}** แน่ๆ", m(left)),
+                (Lang::Th, false) => format!("**ไม่แนะนำ**ค่ะ {name} ซื้อแล้วเหลือ {} ต้องอยู่ให้ได้**วันละ {}** ถึง {target} ทั้งที่ปกติใช้ราว {}", m(left), m(per_day_limit), m(r.per_day)),
+                (Lang::En, true) => format!("**I wouldn't** — you'd have {} left, not enough to reach {target}.", m(left)),
+                (Lang::En, false) => format!("**I wouldn't** — you'd have {} left, only **{}/day** until {target} vs your usual ~{}.", m(left), m(per_day_limit), m(r.per_day)),
+            },
+            wait,
+        ],
+        Verdict::Tight { per_day_limit } => vec![match l {
+            Lang::Th => format!("**ซื้อได้ แต่ต้องรัดเข็มขัด**นิดนึง — ถึง {target} ใช้ได้**วันละไม่เกิน {}** (ปกติราว {})", m(per_day_limit), m(r.per_day)),
+            Lang::En => format!("**You can, but tighten up** — keep under **{}/day** until {target} (usually ~{}).", m(per_day_limit), m(r.per_day)),
+        }],
+        Verdict::Fine { per_day_limit } => vec![match l {
+            Lang::Th => format!("**ซื้อได้**ค่ะ {name} ✨ ซื้อแล้วยังพอใช้ถึง {target} สบายๆ (ใช้ได้วันละไม่เกิน {})", m(per_day_limit)),
+            Lang::En => format!("**Go for it** ✨ You'll still make it to {target} (up to {}/day).", m(per_day_limit)),
+        }],
+    };
+    if let Some(r) = roast {
+        lines.insert(0, r);
+    }
+    Some((Answer { lines, evidence: vec![] }, mood))
+}
+
+/// "ถ้าใช้วันละ X จะอยู่ได้ถึงวันไหน" — คิดในเครื่องด้วยตารางเงินสดจริง (รวมบิล/เงินเข้า/หนี้ที่จะมา)
+/// ไม่ส่งให้ AI คิดเลขเอง (เคยตอบผิด: 443/150 แล้วเดาวันเอง)
+fn rate_answer(st: AppState, rate: f64, l: Lang) -> Option<(Answer, &'static str)> {
+    if !(rate.is_finite() && rate > 0.0 && rate <= 1_000_000.0) {
+        return None;
+    }
+    let snap = snapshot(st);
+    let today = snap.today;
+    let p = st.profile.get_untracked().unwrap_or_default();
+    let (recs, loans) = (st.recurring.get_untracked(), st.loans.get_untracked());
+    let year = st.txs.with_untracked(|t| Schedule::new(snap.balance, today, today + chrono::Duration::days(365), t, &recs, &loans, &p.discipline.planned));
+    let m = |v: f64| i18n::money(v.round());
+    let target = i18n::date_short(l, snap.target);
+    // ใช้ได้วันละเท่าไหร่ถึงจะพอถึงวันเป้าหมาย (ค้นแบบไบนารีในตารางเดียวกัน)
+    let limit = st.txs.with_untracked(|t| Schedule::new(snap.balance, today, snap.target, t, &recs, &loans, &p.discipline.planned)).allowance(snap.spent_today).per_day;
+    let (lines, mood) = match year.project(Some(rate), snap.spent_today) {
+        Projection::Broke => (vec![tr(l, "ตอนนี้**ไม่มีเงินเหลือให้ใช้แล้ว**ค่ะ หลังกันภาระวันนี้ เงินติดลบอยู่", "**No spendable money left** after today's commitments.").to_string()], "sad"),
+        Projection::NeedData => return None,
+        Projection::Beyond { horizon } => (vec![match l {
+            Lang::Th => format!("ถ้าใช้วันละ **{}** เงินพอใช้**เกิน 1 ปี** (ถึง {} ก็ยังไม่หมด) สบายมากค่ะ ✨", m(rate), i18n::date_short(l, horizon)),
+            Lang::En => format!("At **{}/day** your money lasts **over a year** (still fine on {}). ✨", m(rate), i18n::date_short(l, horizon)),
+        }], "happy"),
+        Projection::Until { until, .. } => {
+            let days = (until - today).num_days() + 1;
+            let mut v = vec![match l {
+                Lang::Th => format!("ถ้าใช้วันละ **{}** เงินจะพอถึง **{}** (อีก {} วัน รวมวันนี้)", m(rate), i18n::date_long(l, until), days),
+                Lang::En => format!("At **{}/day** your money lasts until **{}** ({} days incl. today).", m(rate), i18n::date_long(l, until), days),
+            }];
+            let ok = until >= snap.target;
+            v.push(match (l, ok) {
+                (Lang::Th, true) => format!("เลยวันเป้าหมาย {target} ไปได้ ✓ ใช้ได้สูงสุดวันละ {} ถ้าจะให้พอพอดี", m(limit)),
+                (Lang::Th, false) => format!("**ไม่ถึง** {target} ขาดไป {} วัน — ถ้าอยากให้ถึง ใช้ได้**วันละไม่เกิน {}**", (snap.target - until).num_days(), m(limit)),
+                (Lang::En, true) => format!("That gets you past {target} ✓ (max {}/day to just make it).", m(limit)),
+                (Lang::En, false) => format!("**Falls short** of {target} by {} days — to make it, keep under **{}/day**.", (snap.target - until).num_days(), m(limit)),
+            });
+            (v, if ok { "happy" } else { "thinking" })
+        }
+    };
+    let mut lines = lines;
+    lines.push(tr(l, "คิดจากเงินในมือ + บิล/เงินเข้า/หนี้ที่ตั้งไว้ ถ้าใช้เท่ากันทุกวัน", "Uses money in hand plus scheduled bills/income/loans, spending the same each day.").into());
+    Some((Answer { lines, evidence: vec![] }, mood))
+}
+
+/// หา @ชื่อตัวละคร ในข้อความ (ชื่อยาวก่อน เช่น "คุณฮูก" ก่อน "ฮูก")
+pub(crate) fn mention(text: &str) -> Option<Who> {
+    let lower = text.to_lowercase();
+    let mut best: Option<(usize, Who)> = None;
+    for (at, _) in lower.match_indices('@') {
+        let rest = &lower[at + 1..];
+        for w in crate::cast::TEAM {
+            for a in w.aliases() {
+                if rest.starts_with(&a.to_lowercase()) && best.map_or(true, |(n, _)| a.len() > n) {
+                    best = Some((a.len(), w));
+                }
+            }
+        }
+        if best.is_some() {
+            break;
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// ตัวละครกดรีแอ็กชันข้อความของผู้ใช้ — กฎง่ายๆ ในเครื่อง (ไม่ใช้ AI ไม่เสียเวลา)
+fn react(st: AppState, text: &str, photos: usize) -> Option<(Who, &'static str)> {
+    let q = text.to_lowercase();
+    let has = |ws: &[&str]| ws.iter().any(|w| q.contains(w));
+    if photos > 0 {
+        return Some((Who::Raccoon, "📸"));
+    }
+    if let Some(a) = ask::purchase_amount(text) {
+        let bal = snapshot(st).balance;
+        return Some(if a > bal { (Who::Pig, "😱") } else if a > bal * 0.3 { (Who::Sloth, "⏳") } else { (Who::Pig, "👀") });
+    }
+    if has(&["ยืม", "คืนเงิน", "หนี้", "ติดเงิน", "loan", "owe"]) {
+        return Some((Who::Fox, "🤝"));
+    }
+    if has(&["ออม", "เก็บเงิน", "เป้า", "save", "saving"]) {
+        return Some((Who::Squirrel, "🌰"));
+    }
+    if has(&["บิล", "รายเดือน", "ค่าเน็ต", "ค่าห้อง", "ค่าโทร", "ประจำ", "bill", "monthly"]) {
+        return Some((Who::Turtle, "📅"));
+    }
+    if has(&["จด", "บันทึก", "log ", "record"]) {
+        // จดแล้วเกินงบวันนี้ → โค้ชชิบะเตือน, ไม่งั้นน้องต่ายรับเรื่อง
+        let snap = snapshot(st);
+        return Some(match snap.today_budget {
+            Some(b) if snap.spent_today > b => (Who::Shiba, "💢"),
+            _ => (Who::Rabbit, "✍️"),
+        });
+    }
+    if has(&["งบ", "budget", "ประหยัด", "วินัย"]) {
+        return Some((Who::Shiba, "🔥"));
+    }
+    None
+}
+
+fn step(who: Who, th: &'static str, en: &'static str, l: Lang) -> (Who, String) {
+    (who, tr(l, th, en).to_string())
+}
+
+/// ใครทำอะไรระหว่างรอ — เรียงตามงานจริงของคำถามแบบนั้น
+fn plan_work(text: &str, photos: usize, speaker: Option<Who>, l: Lang) -> Work {
+    let q = text.to_lowercase();
+    let has = |ws: &[&str]| ws.iter().any(|w| q.contains(w));
+    let start = js_sys::Date::now();
+    let mut steps = vec![];
+    if photos > 0 {
+        steps.push((Who::Raccoon, match l {
+            Lang::Th => format!("กำลังอ่านรูป {photos} รูป"),
+            Lang::En => format!("Reading {photos} photo{}", if photos > 1 { "s" } else { "" }),
+        }));
+        steps.push(step(Who::Owl, "กำลังเทียบกับสมุดบัญชีทุกรายการ", "Checking against every entry", l));
+        steps.push(step(Who::Cat, "กำลังสรุปผลให้", "Putting the answer together", l));
+        return Work { crew: vec![Who::Raccoon, Who::Owl, Who::Cat], steps, start, backup: false };
+    }
+    if let Some(w) = speaker {
+        steps.push((w, match l {
+            Lang::Th => format!("{} กำลังเปิดข้อมูล", w.name(l)),
+            Lang::En => format!("{} is opening the files", w.name(l)),
+        }));
+        steps.push((w, match l {
+            Lang::Th => format!("{} กำลังคิดคำตอบ", w.name(l)),
+            Lang::En => format!("{} is thinking", w.name(l)),
+        }));
+        return Work { crew: vec![w], steps, start, backup: false };
+    }
+    if has(&["ซื้อ", "อยากได้", "อยากกิน", "buy", "afford"]) {
+        steps.push(step(Who::Cat, "กำลังส่องลูกแก้ว", "Gazing into the crystal ball", l));
+        steps.push(step(Who::Owl, "กำลังคำนวณเงินในกระปุก", "Crunching the numbers", l));
+    } else if has(&["จด", "บันทึก", "แก้", "ลบ", "ตั้ง", "เพิ่ม", "record", "log", "edit", "delete", "set ", "add "]) {
+        steps.push(step(Who::Cat, "กำลังฟังคำสั่ง", "Listening", l));
+        steps.push(step(Who::Owl, "กำลังเช็กข้อมูลเดิม", "Checking existing records", l));
+        steps.push(step(Who::Rabbit, "กำลังเตรียมการ์ดให้ยืนยัน", "Preparing cards to confirm", l));
+    } else if has(&["ยัง", "เมื่อไหร่", "วันไหน", "รายการ", "เท่าไหร่", "เท่าไร", "กี่", "ใช้ไป", "when", "how much", "which"]) {
+        steps.push(step(Who::Owl, "กำลังค้นสมุดบัญชี", "Searching the ledger", l));
+        steps.push(step(Who::Cat, "กำลังคิดคำตอบ", "Thinking it through", l));
+    } else {
+        steps.push(step(Who::Cat, "กำลังส่องลูกแก้ว", "Gazing into the crystal ball", l));
+        steps.push(step(Who::Cat, "กำลังคิดคำตอบ", "Thinking it through", l));
+    }
+    let mut crew: Vec<Who> = steps.iter().map(|s| s.0).collect();
+    crew.dedup();
+    Work { crew, steps, start, backup: false }
+}
+
+/// สภากระปุกกำลังประชุม (หลังแม่หมอตัดสินเรื่องซื้อของแล้ว)
+fn council_work(l: Lang) -> Work {
+    Work {
+        steps: vec![
+            step(Who::Pig, "เรียกประชุมสภากระปุก", "Calling the piggy council", l),
+            step(Who::Shiba, "ทีมกำลังถกกันอยู่", "The team is debating", l),
+            step(Who::Sloth, "กำลังสรุปความเห็น", "Wrapping up opinions", l),
+        ],
+        crew: vec![Who::Pig, Who::Shiba, Who::Sloth, Who::Squirrel],
+        start: js_sys::Date::now(),
+        backup: false,
+    }
+}
+
+/// ลูกแก้วตอนคิด: แก้วใส ข้างในมีควันสีพาสเทลหมุนวน
+/// - ควัน 3 ชั้น (ชมพู/เขียวมิ้นต์/ม่วง) สร้างจาก noise (feTurbulence → feColorMatrix เป็นสี+ความโปร่ง)
+///   แต่ละชั้นหมุนคนละความเร็ว/ทิศ (CSS .orb-swirl) ลาย noise ค่อยๆ ยืดหดเอง ควันจึงไม่ซ้ำ
+/// - สายควันบาง 2 เส้น บิดด้วย feDisplacementMap ให้ดูพลิ้ว
+/// - mask วงกลมนุ่ม: ควันหนาตรงกลาง จางที่ขอบ (ไม่มีวงแหวน)
+/// - ผิวแก้ว: แสงสะท้อนมุมบน + ขอบสว่างบาง + เงาสะท้อนด้านล่าง
+const ORB_SVG: &str = r##"<svg viewBox="0 0 100 100" aria-hidden="true">
+<defs>
+<radialGradient id="wo-base" cx="50%" cy="60%" r="60%"><stop offset="0" stop-color="#34226b"/><stop offset=".65" stop-color="#1d1245"/><stop offset="1" stop-color="#0d0822"/></radialGradient>
+<radialGradient id="wo-core" cx="50%" cy="52%" r="50%"><stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset=".6" stop-color="#fff" stop-opacity=".75"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<radialGradient id="wo-glow" cx="50%" cy="54%" r="40%"><stop offset="0" stop-color="#f3d9ff" stop-opacity=".55"/><stop offset="1" stop-color="#b48cff" stop-opacity="0"/></radialGradient>
+<radialGradient id="wo-edge" cx="50%" cy="50%" r="50%"><stop offset=".7" stop-color="#0b0620" stop-opacity="0"/><stop offset="1" stop-color="#0b0620" stop-opacity=".65"/></radialGradient>
+<radialGradient id="wo-low" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#e6d6ff" stop-opacity=".32"/><stop offset="1" stop-color="#e6d6ff" stop-opacity="0"/></radialGradient>
+<filter id="wo-soft"><feGaussianBlur stdDeviation="1.2"/></filter>
+<radialGradient id="wo-shine" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".5" stop-color="#fff" stop-opacity=".25"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<mask id="wo-mask"><circle cx="50" cy="50" r="46" fill="url(#wo-core)"/></mask>
+<filter id="wo-f1" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+<feTurbulence type="fractalNoise" baseFrequency=".032" numOctaves="4" seed="3"><animate attributeName="baseFrequency" dur="16s" values=".032;.040;.032" repeatCount="indefinite"/></feTurbulence>
+<feColorMatrix values="0 0 0 0 1  0 0 0 0 .62  0 0 0 0 .86  2.6 0 0 0 -1.05"/>
+<feGaussianBlur stdDeviation=".8"/>
+</filter>
+<filter id="wo-f2" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+<feTurbulence type="fractalNoise" baseFrequency=".026" numOctaves="4" seed="11"><animate attributeName="baseFrequency" dur="21s" values=".026;.034;.026" repeatCount="indefinite"/></feTurbulence>
+<feColorMatrix values="0 0 0 0 .56  0 0 0 0 .9  0 0 0 0 .84  0 2.6 0 0 -1.1"/>
+<feGaussianBlur stdDeviation=".8"/>
+</filter>
+<filter id="wo-f3" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+<feTurbulence type="fractalNoise" baseFrequency=".03" numOctaves="4" seed="27"/>
+<feColorMatrix values="0 0 0 0 .72  0 0 0 0 .58  0 0 0 0 1  0 0 2.4 0 -.85"/>
+<feGaussianBlur stdDeviation=".8"/>
+</filter>
+<filter id="wo-wisp" x="-20%" y="-20%" width="140%" height="140%">
+<feTurbulence type="fractalNoise" baseFrequency=".05" numOctaves="2" seed="5"/>
+<feDisplacementMap in="SourceGraphic" scale="14" xChannelSelector="R" yChannelSelector="G"/>
+<feGaussianBlur stdDeviation="1.1"/>
+</filter>
+<clipPath id="wo-clip"><circle cx="50" cy="50" r="50"/></clipPath>
+</defs>
+<g clip-path="url(#wo-clip)">
+<circle cx="50" cy="50" r="50" fill="url(#wo-base)"/>
+<circle cx="50" cy="54" r="34" fill="url(#wo-glow)"/>
+<g class="orb-smoke" mask="url(#wo-mask)" style="mix-blend-mode:screen">
+<g class="orb-swirl"><rect x="-20" y="-20" width="140" height="140" filter="url(#wo-f3)"/></g>
+<g class="orb-swirl rev"><rect x="-20" y="-20" width="140" height="140" filter="url(#wo-f1)"/></g>
+<g class="orb-swirl slow"><rect x="-20" y="-20" width="140" height="140" filter="url(#wo-f2)"/></g>
+<g class="orb-swirl" filter="url(#wo-wisp)" fill="none" stroke-linecap="round">
+<path d="M22 58 C30 40 52 34 64 44 S74 66 58 70" stroke="#ffc6ec" stroke-width="2.2" opacity=".8"/>
+<path d="M76 42 C68 28 46 26 36 38 S30 60 44 64" stroke="#e7d6ff" stroke-width="1.6" opacity=".7"/>
+</g>
+</g>
+<g class="orb-stars" fill="#fff"><circle cx="40" cy="44" r=".9"/><circle cx="63" cy="57" r=".7"/><circle cx="52" cy="68" r=".8"/><circle cx="58" cy="35" r=".6"/></g>
+<circle cx="50" cy="50" r="50" fill="url(#wo-edge)"/>
+<ellipse cx="50" cy="88" rx="30" ry="9" fill="url(#wo-low)"/>
+<path d="M80 62 A33 33 0 0 1 56 84" fill="none" stroke="#f1e6ff" stroke-width="2.4" stroke-linecap="round" opacity=".35" filter="url(#wo-soft)"/>
+<ellipse cx="34" cy="25" rx="17" ry="10" fill="url(#wo-shine)" transform="rotate(-28 34 25)"/>
+<circle cx="70" cy="22" r="2" fill="#fff" opacity=".55"/>
+</g>
+</svg>"##;
+
+/// แถบ "ทีมกำลังทำงาน" ระหว่างรอคำตอบ: ตัวละครที่กำลังทำงานขยับ + บอกว่าทำอะไร + จุดบอกขั้น
+#[component]
+fn WorkRow() -> impl IntoView {
+    let st = use_app();
+    let chat = expect_context::<Chat>();
+    // นาฬิกาเดินทุก 0.35 วินาทีระหว่างรอ (ใช้เลื่อนขั้น + ทำจุดกระพริบ)
+    let now = RwSignal::new(js_sys::Date::now());
+    let handle = set_interval_with_handle(move || { now.try_set(js_sys::Date::now()); }, std::time::Duration::from_millis(350)).ok();
+    on_cleanup(move || {
+        if let Some(h) = handle {
+            h.clear();
+        }
+    });
+    // ขั้นที่กำลังทำ (ขั้นละ ~2.4 วินาที ขั้นสุดท้ายค้างไว้จนได้คำตอบ) — Memo: เปลี่ยนเฉพาะตอนขึ้นขั้นใหม่
+    // ตัวละครจึงไม่ถูกวาดใหม่ทุกครั้งที่นาฬิกาเดิน (แอนิเมชันไม่สะดุด)
+    let idx = Memo::new(move |_| {
+        chat.work.with(|w| w.as_ref().map(|w| (((now.get() - w.start) / 2400.0).max(0.0) as usize).min(w.steps.len().saturating_sub(1))).unwrap_or(0))
+    });
+    // ทำครบทุกขั้นแล้วยังไม่ได้คำตอบ → ข้อความปลอบใจเปลี่ยนทุก 4 วินาที (รู้ว่ายังทำงานอยู่ ไม่ได้ค้าง)
+    let wait = Memo::new(move |_| {
+        chat.work.with(|w| {
+            w.as_ref().and_then(|w| {
+                let past = now.get() - w.start - w.steps.len() as f64 * 2400.0;
+                (past > 0.0).then(|| (past / 4000.0) as usize)
+            })
+        })
+    });
+    // วินาทีที่รอแล้ว (โชว์หลัง 6 วิ) และ "พลังลูกแก้ว" 0–1 (ยิ่งคิดนาน ลูกแก้วยิ่งสว่าง เต็มที่ 12 วิ)
+    let secs = Memo::new(move |_| chat.work.with(|w| w.as_ref().map(|w| ((now.get() - w.start) / 1000.0) as u32).unwrap_or(0)));
+    view! {
+        {move || chat.work.get().map(|w| {
+            let l = st.lang.get_untracked();
+            let total = w.steps.len();
+            let crew = w.crew.clone();
+            let backup = w.backup;
+            let steps = StoredValue::new(w.steps);
+            let cur = move || steps.with_value(|s| s.get(idx.get()).cloned().unwrap_or((Who::Cat, String::new())));
+            let who = Memo::new(move |_| cur().0);
+            let text = move || match wait.get() {
+                None => cur().1,
+                Some(k) => {
+                    // ข้อแรกครั้งเดียว แล้ววนสองข้อหลัง (รอนานแค่ไหนก็ไม่โกหกว่า "ใกล้เสร็จ")
+                    let lines: [&str; 3] = match l {
+                        Lang::Th => ["คำถามนี้ต้องคิดหน่อย รอแป๊บนะ", "กำลังตรวจตัวเลขให้แน่ใจ", "ยังทำอยู่นะ ไม่ได้ค้าง"],
+                        Lang::En => ["This one takes a little thought", "Double-checking the numbers", "Still working — not stuck"],
+                    };
+                    lines[if k == 0 { 0 } else { 1 + (k - 1) % 2 }].to_string()
+                }
+            };
+            view! {
+                <div class="chat-row work-row" aria-live="polite">
+                    <span class="chat-face work-face">{move || sticker(who.get(), l, 44)}</span>
+                    <div class="chat-bubble work-bubble">
+                        <div class="work-main">
+                            <span class="work-orb" style=move || format!("--p:{:.2}", (secs.get() as f64 / 12.0).min(1.0)) inner_html=ORB_SVG></span>
+                            <span class="work-text">{text}<i class="work-dots"><b></b><b></b><b></b></i></span>
+                        </div>
+                        {backup.then(|| view! {
+                            <span class="work-note">{tr(l, "ลูกแก้วหลักพักอยู่ ใช้ลูกแก้วสำรองแทน อาจช้ากว่าปกตินิดนึง", "Main crystal ball is resting — the backup may be a little slower")}</span>
+                        })}
+                        <span class="work-meta">
+                            {(crew.len() > 1).then(|| view! {
+                                <span class="work-crew">{crew.into_iter().map(|c| view! { <span class:on=move || who.get() == c>{sticker(c, l, 22)}</span> }).collect_view()}</span>
+                            })}
+                            <span class="work-secs">{move || (secs.get() >= 6).then(|| match l {
+                                Lang::Th => format!("{} วิ", secs.get()),
+                                Lang::En => format!("{}s", secs.get()),
+                            })}</span>
+                            {(total > 1).then(|| view! {
+                                <span class="work-pips">{(0..total).map(|k| view! { <i class:done=move || k < idx.get() class:on=move || k == idx.get()></i> }).collect_view()}</span>
+                            })}
+                        </span>
+                    </div>
+                </div>
+            }
+        })}
+    }
+}
+
 /// สรุปตัวเลขทั้งหมดที่ AI ใช้ตอบได้: จากประวัติ (core) + สถานะตอนนี้ (เงินในมือ พยากรณ์ งบ)
-fn build_facts(st: AppState, l: Lang) -> String {
+pub(crate) fn build_facts(st: AppState, l: Lang) -> String {
     let today = st.clock.get_untracked().today;
     let mut f = st.txs.with_untracked(|t| ask::facts(t, today));
     let snap = snapshot(st);
@@ -113,11 +681,75 @@ fn Bubble(m: Msg) -> impl IntoView {
     let shown = RwSignal::new(0_usize);
     let count = m.evidence.len();
     let evidence = StoredValue::new(m.evidence);
+    // เพิ่งตอบ: ตัวหนังสือค่อยๆ โผล่ทีละคำ + แมวเล่นท่าตามอารมณ์
+    let live = !m.me && js_sys::Date::now() - m.at < 1500.0;
+    // ข้อความที่เราเพิ่งส่ง → พุ่งขึ้นจากช่องพิมพ์
+    let sent = m.me && js_sys::Date::now() - m.at < 1500.0;
+    let row = if m.me { format!("chat-row me{}", if sent { " sent" } else { "" }) } else { format!("chat-row mood-{}{}", m.mood, if live { " live" } else { "" }) };
+    let badge = mood_badge(&m.mood);
+    // ข้อความ + ไฮไลต์ (**…** → แถบสีเน้น) ถ้าเพิ่งตอบ ตัวหนังสือค่อยๆ โผล่ทีละคำ
+    let lang = st.lang.get_untracked();
+    let mut i = 0usize;
+    // คำตอบของแมว: ไฮไลต์ทั้งจุดที่ AI เน้น (**…**) และตัวเลขสำคัญที่แอปหาเจอเอง (ยอดเงิน วันที่ จำนวนวัน)
+    // ข้อความของผู้ใช้: ไม่ไฮไลต์ แสดงตามที่พิมพ์
+    let marks: Vec<(String, Mark)> = if m.me { vec![(m.text.clone(), Mark::Plain)] } else { highlight::split(&m.text) };
+    let parts = marks.into_iter().map(|(seg, mark)| {
+        let first = i;
+        // ไฮไลต์สั้นๆ (ตัวเลข/วันที่/คำตัดสิน) ห้ามตัดขึ้นบรรทัดใหม่กลางคำ เช่น "150 | บาท"
+        let short = seg.chars().count() <= 16;
+        let inner = if live {
+            crate::scroll::words(&seg, lang).into_iter().map(|w| {
+                i += 1;
+                view! { <span class="w" style=format!("--i:{}", (i - 1).min(160))>{w}</span> }.into_any()
+            }).collect_view().into_any()
+        } else {
+            seg.into_any()
+        };
+        match mark {
+            Mark::Key => view! { <mark class="hl" class:short=short style=format!("--i:{}", first.min(160))>{inner}</mark> }.into_any(),
+            Mark::Fact => view! { <mark class="hl fact" class:short=short style=format!("--i:{}", first.min(160))>{inner}</mark> }.into_any(),
+            Mark::Plain => inner,
+        }
+    }).collect_view();
+    let text = (!m.text.trim().is_empty()).then(|| view! { <p class:type-in=live>{parts}</p> });
+    let photos = m.images.clone();
+    let n_photos = photos.len();
+    let had_photo = m.me && m.model == "photo";
+    let chip = match m.model.as_str() {
+        "deep" => Some(("🧠", "คิดลึก", "deep think")),
+        "vision" => Some(("👁️", "ดูรูป", "looked at photo")),
+        "local" => Some(("🧮", "คิดเลขจากข้อมูลจริง", "calculated from your data")),
+        "backup" => Some(("🔮", "ลูกแก้วสำรอง", "backup crystal ball")),
+        _ => None,
+    };
+    let (msg_id, actions) = (m.id, m.actions.clone());
+    // ใครพูดฟองนี้ — แม่หมอไม่ต้องขึ้นชื่อ (เป็นเจ้าของแชตอยู่แล้ว) ตัวอื่นขึ้นชื่อ + หน้าที่
+    let who = Who::from_key(&m.who).unwrap_or(Who::Cat);
+    let guest = !m.me && who != Who::Cat;
+    let row = if guest { format!("{row} guest who-{}", who.key()) } else { row };
+    let reaction = m.reaction.clone().and_then(|(k, e)| Who::from_key(&k).map(|w| (w, e)));
     view! {
-        <div class="chat-row" class:me=m.me>
-            {(!m.me).then(|| view! { <span class="chat-face">{move || sticker(Who::Cat, st.lang.get(), 40)}</span> })}
+        <div class=row>
+            {(!m.me).then(|| view! {
+                <span class="chat-face">
+                    {move || sticker(who, st.lang.get(), if guest { 36 } else { 40 })}
+                    {(!badge.is_empty()).then(|| view! { <i class="mood-badge" aria-hidden="true">{badge}</i> })}
+                </span>
+            })}
             <div class="chat-bubble">
-                <p>{m.text}</p>
+                {guest.then(|| view! { <span class="chat-who">{move || who.name(st.lang.get())}<small>{move || who.role(st.lang.get())}</small></span> })}
+                {reaction.map(|(w, e)| view! {
+                    <span class="chat-react" title=move || w.name(st.lang.get())>{move || sticker(w, st.lang.get(), 26)}<i>{e.clone()}</i></span>
+                })}
+                {(n_photos > 0).then(|| view! {
+                    <div class="chat-photos" class:many={n_photos > 1}>
+                        {photos.into_iter().map(|src| view! { <img class="chat-photo" src=src alt=""/> }).collect_view()}
+                    </div>
+                })}
+                {had_photo.then(|| view! { <span class="chat-photo-gone">{move || tr(st.lang.get(), "📷 รูป (ไม่ได้เก็บรูปไว้ในเครื่อง)", "📷 photo (not kept)")}</span> })}
+                {text}
+                {chip.map(|(icon, th, en)| view! { <span class="model-chip">{icon}" "{move || tr(st.lang.get(), th, en)}</span> })}
+                {(!actions.is_empty()).then(|| view! { <ActionCards msg_id=msg_id actions=actions.clone()/> })}
                 {(count > 0).then(|| view! {
                     <button class="chat-more" on:click=move |_| shown.update(|n| *n = if *n == 0 { 30 } else { 0 })>
                         {move || if shown.get() == 0 { format!("{} ({count})", tr(st.lang.get(), "ดูรายการประกอบ", "Supporting entries")) } else { tr(st.lang.get(), "ซ่อนรายการ", "Hide entries").to_string() }}
@@ -139,6 +771,82 @@ fn Bubble(m: Msg) -> impl IntoView {
     }
 }
 
+/// การ์ด "แม่หมอเหมียวจะทำ…" — กดยืนยันก่อนทุกครั้ง แล้วค่อยลงมือ (ดู agent.rs)
+#[component]
+fn ActionCards(msg_id: usize, actions: Vec<Action>) -> impl IntoView {
+    let st = use_app();
+    let chat = expect_context::<Chat>();
+    let ask_open = use_context::<crate::cast::AskOpen>();
+    let actions = StoredValue::new(actions);
+    let key = move |i: usize| format!("{msg_id}:{i}");
+    let state = move |i: usize| chat.cards.with(|c| c.get(&key(i)).cloned().unwrap_or(Card::Pending));
+    let run = move |i: usize| {
+        let Some(a) = actions.with_value(|v| v.get(i).cloned()) else { return };
+        if !matches!(state(i), Card::Pending | Card::Failed(_)) {
+            return;
+        }
+        chat.set_card(key(i), Card::Working);
+        spawn_local(async move {
+            let r = crate::agent::run(st, a, ask_open).await;
+            chat.set_card(key(i), match r { Ok(msg) => Card::Done(msg), Err(e) => Card::Failed(e) });
+        });
+    };
+    // "ยืนยันทั้งหมด" ข้ามการ์ดที่น่าจะจดซ้ำ — ต้องกด "จดซ้ำอยู่ดี" ทีละใบเอง
+    let dup = move |a: &Action| crate::agent::duplicate_of(st, a).is_some();
+    let batch = move || actions.with_value(|v| (0..v.len()).filter(|i| v[*i].changes_data() && !dup(&v[*i]) && matches!(state(*i), Card::Pending)).collect::<Vec<usize>>());
+    let pending = move || batch().len();
+    view! {
+        <div class="agent-cards">
+            <p class="agent-title">{move || tr(st.lang.get(), "🔮 ทีมเตรียมให้แล้ว — กดยืนยันก่อนนะ", "🔮 The team prepared this — confirm to apply")}</p>
+            {move || {
+                let l = st.lang.get();
+                actions.with_value(|v| v.iter().enumerate().map(|(i, a)| {
+                    let s = state(i);
+                    let text = crate::agent::card_text(st, a, l, matches!(s, Card::Pending));
+                    let open = !a.changes_data();
+                    let twin = matches!(s, Card::Pending) && dup(a);
+                    let danger = a.destructive() || twin;
+                    let cls = format!("agent-card{}{}", if danger { " danger" } else { "" }, match &s { Card::Done(_) => " done", Card::Cancelled => " cancelled", Card::Failed(_) => " failed", _ => "" });
+                    let boss = crate::agent::owner(a);
+                    view! {
+                        <div class=cls>
+                            <span class="agent-boss" title=boss.name(l)>{sticker(boss, l, 30)}</span>
+                            <span class="agent-text">{text}</span>
+                            <div class="agent-btns">{match s {
+                                Card::Pending => view! {
+                                    <button class="btn small" on:click=move |_| run(i)>{if open { tr(l, "ไปเลย", "Go") } else if twin { tr(l, "จดซ้ำอยู่ดี", "Record anyway") } else { tr(l, "ยืนยัน", "Confirm") }}</button>
+                                    <button class="link small" on:click=move |_| chat.set_card(key(i), Card::Cancelled)>{tr(l, "ไม่เอา", "No")}</button>
+                                }.into_any(),
+                                Card::Working => view! { <span class="agent-status">{tr(l, "กำลังทำ…", "Working…")}</span> }.into_any(),
+                                Card::Done(msg) => view! { <span class="agent-status ok">"✓ "{msg}</span> }.into_any(),
+                                Card::Cancelled => view! { <span class="agent-status">{tr(l, "ยกเลิกแล้ว", "Cancelled")}</span> }.into_any(),
+                                Card::Failed(e) => view! {
+                                    <span class="agent-status bad">"✗ "{e}</span>
+                                    <button class="link small" on:click=move |_| run(i)>{tr(l, "ลองอีกครั้ง", "Retry")}</button>
+                                }.into_any(),
+                            }}</div>
+                        </div>
+                    }
+                }).collect_view())
+            }}
+            <Show when=move || { pending() > 1 }>
+                <button class="btn small agent-all" on:click=move |_| {
+                    // ทีละงานตามลำดับ (บางงานพึ่งงานก่อนหน้า)
+                    let todo: Vec<usize> = batch();
+                    for i in &todo { chat.set_card(key(*i), Card::Working); }
+                    spawn_local(async move {
+                        for i in todo {
+                            let Some(a) = actions.with_value(|v| v.get(i).cloned()) else { continue };
+                            let r = crate::agent::run(st, a, ask_open).await;
+                            chat.set_card(key(i), match r { Ok(msg) => Card::Done(msg), Err(e) => Card::Failed(e) });
+                        }
+                    });
+                }>{move || tr(st.lang.get(), "ยืนยันทั้งหมด", "Confirm all")}</button>
+            </Show>
+        </div>
+    }
+}
+
 #[component]
 pub fn AskPiggy() -> impl IntoView {
     let st = use_app();
@@ -146,47 +854,198 @@ pub fn AskPiggy() -> impl IntoView {
     let input = RwSignal::new(String::new());
     let thread = NodeRef::<leptos::html::Div>::new();
 
-    // มีข้อความใหม่ / กำลังพิมพ์ → เลื่อนลงล่างสุดเสมอ
+    // มีข้อความใหม่ / มีคนกำลังพิมพ์ → เลื่อนลงล่างสุด (ยกเว้นกำลังเลื่อนขึ้นไปอ่านของเก่า แต่ถ้าเราเพิ่งส่งเองก็เลื่อนลง)
+    let first_paint = StoredValue::new(true);
     Effect::new(move |_| {
-        chat.msgs.with(|m| m.len());
+        let mine = chat.msgs.with(|m| m.last().is_some_and(|x| x.me));
         chat.busy.get();
+        chat.typing.get();
+        let instant = first_paint.get_value();
+        first_paint.set_value(false);
         set_timeout(move || {
             if let Some(el) = thread.get_untracked() {
-                el.set_scroll_top(el.scroll_height());
+                let away = (el.scroll_height() - el.scroll_top() - el.client_height()) > 160;
+                if instant || mine || !away {
+                    if instant || calm() {
+                        el.set_scroll_top(el.scroll_height());
+                    } else {
+                        let o = web_sys::ScrollToOptions::new();
+                        o.set_top(el.scroll_height() as f64);
+                        o.set_behavior(web_sys::ScrollBehavior::Smooth);
+                        el.scroll_to_with_scroll_to_options(&o);
+                    }
+                }
             }
         }, std::time::Duration::from_millis(40));
     });
 
+    // โหลดประวัติแชตของบัญชีนี้ (ครั้งแรกที่เปิด / หลังสลับบัญชี)
+    Effect::new(move |_| {
+        if st.session.with(|s| s.is_some()) {
+            chat.load(st);
+        }
+    });
+    // พลังลูกแก้ววันนี้ (ใช้โควตา AI ไปเท่าไหร่): ถามตอนเปิดแชต และทุกครั้งที่แมวตอบเสร็จ
+    // (busy กลับเป็น false) — ถามไม่สำเร็จก็คงค่าเดิมไว้ ไม่รบกวนการคุย
+    let power = RwSignal::new(None::<crate::orb::Power>);
+    // คำตอบล่าสุดของ AI มาจากลูกแก้วสำรองไหม — รู้แน่กว่าเซิร์ฟเวอร์ (คนละเครื่องอาจยังไม่เห็นว่าลูกหลักล่ม)
+    // Some((true, เวลา)) = สำรอง, Some((false, เวลา)) = ลูกหลักตอบ, None = ยังไม่มีคำตอบจาก AI ในรอบนี้
+    // เชื่อได้แค่ 30 นาที (เท่ากับที่เซิร์ฟเวอร์พักลูกหลัก) — เปิดแชตค้างไว้ข้ามคืน ลูกแก้วต้องไม่หลับค้างทั้งที่ลูกหลักตื่นแล้ว
+    let via_backup = RwSignal::new(None::<(bool, f64)>);
+    // ถามพลังใหม่ทุก 5 นาทีด้วย (นาฬิกาแอปเดินทุกนาที → ค่านี้เปลี่ยนทุก 5 นาที) ไม่ใช่แค่ตอนตอบเสร็จ
+    let every5 = Memo::new(move |_| {
+        st.clock.track();
+        (js_sys::Date::now() / 300_000.0) as u64
+    });
+    Effect::new(move |_| {
+        every5.track();
+        let idle = !chat.busy.get();
+        if idle && st.session.with(|s| s.is_some()) {
+            spawn_local(async move {
+                if let Ok(q) = api::ai_quota(st).await {
+                    power.set(q.used.filter(|_| q.limit > 0.0).map(|used| crate::orb::Power {
+                        used,
+                        limit: q.limit,
+                        backup: q.backup,
+                        main_ok: match via_backup.get_untracked() {
+                            // เพิ่งได้คำตอบจากตัวสำรอง (ภายใน 30 นาที) = ลูกหลักใช้ไม่ได้อยู่ (แม้ตัวเลขจะยังไม่เต็ม)
+                            Some((true, at)) if js_sys::Date::now() - at < 30.0 * 60_000.0 => Some(false),
+                            _ => q.main.as_deref().and_then(|m| match m {
+                                "ok" => Some(true),
+                                "empty" => Some(false),
+                                _ => None,
+                            }),
+                        },
+                    }));
+                }
+            });
+        }
+    });
+    // รูปที่แนบรอส่ง (data URL ที่ย่อแล้ว สูงสุด 4 รูปต่อข้อความ) + กำลังย่อรูปอยู่ไหม
+    let photos = RwSignal::new(Vec::<String>::new());
+    let shrinking = RwSignal::new(false);
+    let pick_photo = move |e: leptos::ev::Event| {
+        use wasm_bindgen::JsCast;
+        let Some(el) = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+        let room = MAX_PHOTOS.saturating_sub(photos.with_untracked(|p| p.len()));
+        let files: Vec<web_sys::File> = el.files().map(|f| (0..f.length()).filter_map(|i| f.get(i)).collect()).unwrap_or_default();
+        el.set_value("");
+        let l = st.lang.get_untracked();
+        if files.len() > room {
+            st.notify(match l {
+                Lang::Th => format!("แนบได้สูงสุด {MAX_PHOTOS} รูปต่อข้อความนะคะ"),
+                Lang::En => format!("Up to {MAX_PHOTOS} photos per message"),
+            });
+        }
+        let files: Vec<web_sys::File> = files.into_iter().take(room).collect();
+        if files.is_empty() {
+            return;
+        }
+        shrinking.set(true);
+        spawn_local(async move {
+            // ทีละรูป: ด้านยาวสุด 1024 px คุณภาพ 0.8 → ราว 100–250 KB อ่านตัวหนังสือในสลิป/ใบเสร็จได้ชัด
+            for file in files {
+                match crate::img::fit_jpeg(&file, 1024.0, 0.8).await {
+                    Ok(url) if url.len() <= 2_000_000 => {
+                        photos.try_update(|p| if p.len() < MAX_PHOTOS { p.push(url) });
+                    }
+                    _ => st.notify(tr(l, "มีรูปที่เปิดไม่ได้ ลองรูปอื่นนะคะ", "Couldn't open one of the photos")),
+                }
+            }
+            shrinking.try_set(false);
+        });
+    };
+
+    // คำที่กำลังพิมพ์หลัง @ (ยังไม่เว้นวรรค) → เปิดรายชื่อตัวละครให้เลือก
+    let mention_q = Memo::new(move |_| {
+        input.with(|t| {
+            let at = t.rfind('@')?;
+            let q = &t[at + 1..];
+            (!q.contains(char::is_whitespace) && q.chars().count() <= 12 && mention(t).map_or(true, |_| !t[at..].contains(' '))).then(|| q.to_lowercase())
+        })
+    });
     let submit = move |text: String| {
-        if chat.busy.get_untracked() {
+        if chat.busy.get_untracked() || shrinking.get_untracked() {
             return;
         }
         let text: String = text.trim().chars().take(300).collect();
-        if text.is_empty() {
+        let images = photos.get_untracked();
+        if text.is_empty() && images.is_empty() {
             return;
         }
         input.set(String::new());
+        photos.set(vec![]);
         let l = st.lang.get_untracked();
-        // บทสนทนา 6 ข้อความล่าสุด ให้ AI ตอบต่อเนื่องได้ ("แล้วเดือนก่อนล่ะ?")
+        // บทสนทนา 4 ข้อความล่าสุด (ฟองทีมรอบเดียวกันนับเป็น 1) ให้ AI ตอบต่อเนื่องได้ ("แล้วเดือนก่อนล่ะ?") — ส่งแค่ข้อความ ไม่ส่งรูปเก่าซ้ำ
+        // (ประวัติที่เก็บไว้ดูในแอปไม่เสียโควตา — เสียตอนส่งไปให้ AI อ่านเป็นบริบท จึงส่งแค่ท้ายๆ ย่อให้สั้น
+        // และไม่ส่งฟองแจ้งข้อผิดพลาดของแมว เช่น "โควตาหมด" ที่ไม่มีประโยชน์ต่อคำตอบ)
         let history: Vec<serde_json::Value> = chat.msgs.with_untracked(|m| {
-            m.iter().rev().take(6).rev().map(|m| serde_json::json!({ "role": if m.me { "user" } else { "assistant" }, "text": m.text.chars().take(500).collect::<String>() })).collect()
+            let kept: Vec<serde_json::Value> = m.iter().rev().filter(|m| m.me || !m.model.is_empty() || m.mood != "sad").take(8).collect::<Vec<_>>().into_iter().rev().map(|m| {
+                let mut t: String = plain(&m.text).chars().take(300).collect();
+                if m.me && (!m.images.is_empty() || m.model == "photo") {
+                    t = match &m.photo_note {
+                        Some(n) => match l {
+                            Lang::Th => format!("[ส่งรูป: {}] {t}", n.chars().take(300).collect::<String>()),
+                            Lang::En => format!("[sent photo: {}] {t}", n.chars().take(300).collect::<String>()),
+                        },
+                        None => tr(l, "[ส่งรูป] ", "[sent photo] ").to_string() + &t,
+                    };
+                }
+                if !m.me && !m.who.is_empty() && m.who != "cat" {
+                    t = format!("[{}] {t}", m.who);
+                }
+                serde_json::json!({ "role": if m.me { "user" } else { "assistant" }, "text": t })
+            }).collect();
+            // ฟองของทีมที่ตอบรอบเดียวกันรวมเป็นข้อความเดียว — AI จะเห็นว่าใครพูดอะไรต่อกัน (และไม่กินโควตาประวัติ)
+            let mut merged: Vec<serde_json::Value> = vec![];
+            for v in kept {
+                let same = merged.last().is_some_and(|p| p["role"] == "assistant" && v["role"] == "assistant");
+                if same {
+                    let p = merged.last_mut().unwrap();
+                    let joined = format!("{}\n{}", p["text"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
+                    p["text"] = serde_json::Value::String(joined);
+                } else {
+                    merged.push(v);
+                }
+            }
+            let n = merged.len();
+            merged.into_iter().skip(n.saturating_sub(4)).collect()
         });
-        chat.push(true, text.clone(), vec![]);
+        // @ตัวละคร → คุยกับตัวนั้นตรงๆ / ตัวละครกดรีแอ็กชันข้อความเรา (กฎในเครื่อง ไม่ใช้ AI)
+        let speaker = mention(&text).filter(|w| *w != Who::Cat);
+        let mut me = Msg::user(text.clone(), images.clone());
+        me.reaction = react(st, &text, images.len()).map(|(w, e)| (w.key().to_string(), e.to_string()));
+        chat.push(me);
         chat.busy.set(true);
+        let mut work = plan_work(&text, images.len(), speaker, l);
+        work.backup = power.get_untracked().is_some_and(|p| p.main_ok == Some(false));
+        chat.work.set(Some(work));
         let owner = st.session.get_untracked().and_then(|s| piggy_core::jwt::claims(&s.access_token).map(|c| c.sub));
         spawn_local(async move {
-            // 1) ถามเรื่องอะไร
-            let intent = match ask::quick(&text) {
-                Some(i) => Some(i),
-                None => api::interpret_question(st, &text).await.ok(),
+            // 1) คำถามที่คิดเลขเองได้แน่ๆ — ตอบในเครื่องเลย ไม่ให้ AI ตีความตัวเลข (มีรูปแนบ / เรียก @ = ให้ AI ตอบ)
+            let has_photos = !images.is_empty();
+            let purchase = if has_photos || speaker.is_some() { None } else { ask::purchase_amount(&text).and_then(|a| purchase_answer(st, a, l)) };
+            let is_purchase = purchase.is_some();
+            let fixed = if has_photos || speaker.is_some() {
+                None
+            } else {
+                purchase.or_else(|| ask::spend_rate(&text).and_then(|r| rate_answer(st, r, l)))
+            };
+            let is_fixed = fixed.is_some();
+            let local_mood = fixed.as_ref().map(|p| p.1);
+            let fixed = fixed.map(|p| p.0);
+            let intent = match (&fixed, has_photos, ask::quick(&text)) {
+                (Some(_), _, _) | (None, true, _) => None,
+                (None, false, Some(i)) => Some(i),
+                (None, false, None) => api::interpret_question(st, &text).await.ok(),
             };
             // 2) คิดเลขในเครื่อง (ถ้าทำได้)
-            let local = intent.and_then(|i| local_answer(st, &i, l));
+            let local = fixed.or_else(|| intent.and_then(|i| local_answer(st, &i, l)));
             // 3) ให้ AI เล่า
             let mut facts = build_facts(st, l);
             if let Some(a) = &local {
                 facts.push_str("\nCOMPUTED_FOR_THIS_QUESTION:\n");
-                facts.push_str(&a.lines.join("\n"));
+                facts.push_str(&plain(&a.lines.join("\n")));
             }
             // ถามถึงวัน/เดือน/ปีที่ระบุ: ใช้แฟ้มของคุณฮูกคิดยอดของช่วงนั้นให้แม่นๆ
             let today = st.clock.get_untracked().today;
@@ -198,68 +1057,349 @@ pub fn AskPiggy() -> impl IntoView {
                     r.from, r.to, r.spent, r.income, r.count, r.per_day, tops.join(", ")
                 ));
             }
-            let reply = api::chat(st, &serde_json::json!({ "question": text, "lang": if l == Lang::Th { "th" } else { "en" }, "facts": facts, "history": history })).await;
-            // ระหว่างรอ ถ้าสลับบัญชี/ออกจากระบบ → ทิ้งคำตอบ
-            let current = st.session.get_untracked().and_then(|s| piggy_core::jwt::claims(&s.access_token).map(|c| c.sub));
-            if owner == current && owner.is_some() {
-                let (text, evidence) = match (reply, local) {
-                    (Ok(r), a) => (r, a.map(|a| a.evidence).unwrap_or_default()),
-                    // 4) AI ใช้ไม่ได้ แต่คิดเลขได้ → ตอบตัวเลขตรงๆ
-                    (Err(_), Some(a)) => (a.lines.join("\n"), a.evidence),
-                    (Err(_), None) => (tr(l, "ตอนนี้เหมียวติดต่อ AI ไม่ได้ ลองใหม่อีกครั้ง หรือกดคำถามตัวอย่างด้านล่างได้เลย (ใช้ได้แม้ไม่มี AI)", "I can't reach the AI right now. Try again, or tap an example below (those work without AI).").to_string(), vec![]),
-                };
-                chat.push(false, text, evidence);
+            let lang = if l == Lang::Th { "th" } else { "en" };
+            let alive = move || {
+                let current = st.session.get_untracked().and_then(|s| piggy_core::jwt::claims(&s.access_token).map(|c| c.sub));
+                owner == current && owner.is_some()
+            };
+            // ซื้อได้ไหม / ใช้วันละเท่านี้อยู่ได้ถึงไหน → แม่หมอตอบจากตัวเลขในเครื่องตรงๆ (ตัวเลขไม่เพี้ยน)
+            if is_fixed {
+                if let (Some(a), true) = (local, alive()) {
+                    let verdict = plain(&a.lines.join("\n"));
+                    let mut m = Msg::bot("cat", a.lines.join("\n"), local_mood.unwrap_or("thinking"));
+                    (m.evidence, m.model) = (a.evidence, "local".into());
+                    chat.push(m);
+                    // เรื่องซื้อของ → เปิด "สภากระปุก" ให้ทีมออกความเห็นต่อ (คำตัดสินยังเป็นของแอป ทีมแค่เสริม)
+                    if is_purchase {
+                        chat.work.set(Some(council_work(l)));
+                        let body = serde_json::json!({
+                            "question": text, "lang": lang, "facts": facts, "history": history,
+                            "today": today.to_string(), "council": verdict,
+                        });
+                        if let Ok(r) = api::chat(st, &body).await {
+                            if alive() {
+                                for t in r.turns.into_iter().filter(|t| t.who != "cat" && !t.text.trim().is_empty()) {
+                                    chat.push(Msg::bot(&t.who, t.text, &t.mood));
+                                }
+                            }
+                        }
+                    }
+                }
+                chat.work.set(None);
+                chat.busy.try_set(false);
+                return;
             }
+            let mut body = serde_json::json!({
+                "question": text, "lang": lang, "facts": facts, "history": history, "today": today.to_string(),
+            });
+            if has_photos {
+                body["images"] = serde_json::json!(images);
+            }
+            if let Some(w) = speaker {
+                body["speaker"] = serde_json::json!(w.key());
+            }
+            let reply = api::chat(st, &body).await;
+            // ระหว่างรอ ถ้าสลับบัญชี/ออกจากระบบ → ทิ้งคำตอบ
+            if alive() {
+                match (reply, local) {
+                    (Ok(r), a) => {
+                        if let Some(n) = r.photo.clone().filter(|n| !n.trim().is_empty()) {
+                            chat.note_photo(n);
+                        }
+                        // แต่ละตัวพูดคนละฟอง — รายการประกอบอยู่ฟองแรก การ์ดงานกับป้ายโมเดลอยู่ฟองสุดท้าย
+                        let main = speaker.map(|w| w.key()).unwrap_or("cat");
+                        let mut turns: Vec<(String, String, String)> = r.turns.into_iter().filter(|t| !t.text.trim().is_empty()).map(|t| (t.who, t.mood, t.text)).collect();
+                        if turns.is_empty() {
+                            let text = if r.reply.trim().is_empty() && !r.actions.is_empty() {
+                                tr(l, "ได้เลยค่ะ เหมียวเตรียมไว้ให้แล้ว กดยืนยันได้เลย", "Done — confirm below.").to_string()
+                            } else {
+                                r.reply
+                            };
+                            turns.push((main.to_string(), r.mood.unwrap_or_else(|| "neutral".into()), text));
+                        }
+                        let n = turns.len();
+                        let mut evidence = a.map(|a| a.evidence).unwrap_or_default();
+                        let (mut actions, model) = (r.actions, r.model);
+                        // ใครตอบ: ลูกแก้วสำรอง → ลูกแก้วบนหัวแชตเปลี่ยนเป็น "ใช้สำรอง" ทันที (ถามพลังใหม่หลังตอบเสร็จ)
+                        via_backup.set(Some((model == "backup", js_sys::Date::now())));
+                        // ทีมทยอยพูดทีละฟอง: ฟองแรกขึ้นทันที ตัวถัดไปโชว์ "กำลังพิมพ์…" ก่อน
+                        // (นานตามความยาวข้อความ 0.7–1.5 วินาที) เหมือนแชตกลุ่มจริง
+                        chat.work.set(None);
+                        let calm = calm();
+                        for (i, (who, mood, text)) in turns.into_iter().enumerate() {
+                            if i > 0 && !calm {
+                                chat.typing.try_set(Some(Who::from_key(&who).unwrap_or(Who::Cat)));
+                                sleep((450 + text.chars().count() as i32 * 10).clamp(700, 1500)).await;
+                                chat.typing.try_set(None);
+                                if !alive() {
+                                    break;
+                                }
+                            }
+                            let mut m = Msg::bot(&who, text, &mood);
+                            m.evidence = std::mem::take(&mut evidence);
+                            if i + 1 == n {
+                                m.actions = std::mem::take(&mut actions);
+                                m.model = model.clone();
+                            }
+                            chat.push(m);
+                        }
+                    }
+                    // 4) AI ใช้ไม่ได้ แต่คิดเลขได้ → ตอบตัวเลขตรงๆ
+                    (Err(_), Some(a)) => {
+                        let mut m = Msg::bot("cat", a.lines.join("\n"), local_mood.unwrap_or("thinking"));
+                        (m.evidence, m.model) = (a.evidence, "local".into());
+                        chat.push(m);
+                    }
+                    (Err(e), None) => {
+                        let msg = if e == "ai_quota" {
+                            tr(l, "วันนี้พลังลูกแก้วหมดแล้วค่ะ 🔮 (โควตา AI ฟรีรายวันใช้ครบแล้ว) จะกลับมาตอน 7 โมงเช้า ระหว่างนี้ถาม \"ซื้อ X บาทได้ไหม\" หรือ \"ใช้วันละ X อยู่ได้ถึงวันไหน\" ได้ปกตินะ เหมียวคิดเลขเองได้", "The crystal ball is out of power for today 🔮 (daily free AI quota used up). Back at 7 AM Thai time. \"Can I buy X?\" and \"How long will X a day last?\" still work — I calculate those myself.")
+                        } else if e == "offline" {
+                            tr(l, "ตอนนี้ไม่มีเน็ตค่ะ ต่อเน็ตแล้วถามใหม่ได้เลย (คำถามตัวอย่างด้านล่างบางข้อใช้ได้แม้ออฟไลน์)", "You're offline — reconnect and ask again.")
+                        } else {
+                            tr(l, "ตอนนี้เหมียวติดต่อ AI ไม่ได้ ลองใหม่อีกครั้ง หรือกดคำถามตัวอย่างด้านล่างได้เลย (ใช้ได้แม้ไม่มี AI)", "I can't reach the AI right now. Try again, or tap an example below (those work without AI).")
+                        };
+                        chat.push(Msg::bot("cat", msg.to_string(), "sad"));
+                    }
+                }
+            }
+            chat.work.set(None);
             chat.busy.try_set(false);
         });
     };
 
     let samples = [
         ("เงินจะพอใช้ถึงวันไหน?", "How long will my money last?"),
+        ("ถ้าใช้วันละ 150 จะอยู่ได้ถึงวันไหน?", "If I spend 150 a day, how long will it last?"),
+        ("ถ้าซื้อของ 1,500 บาทวันนี้ จะพอไหม?", "Can I afford a 1,500 baht buy today?"),
+        ("จดข้าวมันไก่ 50 บาท", "Log chicken rice 50 baht"),
+        ("ตั้งงบวันละ 300 บาท", "Set my daily budget to 300"),
         ("ทำไมอาทิตย์นี้ใช้เยอะขึ้น?", "Why did spending change this week?"),
         ("เดือนนี้ซื้อกาแฟไปเท่าไหร่?", "How much did I spend on coffee this month?"),
-        ("มีรายจ่ายอะไรที่ซื้อซ้ำบ่อย?", "What do I buy repeatedly?"),
-        ("ถ้าลดรายจ่ายวันละ 20 บาท เงินจะพอถึงวันไหน?", "What if I spend 20 baht less per day?"),
         ("ช่วยแนะนำวิธีประหยัดที่เหมาะกับเราหน่อย", "Suggest saving tips that fit my habits"),
+        ("@คุณฮูก เดือนนี้ใช้อะไรไปบ้าง", "@Hoot what did I spend on this month?"),
+        ("@โค้ชชิบะ ช่วยคุมงบให้หน่อย", "@Shiba help me stick to my budget"),
     ];
+    // ── หน้าแชต ──
+    let close = crate::cast::chat_closer();
+    // ปัดหัวแชตลงเพื่อปิด (มือถือ): ระยะที่ลากอยู่ → ขยับทั้งหน้าตามนิ้ว ปล่อยเกิน 110px = ปิด
+    let drag = RwSignal::new(0.0_f64);
+    let drag_from = StoredValue::new(None::<f64>);
+    let touch_y = |ev: &leptos::ev::TouchEvent| ev.touches().get(0).map(|t| t.client_y() as f64);
+    // เมนู ⋯ + พื้นหลังแชต (chatbg.rs จำไว้ในเครื่อง)
+    let menu = RwSignal::new(false);
+    let bg = RwSignal::new(crate::chatbg::load());
+    let bg_open = RwSignal::new(false);
+    // เลื่อนขึ้นไปอ่านข้อความเก่า → ไม่ดึงลงล่างเอง และโชว์ปุ่ม "ข้อความใหม่ ↓"
+    let away = RwSignal::new(false);
+    let to_bottom = move |smooth: bool| {
+        if let Some(el) = thread.get_untracked() {
+            if smooth {
+                let o = web_sys::ScrollToOptions::new();
+                o.set_top(el.scroll_height() as f64);
+                o.set_behavior(web_sys::ScrollBehavior::Smooth);
+                el.scroll_to_with_scroll_to_options(&o);
+            } else {
+                el.set_scroll_top(el.scroll_height());
+            }
+        }
+    };
+    // สถานะใต้ชื่อ: ใครกำลังพิมพ์ / ทีมกำลังคิด / พร้อมคุย
+    let status = Memo::new(move |_| {
+        let l = st.lang.get();
+        if let Some(w) = chat.typing.get() {
+            return (true, match l { Lang::Th => format!("{} กำลังพิมพ์…", w.name(l)), Lang::En => format!("{} is typing…", w.name(l)) });
+        }
+        if chat.busy.get() {
+            return (true, tr(l, "ทีมกำลังคิด…", "The team is thinking…").to_string());
+        }
+        (false, tr(l, "ทีมกระปุกพร้อมช่วยค่ะ", "Your piggy team is here").to_string())
+    });
+    let nickname = StoredValue::new(st.profile.with_untracked(|p| p.as_ref().and_then(|p| p.nickname.clone()).map(|n| n.trim().to_string()).filter(|n| !n.is_empty())));
+    // การ์ดคำถามแนะนำตอนยังไม่ได้คุย (4 ข้อแรก) + ไอคอน
+    let starters = [("🔮", 0usize), ("🛍️", 2), ("✍️", 3), ("☕", 6)];
     view! {
-        <section class="card ask-piggy chat" aria-label=move || tr(st.lang.get(), "คุยกับแม่หมอเหมียว", "Chat with Madam Meow")>
-            <div class="chat-head">
-                <h3 class="hand">{move || tr(st.lang.get(), "คุยกับแม่หมอเหมียว", "Chat with Madam Meow")}</h3>
-                <Show when=move || chat.msgs.with(|m| !m.is_empty())>
-                    <button class="link" on:click=move |_| chat.msgs.set(vec![])>{move || tr(st.lang.get(), "เริ่มใหม่", "New chat")}</button>
-                </Show>
-            </div>
-            <div class="chat-thread" node_ref=thread aria-live="polite">
-                // ฟองทักทาย (ไม่นับเป็นบทสนทนา)
-                <div class="chat-row">
-                    <span class="chat-face">{move || sticker(Who::Cat, st.lang.get(), 40)}</span>
-                    <div class="chat-bubble"><p>{move || tr(st.lang.get(),
-                        "สวัสดีค่ะ เหมียวดูลูกแก้วให้ได้ทุกเรื่องเงินเลยนะ ถามเป็นภาษาพูดได้เลย เช่น ใช้ไปเท่าไหร่ ทำไมเงินหมดไว หรืออยากประหยัดยังไงดี",
-                        "Hi! Ask me anything about your money in plain words: where it went, why it runs out fast, or how to save.")}</p></div>
+        <section class="ask-piggy chat" aria-label=move || tr(st.lang.get(), "คุยกับแม่หมอเหมียว", "Chat with Madam Meow")
+            class:dragging={move || drag.get() > 0.0}
+            style=move || format!("--drag:{:.0}px", drag.get())>
+            <crate::chatbg::ChatBg kind=bg/>
+            <header class="chat-top"
+                on:touchstart=move |ev| drag_from.set_value(touch_y(&ev))
+                on:touchmove=move |ev| {
+                    if let (Some(from), Some(y)) = (drag_from.get_value(), touch_y(&ev)) {
+                        drag.set((y - from).max(0.0));
+                    }
+                }
+                on:touchend=move |_| {
+                    drag_from.set_value(None);
+                    if drag.get_untracked() > 110.0 { close(); } else { drag.set(0.0); }
+                }>
+                <span class="chat-grip" aria-hidden="true"></span>
+                <button type="button" class="chat-back" on:click=move |_| close() aria-label=move || tr(st.lang.get(), "ปิดแชต", "Close chat")>
+                    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <span class="chat-ava">{move || sticker(Who::Cat, st.lang.get(), 44)}<i class="chat-online" aria-hidden="true"></i></span>
+                <div class="chat-title">
+                    <b class="hand">{move || tr(st.lang.get(), "แม่หมอเหมียว", "Madam Meow")}</b>
+                    {move || {
+                        let (busy, text) = status.get();
+                        view! { <small class="chat-status" class:busy=busy>{text}{busy.then(|| view! { <i class="work-dots"><b></b><b></b><b></b></i> })}</small> }
+                    }}
                 </div>
-                <For each=move || chat.msgs.get() key=|m| m.id children=|m| view! { <Bubble m=m/> }/>
-                <Show when=move || chat.busy.get()>
-                    <div class="chat-row">
-                        <span class="chat-face">{move || sticker(Who::Cat, st.lang.get(), 40)}</span>
-                        <div class="chat-bubble typing" aria-label=move || tr(st.lang.get(), "กำลังพิมพ์", "typing")><i></i><i></i><i></i></div>
+                // ลูกแก้วพลัง (โควตา AI วันนี้) — แตะดูรายละเอียด (orb.rs)
+                <crate::orb::PowerOrb st=st power=power/>
+                <div class="chat-menu-wrap">
+                    <button type="button" class="chat-menu-btn" aria-haspopup="menu" aria-expanded=move || menu.get().to_string()
+                        aria-label=move || tr(st.lang.get(), "ตัวเลือกแชต", "Chat options") on:click=move |_| menu.update(|m| *m = !*m)>
+                        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="5" cy="12" r="2.1" fill="currentColor"/><circle cx="12" cy="12" r="2.1" fill="currentColor"/><circle cx="19" cy="12" r="2.1" fill="currentColor"/></svg>
+                    </button>
+                    <Show when=move || menu.get()>
+                        <div class="chat-menu-scrim" on:click=move |_| menu.set(false)></div>
+                        <div class="chat-menu" role="menu">
+                            <button type="button" role="menuitem" disabled=move || chat.msgs.with(|m| m.is_empty()) || chat.busy.get()
+                                on:click=move |_| { chat.clear(); menu.set(false); }>
+                                <span aria-hidden="true">"✨"</span>{move || tr(st.lang.get(), "เริ่มแชตใหม่", "New chat")}
+                            </button>
+                            <button type="button" role="menuitem" on:click=move |_| { menu.set(false); bg_open.set(true); }>
+                                <span aria-hidden="true">"🎨"</span>{move || tr(st.lang.get(), "เปลี่ยนพื้นหลัง", "Change background")}
+                                <small class="chat-menu-sub">{move || crate::chatbg::name(bg.get(), st.lang.get())}</small>
+                            </button>
+                            <button type="button" role="menuitem" on:click=move |_| { menu.set(false); close(); }>
+                                <span aria-hidden="true">"👋"</span>{move || tr(st.lang.get(), "ปิดแชต", "Close chat")}
+                            </button>
+                        </div>
+                    </Show>
+                </div>
+            </header>
+            <div class="chat-body">
+            <div class="chat-thread" node_ref=thread aria-live="polite"
+                on:scroll=move |_| {
+                    if let Some(el) = thread.get_untracked() {
+                        away.set((el.scroll_height() - el.scroll_top() - el.client_height()) > 160);
+                    }
+                }>
+                // ยังไม่ได้คุย: แม่หมอโบกมือทักทาย + การ์ดคำถามแนะนำ
+                <Show when=move || chat.msgs.with(|m| m.is_empty())>
+                    <div class="chat-hello">
+                        <span class="hello-cat">{move || sticker(Who::Cat, st.lang.get(), 108)}</span>
+                        <h4 class="hand">{move || {
+                            let l = st.lang.get();
+                            match (nickname.get_value(), l) {
+                                (Some(n), Lang::Th) => format!("สวัสดีค่ะ คุณ{n} 🔮"),
+                                (Some(n), Lang::En) => format!("Hi {n} 🔮"),
+                                (None, _) => tr(l, "สวัสดีค่ะ 🔮", "Hi there 🔮").to_string(),
+                            }
+                        }}</h4>
+                        <p>{move || tr(st.lang.get(),
+                            "ถามเรื่องเงินได้ทุกเรื่อง หรือสั่งให้ทีมจัดการแทนก็ได้ เช่น จดรายจ่าย ตั้งงบ ส่งรูปสลิปมาให้เช็ก (ทีมจะถามก่อนแก้อะไรทุกครั้ง)",
+                            "Ask anything about your money, or let the team handle it — log spending, set a budget, or send a slip to check. We always ask before changing anything.")}</p>
+                        <div class="hello-grid">
+                            {starters.into_iter().enumerate().map(|(k, (icon, i))| {
+                                let (th, en) = samples[i];
+                                view! {
+                                    <button type="button" class="hello-card" style=format!("--k:{k}") disabled=move || chat.busy.get()
+                                        on:click=move |_| submit(tr(st.lang.get_untracked(), th, en).into())>
+                                        <span class="hello-ico" aria-hidden="true">{icon}</span>
+                                        <span>{move || tr(st.lang.get(), th, en)}</span>
+                                    </button>
+                                }
+                            }).collect_view()}
+                        </div>
                     </div>
                 </Show>
+                <For each=move || chat.msgs.get() key=|m| m.id children=|m| view! { <Bubble m=m/> }/>
+                <WorkRow/>
+                // ทีมทยอยพูด: ตัวถัดไปกำลังพิมพ์
+                {move || chat.typing.get().map(|w| view! {
+                    <div class=format!("chat-row typing-row who-{}", w.key())>
+                        <span class="chat-face">{sticker(w, st.lang.get_untracked(), 36)}</span>
+                        <div class="chat-bubble typing" aria-label=move || tr(st.lang.get(), "กำลังพิมพ์", "typing")><i></i><i></i><i></i></div>
+                    </div>
+                })}
             </div>
-            <div class="chat-chips">{samples.into_iter().map(|(th, en)| view! {
-                <button disabled=move || chat.busy.get() on:click=move |_| submit(tr(st.lang.get_untracked(), th, en).into())>{move || tr(st.lang.get(), th, en)}</button>
-            }).collect_view()}</div>
+            <Show when=move || away.get()>
+                <button type="button" class="chat-jump" on:click=move |_| to_bottom(true) aria-label=move || tr(st.lang.get(), "ไปข้อความล่าสุด", "Jump to latest")>
+                    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 5v13M6 12l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+            </Show>
+            </div>
+            <div class="chat-dock">
+            <Show when=move || chat.msgs.with(|m| !m.is_empty()) && input.with(|t| t.is_empty()) && photos.with(|p| p.is_empty())>
+                <div class="chat-chips">{samples.into_iter().map(|(th, en)| view! {
+                    <button disabled=move || chat.busy.get() on:click=move |_| submit(tr(st.lang.get_untracked(), th, en).into())>{move || tr(st.lang.get(), th, en)}</button>
+                }).collect_view()}</div>
+            </Show>
+            <Show when=move || photos.with(|p| !p.is_empty()) || shrinking.get()>
+                <div class="chat-attach">
+                    <div class="chat-attach-strip">
+                        {move || photos.get().into_iter().enumerate().map(|(i, src)| view! {
+                            <span class="chat-attach-item">
+                                <img src=src alt=""/>
+                                <button type="button" class="chat-attach-x" aria-label=move || tr(st.lang.get(), "เอารูปนี้ออก", "Remove this photo")
+                                    on:click=move |_| photos.update(|p| { if i < p.len() { p.remove(i); } })>"✕"</button>
+                            </span>
+                        }).collect_view()}
+                        <Show when=move || shrinking.get()>
+                            <span class="chat-attach-wait">{move || tr(st.lang.get(), "กำลังย่อรูป…", "Preparing…")}</span>
+                        </Show>
+                        <Show when=move || !shrinking.get() && photos.with(|p| !p.is_empty() && p.len() < MAX_PHOTOS)>
+                            <label class="chat-attach-more" aria-label=move || tr(st.lang.get(), "เพิ่มรูป", "Add photo")>
+                                <input type="file" accept="image/*" multiple hidden on:change=pick_photo/>"+"
+                            </label>
+                        </Show>
+                    </div>
+                    <span class="chat-attach-hint">{move || {
+                        let n = photos.with(|p| p.len());
+                        match st.lang.get() {
+                            Lang::Th => format!("{n}/{MAX_PHOTOS} รูป — สลิป ใบเสร็จ ป้ายราคา แม่หมอจะเช็กให้ว่าจดแล้วหรือยัง"),
+                            Lang::En => format!("{n}/{MAX_PHOTOS} photos — slips, receipts, price tags; I'll check what's already recorded"),
+                        }
+                    }}</span>
+                </div>
+            </Show>
+            // พิมพ์ @ → เลือกตัวละครที่จะคุยด้วย
+            {move || mention_q.get().map(|q| {
+                let l = st.lang.get();
+                let list: Vec<Who> = crate::cast::TEAM.into_iter().filter(|w| q.is_empty() || w.aliases().iter().any(|a| a.to_lowercase().starts_with(&q))).collect();
+                (!list.is_empty()).then(|| view! {
+                    <div class="mention-pop" role="listbox" aria-label=tr(l, "เลือกตัวละคร", "Pick a character")>
+                        {list.into_iter().map(|w| view! {
+                            <button type="button" role="option" on:click=move |_| {
+                                let name = w.name(st.lang.get_untracked());
+                                input.update(|t| {
+                                    if let Some(at) = t.rfind('@') {
+                                        t.truncate(at);
+                                    }
+                                    t.push_str(&format!("@{name} "));
+                                });
+                            }>
+                                {sticker(w, l, 30)}
+                                <span><b>{w.name(l)}</b><small>{w.role(l)}</small></span>
+                            </button>
+                        }).collect_view()}
+                    </div>
+                })
+            })}
             <form class="chat-input" on:submit=move |ev| { ev.prevent_default(); submit(input.get_untracked()); }>
+                <label class="chat-cam" class:busy=move || shrinking.get() aria-label=move || tr(st.lang.get(), "แนบรูป", "Attach photo")>
+                    <input type="file" accept="image/*" multiple hidden on:change=pick_photo/>
+                    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+                </label>
                 <textarea rows="1" maxlength="300" enterkeyhint="send"
                     aria-label=move || tr(st.lang.get(), "พิมพ์คำถาม", "Type a question")
                     prop:value=move || input.get()
                     on:input=move |ev| input.set(event_target_value(&ev))
                     // Enter = ส่ง, Shift+Enter = ขึ้นบรรทัดใหม่
                     on:keydown=move |ev| { if ev.key() == "Enter" && !ev.shift_key() { ev.prevent_default(); submit(input.get_untracked()); } }
-                    placeholder=move || tr(st.lang.get(), "พิมพ์ถามได้เลย…", "Ask anything…")></textarea>
-                <button class="chat-send" type="submit" disabled=move || chat.busy.get() || input.get().trim().is_empty()
-                    aria-label=move || tr(st.lang.get(), "ส่ง", "Send")>"➤"</button>
+                    placeholder=move || if photos.with(|p| !p.is_empty()) { tr(st.lang.get(), "ถามเกี่ยวกับรูปนี้ (หรือส่งเลย)…", "Ask about this photo (or just send)…") } else { tr(st.lang.get(), "สั่งหรือถามได้เลย เช่น \"จดกาแฟ 60\"…", "Ask or tell me, e.g. \"log coffee 60\"…") }></textarea>
+                <button class="chat-send" type="submit" disabled=move || chat.busy.get() || shrinking.get() || (input.get().trim().is_empty() && photos.with(|p| p.is_empty()))
+                    aria-label=move || tr(st.lang.get(), "ส่ง", "Send")>
+                    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 19V6M6 11.5l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
             </form>
+            </div>
+            <Show when=move || bg_open.get()>
+                <crate::chatbg::BgPicker lang=Signal::derive(move || st.lang.get()) current=bg open=bg_open/>
+            </Show>
         </section>
     }
 }

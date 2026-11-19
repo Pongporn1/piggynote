@@ -56,6 +56,39 @@ impl Who {
             Who::Raccoon => include_str!("cast/raccoon.svg").into(),
         }
     }
+    /// ชื่อย่อภาษาอังกฤษ (ใช้เป็นคีย์คำพูดประจำวันจาก AI)
+    pub fn key(self) -> &'static str {
+        match self {
+            Who::Pig => "pig",
+            Who::Cat => "cat",
+            Who::Owl => "owl",
+            Who::Shiba => "shiba",
+            Who::Rabbit => "rabbit",
+            Who::Squirrel => "squirrel",
+            Who::Sloth => "sloth",
+            Who::Fox => "fox",
+            Who::Turtle => "turtle",
+            Who::Raccoon => "raccoon",
+        }
+    }
+    pub fn from_key(k: &str) -> Option<Who> {
+        TEAM.iter().copied().find(|w| w.key() == k)
+    }
+    /// ชื่อที่ใช้เรียกด้วย @ (ชื่อเต็ม ชื่อสั้น ภาษาอังกฤษ) — เรียงยาวไปสั้นตอนจับคู่
+    pub fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Who::Pig => &["น้องหมู", "หมู", "piggy", "pig"],
+            Who::Cat => &["แม่หมอเหมียว", "แม่หมอ", "เหมียว", "meow", "cat"],
+            Who::Owl => &["คุณฮูก", "ฮูก", "hoot", "owl"],
+            Who::Shiba => &["โค้ชชิบะ", "ชิบะ", "โค้ช", "shiba", "coach"],
+            Who::Rabbit => &["น้องต่าย", "ต่าย", "bun", "rabbit"],
+            Who::Squirrel => &["กระรอกน้อย", "กระรอก", "nutty", "squirrel"],
+            Who::Sloth => &["พี่สลอธ", "สลอธ", "slo", "sloth"],
+            Who::Fox => &["คุณจิ้งจอก", "จิ้งจอก", "fox"],
+            Who::Turtle => &["ลุงเต่า", "เต่า", "turtle"],
+            Who::Raccoon => &["แรคคูน", "snap", "raccoon"],
+        }
+    }
     pub fn name(self, l: Lang) -> &'static str {
         match self {
             Who::Pig => tr(l, "น้องหมู", "Piggy"),
@@ -104,8 +137,9 @@ impl Who {
 /// ตัวละครอย่างเดียว (ไม่มีกรอบคำพูด) — `size` คือความกว้างเป็นพิกเซล
 /// ใส่สกินและอารมณ์ตามสภาพเงินตอนนี้อัตโนมัติ (ถ้าล็อกอินแล้ว) — เปลี่ยนเองเมื่อสถานะเปลี่ยน
 pub fn sticker(who: Who, l: Lang, size: u32) -> impl IntoView {
-    let skin = use_context::<crate::skin::Current>().map(|c| c.0.get());
-    let vital = use_context::<crate::vital::Current>().map(|c| c.0.get());
+    // try_get: ตอนออกจากระบบ หน้าหลักถูกรื้อก่อน ตัวละครที่ยังวาดค้างอยู่จะได้ไม่พังเพราะอ่านค่าที่ถูกลบไปแล้ว
+    let skin = use_context::<crate::skin::Current>().and_then(|c| c.0.try_get());
+    let vital = use_context::<crate::vital::Current>().and_then(|c| c.0.try_get());
     dressed(who, l, size, skin, vital)
 }
 
@@ -128,9 +162,13 @@ pub fn Buddy(who: Who, #[prop(optional)] say: Option<(&'static str, &'static str
                 <small class="muted">{move || format!(" · {}", who.role(st.lang.get()))}</small>
                 <p>{move || {
                     let l = st.lang.get();
-                    // แรงหมด: พูดขอความช่วยเหลือแทนคำพูดประจำตัว
-                    let plea = use_context::<crate::vital::Current>().and_then(|c| c.0.get().plea(l));
-                    plea.unwrap_or_else(|| say.map(|(th, en)| tr(l, th, en)).unwrap_or_else(|| who.line(l)))
+                    // ลำดับ: คำพูดประจำวันจาก AI (แต่งใหม่ทุกวัน และรู้อยู่แล้วว่าแรงทีมเหลือเท่าไหร่)
+                    //   → แรงหมด: ประโยคสำรองที่เปลี่ยนทุกวัน → คำพูดเฉพาะหน้า → คำพูดประจำตัว
+                    // (เดิมประโยค "แรงหมด" มาก่อน AI และมีแค่ประโยคเดียว → เงินน้อยเมื่อไหร่ก็พูดซ้ำทุกวัน)
+                    let plea = move || use_context::<crate::vital::Current>().and_then(|c| c.0.try_get()).and_then(|v| v.plea(l, who)).map(String::from);
+                    crate::lines::today(who, l)
+                        .or_else(plea)
+                        .unwrap_or_else(|| say.map(|(th, en)| tr(l, th, en)).unwrap_or_else(|| who.line(l)).to_string())
                 }}</p>
             </div>
         </div>
@@ -165,16 +203,54 @@ pub fn TeamCard() -> impl IntoView {
 #[derive(Clone, Copy)]
 pub struct AskOpen(pub RwSignal<bool>);
 
+/// กำลังเล่นแอนิเมชันปิดหน้าแชต (เลื่อนลง) — หน้าแชตยังอยู่บนจอจนเล่นจบ แล้วค่อยรื้อออก
+#[derive(Clone, Copy)]
+pub struct AskClosing(pub RwSignal<bool>);
+
+/// ตัวปิดหน้าแชตแบบมีแอนิเมชัน (ปุ่มย้อนกลับ / ปัดลง / Esc / แตะฉากหลังบนจอใหญ่)
+/// เรียกตอนสร้าง component (อ่าน context ได้) แล้วเอาไปใช้ในปุ่มต่างๆ
+pub fn chat_closer() -> impl Fn() + Copy + 'static {
+    let open = use_context::<AskOpen>().map(|o| o.0);
+    let closing = use_context::<AskClosing>().map(|c| c.0);
+    move || {
+        if let (Some(o), Some(c)) = (open, closing) {
+            close_with(o, c);
+        }
+    }
+}
+
+fn close_with(open: RwSignal<bool>, closing: RwSignal<bool>) {
+    if !open.get_untracked() || closing.get_untracked() {
+        return;
+    }
+    closing.set(true);
+    // ลดการเคลื่อนไหว: ปิดทันที
+    let ms = if reduced_motion() { 0 } else { 260 };
+    set_timeout(move || {
+        open.try_set(false);
+        closing.try_set(false);
+    }, std::time::Duration::from_millis(ms));
+}
+
+fn reduced_motion() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
+        .is_some_and(|m| m.matches())
+}
+
 /// แม่หมอเหมียวเกาะขอบจอขวาทุกหน้า แตะแล้วเปิดแผ่น "ถามกระปุก" ขึ้นมาถามได้ทันที
 #[component]
 pub fn AskBuddy() -> impl IntoView {
     let st = use_app();
     let open = expect_context::<AskOpen>().0;
-    let tap = move |_| open.update(|o| *o = !*o);
+    let closing = RwSignal::new(false);
+    provide_context(AskClosing(closing));
+    let close = move || close_with(open, closing);
+    let tap = move |_| if open.get_untracked() { close() } else { open.set(true) };
     // PC/iPad มีคีย์บอร์ด: กด Esc เพื่อปิดแชต
     let esc = window_event_listener(leptos::ev::keydown, move |ev| {
         if ev.key() == "Escape" && open.get_untracked() {
-            open.set(false);
+            close();
         }
     });
     on_cleanup(move || esc.remove());
@@ -203,16 +279,127 @@ pub fn AskBuddy() -> impl IntoView {
             <span class="ask-fab-tip">{move || tr(st.lang.get(), "ถาม?", "Ask?")}</span>
             {move || sticker(Who::Cat, st.lang.get(), 70)}
         </button>
-        // แผ่นแชต: สร้างเฉพาะตอนเปิด แต่บทสนทนาเก็บใน context (pages::ask::Chat) จึงไม่หาย
+        // หน้าแชต: มือถือ = เต็มจอ (เลื่อนขึ้นจากล่าง) · จอกว้าง = แผงด้านขวาเต็มความสูง
+        // สร้างเฉพาะตอนเปิด แต่บทสนทนาเก็บใน context (pages::ask::Chat) จึงไม่หาย
         <Show when=move || open.get()>
-            <div class="modal-back ask-back" on:click=move |_| open.set(false)>
-                // stop_propagation: แตะในแผ่นต้องไม่ทะลุไปปิดฉากหลัง
-                <div class="ask-sheet" on:click=move |ev| ev.stop_propagation()>
-                    <button class="icon-btn ask-close" aria-label=move || tr(st.lang.get(), "ปิด", "Close")
-                        on:click=move |_| open.set(false)>"✕"</button>
-                    <crate::pages::ask::AskPiggy/>
-                </div>
-            </div>
+            <ChatScreen closing=closing on_scrim=move || close()/>
         </Show>
+    }
+}
+
+/// กรอบหน้าแชต: ฉากหลังมืด (จอกว้าง) + หน้าแชต ที่ยืดตามความสูงจอที่มองเห็นจริง
+/// (มือถือเปิดแป้นพิมพ์ → visualViewport เตี้ยลง → ช่องพิมพ์ขยับขึ้นตาม ไม่โดนแป้นพิมพ์บัง)
+#[component]
+fn ChatScreen(closing: RwSignal<bool>, on_scrim: impl Fn() + Copy + 'static) -> impl IntoView {
+    use wasm_bindgen::{closure::Closure, JsCast};
+    let screen = NodeRef::<leptos::html::Div>::new();
+    // ล็อกไม่ให้หน้าข้างหลังเลื่อนตามนิ้ว ระหว่างเปิดแชต
+    // - body.chat-lock = overflow:hidden (พอสำหรับคอม/Android)
+    // - Safari บน iPhone ไม่สน overflow:hidden เวลาปัดนิ้ว → ดักการปัดในหน้าแชตเอง:
+    //   ปัดตรงที่ "ไม่มีอะไรให้เลื่อนแล้ว" (เช่น แชตข้อความน้อย หรือเลื่อนสุดขอบแล้ว) → กันไว้ ไม่ให้ไหลไปเลื่อนหน้าหลัง
+    //   (ไม่ใช้วิธีตรึง body ด้วย position:fixed — บน iPhone ทำให้ปุ่มที่ติดขอบจอ เช่น ปุ่ม "จด"/กล้อง กดไม่ติดหลังปิดแชต)
+    let body = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body());
+    if let Some(b) = &body {
+        let _ = b.class_list().add_1("chat-lock");
+    }
+    on_cleanup(move || {
+        if let Some(b) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) {
+            let _ = b.class_list().remove_1("chat-lock");
+        }
+    });
+    let start = std::rc::Rc::new(std::cell::Cell::new((0.0_f64, 0.0_f64)));
+    let on_start = {
+        let start = start.clone();
+        Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |ev: web_sys::TouchEvent| {
+            if let Some(t) = ev.touches().get(0) {
+                start.set((t.client_x() as f64, t.client_y() as f64));
+            }
+        })
+    };
+    let on_move = Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |ev: web_sys::TouchEvent| {
+        let Some(t) = ev.touches().get(0) else { return };
+        if ev.touches().length() > 1 {
+            return; // สองนิ้ว (ซูม) ปล่อยไป
+        }
+        let (x0, y0) = start.get();
+        let (dx, dy) = (t.client_x() as f64 - x0, t.client_y() as f64 - y0);
+        let vertical = dy.abs() >= dx.abs();
+        // ไล่จากจุดที่แตะขึ้นไปหากล่องที่ยังเลื่อนไปทางนั้นได้อีก — เจอ = ปล่อยให้เลื่อนตามปกติ
+        let mut el = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+        while let Some(e) = el {
+            if e.class_list().contains("chat-screen") {
+                break;
+            }
+            let style = web_sys::window().and_then(|w| w.get_computed_style(&e).ok().flatten());
+            let ov = |k: &str| style.as_ref().and_then(|s| s.get_property_value(k).ok()).unwrap_or_default();
+            if vertical {
+                let can = matches!(ov("overflow-y").as_str(), "auto" | "scroll") || e.tag_name() == "TEXTAREA";
+                let (top, max) = (e.scroll_top() as f64, (e.scroll_height() - e.client_height()) as f64);
+                // นิ้วลง (dy>0) = เลื่อนขึ้น ต้องยังไม่ถึงบนสุด · นิ้วขึ้น = เลื่อนลง ต้องยังไม่ถึงล่างสุด
+                if can && max > 1.0 && ((dy > 0.0 && top > 0.0) || (dy < 0.0 && top < max - 1.0)) {
+                    return;
+                }
+            } else {
+                let can = matches!(ov("overflow-x").as_str(), "auto" | "scroll");
+                if can && e.scroll_width() > e.client_width() + 1 {
+                    return;
+                }
+            }
+            el = e.parent_element();
+        }
+        if ev.cancelable() {
+            ev.prevent_default();
+        }
+    });
+    {
+        let opts = web_sys::AddEventListenerOptions::new();
+        opts.set_passive(false);
+        let (s_cb, m_cb) = (StoredValue::new_local(on_start), StoredValue::new_local(on_move));
+        request_animation_frame(move || {
+            if let Some(node) = screen.get_untracked() {
+                let t: &web_sys::EventTarget = node.as_ref();
+                s_cb.with_value(|cb| { let _ = t.add_event_listener_with_callback("touchstart", cb.as_ref().unchecked_ref()); });
+                m_cb.with_value(|cb| { let _ = t.add_event_listener_with_callback_and_add_event_listener_options("touchmove", cb.as_ref().unchecked_ref(), &opts); });
+            }
+        });
+        on_cleanup(move || {
+            if let Some(node) = screen.get_untracked() {
+                let t: &web_sys::EventTarget = node.as_ref();
+                s_cb.with_value(|cb| { let _ = t.remove_event_listener_with_callback("touchstart", cb.as_ref().unchecked_ref()); });
+                m_cb.with_value(|cb| { let _ = t.remove_event_listener_with_callback("touchmove", cb.as_ref().unchecked_ref()); });
+            }
+        });
+    }
+    let vv = web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"visualViewport".into()).ok()).filter(|v| !v.is_undefined() && !v.is_null());
+    if let Some(vv) = vv {
+        let fit = {
+            let vv = vv.clone();
+            move || {
+                let num = |k: &str| js_sys::Reflect::get(&vv, &k.into()).ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if let Some(el) = screen.get_untracked() {
+                    let _ = el.set_attribute("style", &format!("--vvh:{:.0}px;--vvt:{:.0}px", num("height"), num("offsetTop")));
+                }
+            }
+        };
+        fit();
+        let cb = Closure::<dyn Fn()>::new(fit.clone());
+        let target: web_sys::EventTarget = vv.clone().unchecked_into();
+        let _ = target.add_event_listener_with_callback("resize", cb.as_ref().unchecked_ref());
+        let _ = target.add_event_listener_with_callback("scroll", cb.as_ref().unchecked_ref());
+        // วาดครั้งแรกหลัง node พร้อม
+        request_animation_frame(move || fit());
+        let cb = StoredValue::new_local(cb);
+        on_cleanup(move || {
+            cb.with_value(|cb| {
+                let _ = target.remove_event_listener_with_callback("resize", cb.as_ref().unchecked_ref());
+                let _ = target.remove_event_listener_with_callback("scroll", cb.as_ref().unchecked_ref());
+            });
+        });
+    }
+    view! {
+        <div class="chat-scrim" class:out=move || closing.get() on:click=move |_| on_scrim()></div>
+        <div class="chat-screen" class:out=move || closing.get() node_ref=screen role="dialog" aria-modal="true">
+            <crate::pages::ask::AskPiggy/>
+        </div>
     }
 }
