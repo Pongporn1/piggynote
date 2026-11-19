@@ -162,12 +162,16 @@ pub fn SettingsPage() -> impl IntoView {
                     })
                     .collect_view()}
             </div>
-            <h3 class="hand theme-head">{move || tr(st.lang.get(), "ตัวอักษรภาษาไทย", "Thai font")}</h3>
-            <FontPicker/>
-            <h3 class="hand theme-head">{move || tr(st.lang.get(), "ตัวอักษรภาษาอังกฤษ", "English font")}</h3>
-            <p class="muted small">{move || tr(st.lang.get(), "ใช้กับตัวอังกฤษและตัวเลขทั้งแอป ตัวไทยยังเป็นแบบที่เลือกด้านบน",
-                "Used for English letters and numbers across the app; Thai text keeps the font above")}</p>
-            <EnFontPicker/>
+            // โชว์เฉพาะตัวเลือกของภาษาที่ใช้อยู่: ไทย → ชุดภาษาไทย · EN → ตัวอักษรอังกฤษ
+            // (ค่าที่เลือกไว้ของอีกภาษายังใช้อยู่เหมือนเดิม แค่ซ่อนตัวเลือก)
+            <Show when=move || st.lang.get() == i18n::Lang::Th
+                fallback=move || view! {
+                    <h3 class="hand theme-head">"Font"</h3>
+                    <EnFontPicker/>
+                }>
+                <h3 class="hand theme-head">"ตัวอักษร"</h3>
+                <FontPicker/>
+            </Show>
             <h3 class="hand theme-head">{move || tr(st.lang.get(), "ท้องฟ้าหลังการ์ดเงิน", "Sky behind balance")}</h3>
             <p class="muted small">{move || tr(st.lang.get(), "อากาศเปลี่ยนตามสภาพเงิน (แจ่มใส · มีเมฆ · ฝนตก · รุ้งวันเงินเข้า) สีฟ้าเปลี่ยนตามเวลาจริง",
                 "Weather follows your money (clear · cloudy · rain · rainbow on payday), colours follow the time of day")}</p>
@@ -184,7 +188,6 @@ pub fn SettingsPage() -> impl IntoView {
         </div>
 
         <AboutCard/>
-        <crate::cast::TeamCard/>
         <AutoLogCard/>
         <PushCard/>
         <QuickLinkCard/>
