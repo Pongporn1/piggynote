@@ -73,7 +73,80 @@ pub const SETS: [FontSet; 5] = [
 ];
 
 /// ข้อความตัวอย่างในหน้าตั้งค่า (ใช้ขอเฉพาะตัวอักษรเหล่านี้ตอนโหลดตัวอย่าง)
-pub const SAMPLE: &str = "กระปุกจด ฿1,234.50";
+/// แยกคำกับตัวเลขเงิน → การ์ดแคบบนมือถือตัดบรรทัดระหว่างสองส่วนนี้ได้ ไม่ล้นขอบ
+pub const SAMPLE_WORD: &str = "กระปุกจด";
+pub const SAMPLE_AMT: &str = "฿1,234.50";
+
+// ───────────── ตัวอักษรภาษาอังกฤษ (เลือกแยกจากชุดภาษาไทย) ─────────────
+//
+// ฟอนต์พวกนี้มีแต่ตัวละติน (ไม่มีตัวไทย) → CSS วางไว้หน้าชุดภาษาไทย:
+//   --font: "Nunito", <ชุดไทย>   ตัวอังกฤษ/ตัวเลขใช้ Nunito · ตัวไทย (และ ฿) ตกไปใช้ชุดไทยเอง
+// CSS เลือกจาก `<html data-en="...">` (ไม่มี = ใช้ตัวอังกฤษที่มากับชุดภาษาไทย)
+
+pub const EN_KEY: &str = "piggynote.font_en";
+
+pub struct EnFont {
+    pub key: &'static str,
+    pub th: &'static str,
+    pub en: &'static str,
+    pub note_th: &'static str,
+    pub note_en: &'static str,
+    /// ชื่อฟอนต์ใน CSS ("" = ตามชุดภาษาไทย)
+    pub name: &'static str,
+    /// ส่วน `family=...` ของลิงก์ Google Fonts
+    pub families: &'static str,
+}
+
+pub const EN_SETS: [EnFont; 6] = [
+    EnFont { key: "auto", th: "ตามชุดภาษาไทย", en: "Match Thai font", note_th: "ใช้ตัวอังกฤษที่มากับชุดด้านบน", note_en: "Uses the English letters of the set above", name: "", families: "" },
+    EnFont { key: "friendly", th: "เป็นมิตร", en: "Friendly", note_th: "กลมมน อ่านสบาย", note_en: "Rounded & easy to read", name: "Nunito", families: "family=Nunito:wght@400;500;600;700" },
+    EnFont { key: "handy", th: "ลายมือ", en: "Handwritten", note_th: "เหมือนเขียนด้วยปากกา", note_en: "Like a pen on paper", name: "Patrick Hand", families: "family=Patrick+Hand" },
+    EnFont { key: "modern", th: "โมเดิร์น", en: "Modern", note_th: "เรขาคณิต คมชัด", note_en: "Geometric & crisp", name: "Poppins", families: "family=Poppins:wght@400;500;600;700" },
+    EnFont { key: "clean", th: "เรียบ", en: "Clean", note_th: "แบบแอปทั่วไป ตัวเลขชัด", note_en: "App-style, clear numbers", name: "Inter", families: "family=Inter:wght@400;500;600;700" },
+    EnFont { key: "classic", th: "คลาสสิก", en: "Classic", note_th: "มีเชิง ดูเป็นหนังสือ", note_en: "Bookish serif", name: "Lora", families: "family=Lora:wght@400;500;600;700" },
+];
+
+/// ตัวอย่างของตัวอักษรอังกฤษ
+pub const EN_SAMPLE_WORD: &str = "PiggyNote";
+pub const EN_SAMPLE_AMT: &str = "฿1,234.50";
+
+pub fn get_en(key: &str) -> &'static EnFont {
+    EN_SETS.iter().find(|f| f.key == key).unwrap_or(&EN_SETS[0])
+}
+
+/// ตัวอักษรอังกฤษที่เลือกไว้ในเครื่อง (ไม่มี/ค่าแปลก → ตามชุดภาษาไทย)
+pub fn saved_en() -> &'static str {
+    get_en(&LocalStorage::get::<String>(EN_KEY).unwrap_or_default()).key
+}
+
+/// ใช้ตัวอักษรอังกฤษ: โหลดฟอนต์ + ใส่ data-en ที่ <html> + จำไว้ในเครื่อง
+pub fn apply_en(key: &str) {
+    let f = get_en(key);
+    let auto = f.name.is_empty();
+    if !auto {
+        ensure_css(&format!("font-en-{}", f.key), &url(f.families, None));
+    }
+    if let Some(root) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
+        if auto {
+            let _ = root.remove_attribute("data-en");
+        } else {
+            let _ = root.set_attribute("data-en", f.key);
+        }
+    }
+    if auto {
+        LocalStorage::delete(EN_KEY);
+    } else {
+        let _ = LocalStorage::set(EN_KEY, f.key);
+    }
+}
+
+/// โหลดตัวอย่างของตัวอักษรอังกฤษทุกแบบ (เฉพาะตัวอักษรที่ใช้ในการ์ด → ไฟล์เล็กมาก)
+pub fn load_en_previews() {
+    for f in EN_SETS.iter().filter(|f| !f.name.is_empty()) {
+        let text = format!("{EN_SAMPLE_WORD}{EN_SAMPLE_AMT}{}{}", f.en, f.note_en);
+        ensure_css(&format!("font-prev-en-{}", f.key), &url(f.families, Some(&text)));
+    }
+}
 
 pub fn get(key: &str) -> &'static FontSet {
     SETS.iter().find(|f| f.key == key).unwrap_or(&SETS[0])
@@ -127,10 +200,10 @@ pub fn apply(key: &str) {
     }
 }
 
-/// โหลดตัวอย่างของทุกชุด (เฉพาะตัวอักษรใน SAMPLE + ชื่อชุด → ไฟล์เล็กมาก)
+/// โหลดตัวอย่างของทุกชุด (เฉพาะตัวอักษรในตัวอย่าง + ชื่อชุด → ไฟล์เล็กมาก)
 pub fn load_previews() {
     for f in SETS.iter().filter(|f| f.key != "cute") {
-        let text = format!("{SAMPLE}{}{}", f.th, f.en);
+        let text = format!("{SAMPLE_WORD} {SAMPLE_AMT}{}{}", f.th, f.en);
         ensure_css(&format!("font-prev-{}", f.key), &url(f.preview, Some(&text)));
         // ตัวเนื้อหาของชุด สำหรับคำอธิบายใต้ชื่อ
         let body = f.families.split('&').next().unwrap_or_default();
@@ -166,5 +239,19 @@ mod tests {
             assert!(html.contains(&format!("{}: \"{}\"", f.key, f.families)), "index.html ไม่ตรงกับชุด {}", f.key);
         }
         assert!(html.contains("family=Mali") && html.contains("family=Sriracha"), "แบบเดิมต้องโหลดใน index.html");
+        for f in EN_SETS.iter().filter(|f| !f.name.is_empty()) {
+            assert!(html.contains(&format!("{}: \"{}\"", f.key, f.families)), "index.html ไม่ตรงกับตัวอังกฤษ {}", f.key);
+        }
+    }
+
+    /// ทุกตัวอักษรอังกฤษ (ยกเว้น auto) ต้องมีกฎ data-en ใน style.css
+    #[test]
+    fn en_sets_have_css() {
+        let css = include_str!("../style.css");
+        assert_eq!(get_en("nope").key, "auto");
+        for f in EN_SETS.iter().filter(|f| !f.name.is_empty()) {
+            assert!(f.families.starts_with("family="), "{}", f.key);
+            assert!(css.contains(&format!("html[data-en=\"{}\"]", f.key)), "style.css ไม่มีกฎของ {}", f.key);
+        }
     }
 }

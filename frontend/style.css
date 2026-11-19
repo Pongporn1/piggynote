@@ -33,8 +33,12 @@
   --scrim: rgba(59, 51, 85, .35);
   --hl: var(--yellow);
   color-scheme: light;
-  --font: "Mali", "Sriracha", system-ui, sans-serif;
-  --hand: "Sriracha", "Mali", system-ui, sans-serif;
+  /* ชุดภาษาไทย (เปลี่ยนตาม data-font) + ตัวอังกฤษที่เลือกแยก (--en ตาม data-en, ไม่มี = ใช้ตัวอังกฤษของชุดไทย)
+     --en มีจุลภาคต่อท้ายในตัว เช่น "Nunito", → ตัวละตินใช้ฟอนต์นั้น ตัวไทยตกไปใช้ชุดไทยเอง */
+  --th-font: "Mali", "Sriracha", system-ui, sans-serif;
+  --th-hand: "Sriracha", "Mali", system-ui, sans-serif;
+  --font: var(--en,) var(--th-font);
+  --hand: var(--en,) var(--th-hand);
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -3193,10 +3197,18 @@ html::-webkit-scrollbar, body::-webkit-scrollbar, *::-webkit-scrollbar { display
    --font = เนื้อหา · --hand = หัวข้อ/ตัวเลขเงินใหญ่
    ตัวหัวข้อของบางชุดโหลดไว้น้ำหนักเดียว (600) → ทุกที่ที่ใช้ --hand ได้ตัวหนาพอดีเสมอ
    ======================================================== */
-html[data-font="modern"] { --font: "Anuphan", system-ui, sans-serif; --hand: "Prompt", "Anuphan", system-ui, sans-serif; }
-html[data-font="formal"] { --font: "Sarabun", system-ui, sans-serif; --hand: "Noto Serif Thai", "Sarabun", serif; }
-html[data-font="clear"]  { --font: "Noto Sans Thai", system-ui, sans-serif; --hand: "IBM Plex Sans Thai", "Noto Sans Thai", system-ui, sans-serif; }
-html[data-font="round"]  { --font: "Mitr", system-ui, sans-serif; --hand: "Mitr", system-ui, sans-serif; }
+html[data-font="modern"] { --th-font: "Anuphan", system-ui, sans-serif; --th-hand: "Prompt", "Anuphan", system-ui, sans-serif; }
+html[data-font="formal"] { --th-font: "Sarabun", system-ui, sans-serif; --th-hand: "Noto Serif Thai", "Sarabun", serif; }
+html[data-font="clear"]  { --th-font: "Noto Sans Thai", system-ui, sans-serif; --th-hand: "IBM Plex Sans Thai", "Noto Sans Thai", system-ui, sans-serif; }
+html[data-font="round"]  { --th-font: "Mitr", system-ui, sans-serif; --th-hand: "Mitr", system-ui, sans-serif; }
+
+/* ตัวอักษรภาษาอังกฤษ (ตั้งค่า → ตัวอักษรภาษาอังกฤษ) — ฟอนต์พวกนี้ไม่มีตัวไทย จึงวางหน้าชุดไทยได้เลย
+   ⚠️ key ต้องตรงกับ fonts::EN_SETS และสคริปต์ต้นหน้าใน index.html */
+html[data-en="friendly"] { --en: "Nunito",; }
+html[data-en="handy"]    { --en: "Patrick Hand",; }
+html[data-en="modern"]   { --en: "Poppins",; }
+html[data-en="clean"]    { --en: "Inter",; }
+html[data-en="classic"]  { --en: "Lora",; }
 /* ตัวพวกนี้ตัวเล็กกว่า Mali นิดหน่อย → ขยายตัวเนื้อหาให้อ่านสบายเท่าเดิม */
 html[data-font="modern"] body, html[data-font="formal"] body, html[data-font="clear"] body { font-size: 1.04em; }
 html[data-font="round"] body { font-weight: 300; }
@@ -3209,14 +3221,17 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
 /* ตัวเลือกในหน้าตั้งค่า: แต่ละปุ่มโชว์ตัวอย่างด้วยฟอนต์ของชุดนั้นจริง */
 .font-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 8px; }
 .font-opt {
-  position: relative; display: grid; gap: 2px; justify-items: start; text-align: left; min-height: 92px;
-  padding: 12px 14px; border: 2px solid var(--border); border-radius: 16px; background: var(--card); color: var(--ink);
+  position: relative; display: grid; gap: 2px; justify-items: start; text-align: left; min-height: 92px; min-width: 0;
+  padding: 12px 34px 12px 14px; border: 2px solid var(--border); border-radius: 16px; background: var(--card); color: var(--ink);
   box-shadow: 3px 3px 0 var(--border); transition: transform .18s var(--spring), box-shadow .18s, background-color .2s;
 }
 .font-opt:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--border); }
 .font-opt.on { background: color-mix(in srgb, var(--lav) 38%, var(--card)); }
 .font-opt .fo-name { font-size: .78rem; font-weight: 600; color: var(--ink-soft); }
-.font-opt .fo-sample { font-size: 1.22rem; line-height: 1.35; white-space: nowrap; }
+/* การ์ดแคบบนมือถือ: ตัดบรรทัดระหว่างคำกับตัวเลขเงินได้ (ตัวเลขเงินไม่ถูกหั่นกลาง) → ไม่ล้นขอบการ์ด */
+.font-opt .fo-sample { max-width: 100%; font-size: 1.22rem; line-height: 1.3; white-space: normal; overflow-wrap: anywhere; }
+.font-opt .fo-amt { white-space: nowrap; }
+.font-opt :is(.fo-name, .fo-note) { max-width: 100%; overflow-wrap: anywhere; }
 .font-opt .fo-note { font-size: .74rem; line-height: 1.3; color: var(--ink-soft); }
 .font-opt .fo-check {
   position: absolute; top: 8px; right: 10px; width: 22px; height: 22px; display: grid; place-items: center;
@@ -3234,3 +3249,10 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
 .fo-clear :is(.fo-name, .fo-note) { font-family: "Noto Sans Thai", sans-serif; }
 .fo-round .fo-sample { font-family: "Mitr", sans-serif; font-weight: 500; }
 .fo-round :is(.fo-name, .fo-note) { font-family: "Mitr", sans-serif; font-weight: 400; }
+/* ตัวอย่างของตัวอักษรอังกฤษ (ตัว ฿ ตกไปใช้ชุดไทยที่เลือกอยู่) */
+.fe-auto .fo-sample { font-family: var(--th-hand); }
+.fe-friendly .fo-sample { font-family: "Nunito", var(--th-hand); font-weight: 700; }
+.fe-handy .fo-sample { font-family: "Patrick Hand", var(--th-hand); font-size: 1.32rem; }
+.fe-modern .fo-sample { font-family: "Poppins", var(--th-hand); font-weight: 600; }
+.fe-clean .fo-sample { font-family: "Inter", var(--th-hand); font-weight: 600; }
+.fe-classic .fo-sample { font-family: "Lora", var(--th-hand); font-weight: 600; }

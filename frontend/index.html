@@ -35,6 +35,22 @@
         l.href = "https://fonts.googleapis.com/css2?" + F[f] + "&display=swap";
         document.head.appendChild(l);
       }
+      // ตัวอักษรภาษาอังกฤษที่เลือกแยก (ต้องตรงกับ fonts::EN_SETS ใน src/fonts.rs)
+      var E = {
+        friendly: "family=Nunito:wght@400;500;600;700",
+        handy: "family=Patrick+Hand",
+        modern: "family=Poppins:wght@400;500;600;700",
+        clean: "family=Inter:wght@400;500;600;700",
+        classic: "family=Lora:wght@400;500;600;700"
+      };
+      var en = JSON.parse(localStorage.getItem("piggynote.font_en") || "null");
+      if (E[en]) {
+        document.documentElement.setAttribute("data-en", en);
+        var le = document.createElement("link");
+        le.id = "font-en-" + en; le.rel = "stylesheet";
+        le.href = "https://fonts.googleapis.com/css2?" + E[en] + "&display=swap";
+        document.head.appendChild(le);
+      }
     } catch (e) {}
     // iPhone: กันการถ่างสองนิ้วซูม (แตะสองครั้งซูมกันด้วย CSS touch-action ใน style.css)
     ["gesturestart", "gesturechange", "gestureend"].forEach(function (n) {
@@ -85,7 +101,6 @@
       }
     };
 
-    // บันทึกไฟล์: iPhone เปิดเมนูแชร์ (บันทึกลง "ไฟล์" / ส่ง LINE ได้) ส่วนคอมพิวเตอร์ดาวน์โหลดตรงๆ
     // ตัดข้อความเป็นคำ (ภาษาไทยไม่มีเว้นวรรค ต้องใช้ตัวตัดคำของเบราว์เซอร์) — ใช้กับม้วนคัมภีร์ที่ตัวหนังสือค่อยๆ ปรากฏทีละคำ
     window.piggyWords = function (text, lang) {
       try {
@@ -95,6 +110,7 @@
         return text.split(/(\s+)/).filter(function (w) { return w.length; });
       }
     };
+    // บันทึกไฟล์: iPhone เปิดเมนูแชร์ (บันทึกลง "ไฟล์" / ส่ง LINE ได้) ส่วนคอมพิวเตอร์ดาวน์โหลดตรงๆ
     window.piggySaveFile = async function (name, text, mime) {
       var file = new File([text], name, { type: mime });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {

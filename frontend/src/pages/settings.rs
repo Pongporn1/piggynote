@@ -162,8 +162,12 @@ pub fn SettingsPage() -> impl IntoView {
                     })
                     .collect_view()}
             </div>
-            <h3 class="hand theme-head">{move || tr(st.lang.get(), "ตัวอักษร", "Font")}</h3>
+            <h3 class="hand theme-head">{move || tr(st.lang.get(), "ตัวอักษรภาษาไทย", "Thai font")}</h3>
             <FontPicker/>
+            <h3 class="hand theme-head">{move || tr(st.lang.get(), "ตัวอักษรภาษาอังกฤษ", "English font")}</h3>
+            <p class="muted small">{move || tr(st.lang.get(), "ใช้กับตัวอังกฤษและตัวเลขทั้งแอป ตัวไทยยังเป็นแบบที่เลือกด้านบน",
+                "Used for English letters and numbers across the app; Thai text keeps the font above")}</p>
+            <EnFontPicker/>
             <h3 class="hand theme-head">{move || tr(st.lang.get(), "ท้องฟ้าหลังการ์ดเงิน", "Sky behind balance")}</h3>
             <p class="muted small">{move || tr(st.lang.get(), "อากาศเปลี่ยนตามสภาพเงิน (แจ่มใส · มีเมฆ · ฝนตก · รุ้งวันเงินเข้า) สีฟ้าเปลี่ยนตามเวลาจริง",
                 "Weather follows your money (clear · cloudy · rain · rainbow on payday), colours follow the time of day")}</p>
@@ -543,7 +547,34 @@ fn FontPicker() -> impl IntoView {
                             class:on=move || st.font.get() == key aria-checked=move || (st.font.get() == key).to_string()
                             on:click=move |_| st.set_font(key)>
                             <span class="fo-name">{move || tr(st.lang.get(), f.th, f.en)}</span>
-                            <span class="fo-sample">{crate::fonts::SAMPLE}</span>
+                            <span class="fo-sample">{crate::fonts::SAMPLE_WORD}" "<span class="fo-amt">{crate::fonts::SAMPLE_AMT}</span></span>
+                            <span class="fo-note">{move || tr(st.lang.get(), f.note_th, f.note_en)}</span>
+                            <span class="fo-check" aria-hidden="true">"✓"</span>
+                        </button>
+                    }
+                })
+                .collect_view()}
+        </div>
+    }
+}
+
+/// เลือกตัวอักษรภาษาอังกฤษ (แยกจากชุดภาษาไทย): ตัวอย่างโชว์ด้วยฟอนต์นั้นจริง
+#[component]
+fn EnFontPicker() -> impl IntoView {
+    let st = use_app();
+    crate::fonts::load_en_previews();
+    view! {
+        <div class="font-list" role="radiogroup">
+            {crate::fonts::EN_SETS
+                .iter()
+                .map(|f| {
+                    let key = f.key;
+                    view! {
+                        <button type="button" role="radio" class=format!("font-opt fe-{key}")
+                            class:on=move || st.font_en.get() == key aria-checked=move || (st.font_en.get() == key).to_string()
+                            on:click=move |_| st.set_font_en(key)>
+                            <span class="fo-name">{move || tr(st.lang.get(), f.th, f.en)}</span>
+                            <span class="fo-sample">{crate::fonts::EN_SAMPLE_WORD}" "<span class="fo-amt">{crate::fonts::EN_SAMPLE_AMT}</span></span>
                             <span class="fo-note">{move || tr(st.lang.get(), f.note_th, f.note_en)}</span>
                             <span class="fo-check" aria-hidden="true">"✓"</span>
                         </button>

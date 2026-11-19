@@ -70,6 +70,8 @@ pub struct AppState {
     pub sky: RwSignal<bool>,
     /// ชุดตัวอักษร (key ใน fonts::SETS)
     pub font: RwSignal<&'static str>,
+    /// ตัวอักษรภาษาอังกฤษ (key ใน fonts::EN_SETS, "auto" = ตามชุดภาษาไทย)
+    pub font_en: RwSignal<&'static str>,
     /// สมองหมู: สิ่งที่เรียนรู้จากรายการทั้งหมด — Memo = คิดใหม่เองเฉพาะตอนข้อมูลเปลี่ยน แล้วจำผลไว้
     /// (None = ข้อมูลยังไม่ถึง 3 วัน)
     pub mind: Memo<Option<Mind>>,
@@ -168,6 +170,7 @@ impl AppState {
             }),
             sky: RwSignal::new(LocalStorage::get::<bool>(SKY_KEY).unwrap_or(true)),
             font: RwSignal::new(crate::fonts::saved()),
+            font_en: RwSignal::new(crate::fonts::saved_en()),
         }
     }
 
@@ -176,6 +179,12 @@ impl AppState {
     pub fn set_font(&self, key: &'static str) {
         crate::fonts::apply(key);
         self.font.set(crate::fonts::get(key).key);
+    }
+
+    /// เปลี่ยนตัวอักษรภาษาอังกฤษทั้งแอป (แยกจากชุดภาษาไทย)
+    pub fn set_font_en(&self, key: &'static str) {
+        crate::fonts::apply_en(key);
+        self.font_en.set(crate::fonts::get_en(key).key);
     }
 
     pub fn set_sky(&self, on: bool) {
