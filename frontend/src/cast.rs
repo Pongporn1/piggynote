@@ -175,7 +175,8 @@ pub fn Buddy(who: Who, #[prop(optional)] say: Option<(&'static str, &'static str
     }
 }
 
-/// การ์ด "ทีมงานกระปุกจด" ในหน้าตั้งค่า: แนะนำทุกตัวพร้อมหน้าที่
+/// การ์ด "ทีมงานกระปุกจด": แนะนำทุกตัวพร้อมหน้าที่ (ตอนนี้ซ่อนจากหน้าตั้งค่า — ใส่ <crate::cast::TeamCard/> กลับใน settings.rs เพื่อแสดงอีกครั้ง)
+#[allow(dead_code)]
 #[component]
 pub fn TeamCard() -> impl IntoView {
     let st = use_app();
