@@ -370,10 +370,9 @@ fn Dashboard() -> impl IntoView {
                 {due_row}
             </div>
         };
-        let rest = view! {
-            {month_recap}
-            // ④ ปุ่มลัด
-            <div class="quick pop" style="--i:3">
+        // ปุ่มลัด: วางไว้ใต้การ์ดเงินคงเหลือทันที (กดถึงง่ายโดยไม่ต้องเลื่อน)
+        let quick = view! {
+            <div class="quick pop" style="--i:1">
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Scan)>
                     <span inner_html=icons::svg("camera", 34, BLUE)></span><small>{tr(l, "สแกนใบเสร็จ", "Scan receipts")}</small>
                 </button>
@@ -393,6 +392,9 @@ fn Dashboard() -> impl IntoView {
                     <span inner_html=icons::svg("flame", 34, "#ffb27a")></span><small>{tr(l, "วินัย", "Habits")}</small>
                 </button>
             </div>
+        };
+        let rest = view! {
+            {month_recap}
             <div class="row between section-head pop" style="--i:4">
                 <h3 class="hand">{tr(l, "รายการล่าสุด", "Recent")}</h3>
                 <Show when=move || has_recent>
@@ -445,6 +447,7 @@ fn Dashboard() -> impl IntoView {
                     <crate::skin::HomePig/>
                 </div>
             </div>
+            {quick}
             // ถามวันที่ว่าง: ไม่ได้ใช้เงินจริง หรือลืมจด (ช่วยให้สมองทายแม่นขึ้น)
             <crate::smart::BlankDayPrompt/>
             // ② เตือน (ขึ้นเฉพาะตอนมีเรื่องต้องระวัง)
