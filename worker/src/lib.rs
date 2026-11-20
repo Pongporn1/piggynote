@@ -14,6 +14,7 @@ mod brain;
 mod cron;
 mod push;
 mod receipt;
+mod rum;
 mod supa;
 mod usage;
 
@@ -358,6 +359,8 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .post_async("/api/ai/lines", write::lines)
         .post_async("/api/ai/month", write::month)
         .post_async("/api/receipts/scan", receipt::scan)
+        // สถิติความเร็ว/ข้อผิดพลาดจากเครื่องผู้ใช้ (ไม่ระบุตัวตน ไม่ต้องล็อกอิน) → Workers Logs
+        .post_async("/api/rum", rum::collect)
         // ───── สมองหมู: สรุปนิสัยการใช้เงินรายสัปดาห์ ─────
         .get_async("/api/brain", brain::list)
         .post_async("/api/brain/refresh", brain::refresh)

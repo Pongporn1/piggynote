@@ -29,6 +29,13 @@ binding = "AI"
 [triggers]
 crons = ["0 1 * * *", "0 * * * *"]  # 08:00 อีเมลเตือนหนี้ · ทุกชั่วโมง: แจ้งเตือนให้จดตามเวลาที่แต่ละคนมักจด (เวลาไทย)
 
+# เก็บ log ที่โค้ดเขียนเอง (สถิติจากเครื่องผู้ใช้ /api/rum, รอบแจ้งเตือน, error) ไว้ดูย้อนหลัง 7 วัน
+# Free plan: 200,000 รายการ/วัน · ไม่เก็บ log ของทุกคำขอ (invocation_logs = false) → ไม่มี URL/ข้อมูลคำขอของผู้ใช้ปนเข้าไป
+[observability]
+enabled = true
+[observability.logs]
+invocation_logs = false
+
 # Profile pictures (Cloudflare R2 object storage)
 [[r2_buckets]]
 binding = "AVATARS"

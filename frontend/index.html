@@ -153,6 +153,42 @@
       }
     };
 
+    // สถิติความเร็ว + error จากเครื่องจริง (ไม่ระบุตัวตน: ไม่มีอีเมล/ข้อมูลเงิน) ส่งครั้งเดียวตอนออกจากแอป → /api/rum
+    // ดูผลได้ใน Cloudflare → Workers → piggynote → Logs (กรอง event = rum)
+    (function () {
+      if (!navigator.sendBeacon || !window.PerformanceObserver) return;
+      var t0 = performance.now(), d = { errors: [] }, sent = false;
+      function obs(type, fn) { try { new PerformanceObserver(function (l) { l.getEntries().forEach(fn); }).observe({ type: type, buffered: true }); } catch (e) {} }
+      obs("paint", function (e) { if (e.name === "first-contentful-paint") d.fcp = e.startTime; });
+      obs("largest-contentful-paint", function (e) { d.lcp = e.startTime; });
+      obs("layout-shift", function (e) { if (!e.hadRecentInput) d.cls = (d.cls || 0) + e.value; });
+      obs("event", function (e) { if (e.interactionId && e.duration > (d.inp || 0)) d.inp = e.duration; });
+      obs("resource", function (e) { if (/_bg\.wasm$/.test(e.name)) { d.wasm_ms = e.duration; d.wasm_kb = Math.round((e.transferSize || 0) / 1024); d.v = (e.name.match(/-([0-9a-f]{8,})_bg\.wasm$/) || [])[1]; } });
+      function err(m) { if (d.errors.length < 5 && m) d.errors.push(String(m).slice(0, 200)); }
+      addEventListener("error", function (e) { err(e.message || (e.target && e.target.src ? "load failed: " + String(e.target.src).split("/").pop() : "error")); }, true);
+      addEventListener("unhandledrejection", function (e) { err("promise: " + (e.reason && e.reason.message || e.reason)); });
+      // Rust panic (console_error_panic_hook เขียนลง console.error)
+      var ce = console.error;
+      console.error = function () { try { var s = String(arguments[0] || ""); if (/panicked at/.test(s)) err(s.split("\n")[0]); } catch (e) {} return ce.apply(console, arguments); };
+      // แอปเริ่มทำงาน = หน้าโหลดใน HTML ถูกลบ (main.rs)
+      var mo = new MutationObserver(function () { if (!document.getElementById("boot")) { d.boot = performance.now(); mo.disconnect(); } });
+      addEventListener("DOMContentLoaded", function () { if (document.getElementById("boot")) mo.observe(document.body, { childList: true }); else d.boot = performance.now(); });
+      function send() {
+        if (sent) return; sent = true;
+        var nav = performance.getEntriesByType("navigation")[0];
+        d.ttfb = nav ? nav.responseStart : undefined;
+        d.dur = performance.now() - t0;
+        d.page = document.querySelector(".login-panel") ? "login" : document.querySelector(".nav-btn") ? "app" : "other";
+        d.vw = innerWidth;
+        d.standalone = !!(navigator.standalone || matchMedia("(display-mode: standalone)").matches);
+        d.net = (navigator.connection && navigator.connection.effectiveType) || "";
+        d.theme = document.documentElement.getAttribute("data-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        try { navigator.sendBeacon("/api/rum", new Blob([JSON.stringify(d)], { type: "application/json" })); } catch (e) {}
+      }
+      document.addEventListener("visibilitychange", function () { if (document.visibilityState === "hidden") send(); });
+      addEventListener("pagehide", send);
+    })();
+
     // ตัดข้อความเป็นคำ (ภาษาไทยไม่มีเว้นวรรค ต้องใช้ตัวตัดคำของเบราว์เซอร์) — ใช้กับม้วนคัมภีร์ที่ตัวหนังสือค่อยๆ ปรากฏทีละคำ
     window.piggyWords = function (text, lang) {
       try {

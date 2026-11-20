@@ -12,7 +12,7 @@
 </head>
 <body>
 <h1>นโยบายความเป็นส่วนตัว — กระปุกจด (PiggyNote)</h1>
-<p>ปรับปรุงล่าสุด: 15 พฤศจิกายน 2026</p>
+<p>ปรับปรุงล่าสุด: 20 พฤศจิกายน 2026</p>
 
 <h2>เราเก็บข้อมูลอะไร</h2>
 <ul>
@@ -37,6 +37,9 @@
 <p><b>คำพูดประจำวันของตัวละคร และบันทึกประจำเดือนของคุณฮูก:</b> วันละครั้ง แอปส่งตัวเลขสรุปชุดเดียวกับแชต (รวมระดับพลังทีม) ให้ Workers AI แต่งคำพูดสั้นๆ ของตัวละคร และเมื่อคุณกดให้คุณฮูกเล่าเรื่อง แอปจะส่งตัวเลขสรุปของเดือนนั้นกับเดือนก่อน (ยอดรวม ยอดต่อหมวด ชื่อรายการที่ซื้อบ่อยพร้อมจำนวนครั้งและยอดรวม รายจ่ายก้อนใหญ่สุด เฉลี่ยวันธรรมดา/เสาร์อาทิตย์ และชื่อเล่น) ผลลัพธ์เก็บไว้ในเครื่องนี้เท่านั้น ส่วนการเตือนรายการแปลกๆ ของคุณฮูกคำนวณในเครื่องทั้งหมด ไม่ส่งข้อมูลไปไหน</p>
 <p><b>เดาใจ วันที่ไม่ได้ใช้เงิน และแจ้งเตือน 2 ทุ่ม:</b> ปุ่มเดาใจในหน้าจด การเดาหมวดจากโน้ต การตรวจคำทายย้อนหลัง และการจำว่าแผนของโค้ชแบบไหนคุณทำได้จริง คำนวณในเครื่องทั้งหมด (เก็บใน localStorage ของเครื่องนี้) ส่วนวันที่คุณกด "ไม่ได้ใช้เงิน" จะเก็บในโปรไฟล์ของคุณ (สูงสุด 120 วัน) เพื่อให้ทุกเครื่องรู้ และถ้าเปิดแจ้งเตือนไว้ ตอน 2 ทุ่มเซิร์ฟเวอร์จะอ่านรายการของคุณย้อนหลัง 60 วันเพื่อเดาว่าปกติช่วงนั้นจดอะไร แล้วใส่ชื่อรายการนั้นในข้อความเตือน (คำนวณเป็นคณิตศาสตร์ ไม่ส่งให้ AI และไม่เก็บผล)</p>
 
+<h2>สถิติความเร็วและข้อผิดพลาด</h2>
+<p>ทุกครั้งที่ปิดหรือสลับออกจากแอป เครื่องจะส่งสถิติสั้นๆ แบบไม่ระบุตัวตนมาหนึ่งครั้ง เพื่อให้เรารู้ว่าแอปช้าหรือพังบนเครื่องไหน: เวลาที่ใช้เปิดแอป ความลื่นตอนกด ข้อความ error ของแอป (ถ้ามี) ความกว้างจอ ชนิดเน็ต (เช่น 4G) ธีม และรุ่นของแอป <b>ไม่มีอีเมล ไม่มีรหัสบัญชี และไม่มีข้อมูลเงินหรือรายการใดๆ</b> เก็บไว้ใน Cloudflare Workers Logs 7 วันแล้วลบเอง</p>
+
 <h2>เก็บไว้ที่ไหน</h2>
 <p>ข้อมูลเก็บในฐานข้อมูล Supabase และส่งผ่าน Cloudflare Workers โดยเข้ารหัส HTTPS ระบบ Row Level Security ทำให้แต่ละบัญชีเห็นได้เฉพาะข้อมูลของตัวเอง</p>
 
@@ -45,7 +48,7 @@
 
 <hr>
 <h1>Privacy Policy — PiggyNote</h1>
-<p>Last updated: 15 November 2026</p>
+<p>Last updated: 20 November 2026</p>
 <p><b>What we collect:</b> when you sign in with Google we receive only your email, name and profile picture to identify your account, plus the entries and settings you save yourself (income, expenses, categories, notes, dates, balance, goal date, daily budget, nickname, language).</p>
 <p><b>How we use it:</b> only to show your balance, forecast and spending stats to you. We never sell or share your data or use it for advertising.</p>
 <p><b>Profile picture:</b> if you set one, it is resized on your device and stored in Cloudflare R2. It has no public link, only your account can load it, and you can remove it in Settings or by deleting all data.</p>
@@ -57,6 +60,7 @@
 <p><b>Letting Madam Meow make changes:</b> when you ask, e.g. "log coffee 60" or "set my budget to 300 a day", the AI only <b>proposes</b> a card. Nothing changes until you tap "Confirm" yourself; the change then goes through the same checks as doing it on that screen, and edits/deletions always show which entry will be affected first.</p>
 <p><b>Daily character lines and Mr. Hoot's monthly journal:</b> once a day the app sends the same summary figures as the chat (plus the team energy level) to Workers AI to write short character lines, and when you ask Mr. Hoot for a monthly story it sends summary figures for that month and the previous one (totals, per-category totals, frequently bought item names with counts and totals, the biggest expense, weekday/weekend averages and your nickname). Results are stored only on this device. Mr. Hoot's unusual-entry alerts are computed entirely on your device and send nothing.</p>
 <p><b>Quick guesses, no-spend days and the 8 pm reminder:</b> the quick-log guesses, category guesses from your note, the forecast self-check and the coach's memory of which plans you actually kept are all computed on your device (stored in this device's localStorage). Days you mark as "No spending" are stored in your profile (up to 120 days) so every device knows. If notifications are on, at 8 pm the server reads your last 60 days of entries to guess what you usually log around then and names it in the reminder (plain maths, not sent to any AI, nothing stored).</p>
+<p><b>Speed and error stats:</b> each time you close or leave the app, your device sends one short anonymous report so we can see where the app is slow or broken: load times, tap responsiveness, app error messages (if any), screen width, network type (e.g. 4G), theme and app version. <b>No email, no account ID and no money or entry data.</b> Kept in Cloudflare Workers Logs for 7 days, then deleted automatically.</p>
 <p><b>Where it is stored:</b> in a Supabase database, accessed through Cloudflare Workers over HTTPS. Row Level Security ensures each account can only access its own data.</p>
 <p><b>Deleting your data:</b> use <b>Settings → Delete all data</b> in the app to permanently remove everything.</p>
 
