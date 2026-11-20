@@ -3103,12 +3103,20 @@ html:has(body.chat-lock) { overflow: hidden; overscroll-behavior: none; }
 /* ดวงอาทิตย์ / ดวงจันทร์ — อยู่ระหว่างหัวข้อกับรูปโปรไฟล์ */
 .sky-orb {
   top: 14px; left: 46%; width: 34px; height: 34px; border-radius: 50%;
-  background: var(--orb); box-shadow: 0 0 0 6px var(--orb-glow), 0 0 22px 8px var(--orb-glow);
+  background: var(--orb);
+}
+/* แสงรอบดวงอาทิตย์: วาดไว้ขนาดใหญ่สุดครั้งเดียว แล้วย่อ/ขยายทั้งชั้น (transform) — การ์ดจอทำเอง ไม่ต้องวาดใหม่ทุกเฟรม
+   (เดิม animate box-shadow ต้องวาดใหม่ทุกเฟรม) · scale(.885) ≈ ขนาดตอนพักเดิม */
+.sky-orb::before {
+  content: ""; position: absolute; inset: 0; border-radius: 50%;
+  box-shadow: 0 0 0 9px var(--orb-glow), 0 0 28px 12px var(--orb-glow);
+  transform: scale(.885);
   animation: sky-glow 4s ease-in-out infinite alternate;
 }
 .t-dawn .sky-orb { top: 30px; } .t-dusk .sky-orb { top: 32px; left: 40%; }
 /* จันทร์เสี้ยว: วงกลมสีฟ้าซ้อนทับ */
-.t-night .sky-orb { width: 26px; height: 26px; box-shadow: 0 0 16px 4px var(--orb-glow); animation: none; }
+.t-night .sky-orb { width: 26px; height: 26px; box-shadow: 0 0 16px 4px var(--orb-glow); }
+.t-night .sky-orb::before { content: none; }
 .t-night .sky-orb::after { content: ""; position: absolute; inset: -2px -9px 4px 9px; border-radius: 50%; background: var(--sky); }
 .w-rain .sky-orb, .w-cloudy.t-night .sky-orb { display: none; }
 .w-cloudy .sky-orb { opacity: .7; }
@@ -3126,32 +3134,47 @@ html:has(body.chat-lock) { overflow: hidden; overscroll-behavior: none; }
 
 /* ภาพฟ้า (SVG จาก sky.rs): เมฆปุย 3 ชั้น (ไกล/แผงฝน/ใกล้) + ฝนเป็นเม็ด 3 ระดับความลึก
    ทุกสีมาจากตัวแปร → เปลี่ยนตามธีม/เวลา/สภาพอากาศ */
-.sky-art { inset: 0; }
-.sky-svg { width: 100%; height: 100%; display: block; }
+/* แต่ละชั้นเมฆ/ฝนเป็นภาพแยก ห่อด้วย span ที่ขยับด้วย transform → วาดครั้งเดียว การ์ดจอเลื่อนเอง (ประหยัดแบต)
+   หน่วย cq* อิงขนาด .sky-art · 200 หน่วยของ viewBox (ชิดบน ตัดขอบ) = max(50cqw, 100cqh) */
+.sky-art { inset: 0; container-type: size; }
+.sky-art span { position: absolute; display: block; }
+.sky-l { inset: 0; }
+.sky-svg { width: 100%; height: 100%; display: block; overflow: visible; }
 .bal-sky { --cloud-shade: rgba(150, 165, 200, .45); --cloud-hi: #ffffff; }
 .sky-svg .cl-body { fill: var(--cloud); }
 .sky-svg .cl-shade { fill: var(--cloud-shade); }
 .sky-svg .cl-hi { fill: var(--cloud-hi); opacity: .55; }
 .w-rain .sky-svg .cl-hi { opacity: .3; }
-.sky-svg .clouds { opacity: 0; transition: opacity .9s ease; }
-.sky-svg .clouds.far { animation: cloud-sway 46s ease-in-out infinite alternate; }
-.sky-svg .clouds.near { animation: cloud-sway 30s ease-in-out infinite alternate-reverse; }
-.sky-svg .clouds.bank { animation: cloud-sway-s 60s ease-in-out infinite alternate; }
+/* เมฆ: กล่องกว้างเท่า viewBox 400 หน่วยพอดี วางตรงจุดเดิม → แกว่ง % = หน่วยเดิมทุกขนาดการ์ด */
+.sky-l.clouds {
+  inset: 0 auto 0 calc(50cqw - max(50cqw, 100cqh)); width: max(100cqw, 200cqh);
+  opacity: 0; transition: opacity .9s ease;
+}
+.sky-l.clouds.far { animation: cloud-sway 46s ease-in-out infinite alternate; }
+.sky-l.clouds.near { animation: cloud-sway 30s ease-in-out infinite alternate-reverse; }
+.sky-l.clouds.bank { animation: cloud-sway-s 60s ease-in-out infinite alternate; }
 /* ฟ้าใส: เมฆไกลบางๆ · มีเมฆ: เมฆไกล+ใกล้ · ฝน: แผงเมฆหนาเต็มขอบบน */
-.w-clear .sky-svg .clouds.far, .w-rainbow .sky-svg .clouds.far { opacity: .5; }
-.w-cloudy .sky-svg .clouds.far { opacity: .8; }
-.w-cloudy .sky-svg .clouds.near { opacity: .95; }
-.w-rain .sky-svg .clouds.far { opacity: .55; }
-.w-rain .sky-svg .clouds.bank { opacity: 1; }
-.w-rain .sky-svg .clouds.near { opacity: .9; }
-/* ฝน: เส้นสั้นเฉียงนิดๆ ใกล้ = ยาว หนา เร็ว ชัด · ไกล = สั้น บาง ช้า จาง → มีความลึก */
-.sky-svg .rain { stroke: var(--rain); opacity: 0; transition: opacity .9s ease; }
-.w-rain .sky-svg .rain.r-far { opacity: .45; }
-.w-rain .sky-svg .rain.r-mid { opacity: .7; }
-.w-rain .sky-svg .rain.r-near { opacity: .95; }
-.w-rain .sky-svg .r-far .fall { animation: rain-fall 1.15s linear infinite; }
-.w-rain .sky-svg .r-mid .fall { animation: rain-fall .8s linear infinite; }
-.w-rain .sky-svg .r-near .fall { animation: rain-fall .55s linear infinite; }
+.w-clear .sky-l.clouds.far, .w-rainbow .sky-l.clouds.far { opacity: .5; }
+.w-cloudy .sky-l.clouds.far { opacity: .8; }
+.w-cloudy .sky-l.clouds.near { opacity: .95; }
+.w-rain .sky-l.clouds.far { opacity: .55; }
+.w-rain .sky-l.clouds.bank { opacity: 1; }
+.w-rain .sky-l.clouds.near { opacity: .9; }
+/* ฝน: เส้นสั้นเฉียงนิดๆ ใกล้ = ยาว หนา เร็ว ชัด · ไกล = สั้น บาง ช้า จาง → มีความลึก
+   กรอบจางลงด้านล่าง (mask นิ่ง) > เอียง 12° (นิ่ง) > ชั้นฝนสูงหนึ่งรอบพอดี (ตัวที่เลื่อนลง) */
+.sky-rain {
+  inset: 0 0 auto 0; height: min(100%, calc(.9 * max(50cqw, 100cqh))); overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, #000 0, rgb(0 0 0 / .75) calc(.45 * max(50cqw, 100cqh)), transparent calc(.9 * max(50cqw, 100cqh)));
+          mask-image: linear-gradient(180deg, #000 0, rgb(0 0 0 / .75) calc(.45 * max(50cqw, 100cqh)), transparent calc(.9 * max(50cqw, 100cqh)));
+}
+.sky-tilt { inset: 0 0 auto 0; height: 100cqh; transform: rotate(12deg); transform-origin: 50% max(25cqw, 50cqh); }
+.sky-l.rain { inset: 0 0 auto 0; height: max(50cqw, 100cqh); stroke: var(--rain); opacity: 0; transition: opacity .9s ease; }
+.sky-l.rain .sky-svg { width: 100cqw; height: 100cqh; }
+.w-rain .sky-l.rain.r-far { opacity: .45; animation: rain-fall 1.15s linear infinite; }
+.w-rain .sky-l.rain.r-mid { opacity: .7; animation: rain-fall .8s linear infinite; }
+.w-rain .sky-l.rain.r-near { opacity: .95; animation: rain-fall .55s linear infinite; }
+/* ไม่ใช่ฝน: ไม่ต้องมีชั้นฝนเลย (ไม่กินหน่วยความจำการ์ดจอ) */
+.bal-sky:not(.w-rain) .sky-rain { visibility: hidden; transition: visibility 0s .9s; }
 /* ฟ้าแลบนุ่มๆ นานๆ ที (ไม่กะพริบแรง) */
 .sky-flash { inset: 0; opacity: 0; background: radial-gradient(120% 70% at 62% 0%, rgba(255, 255, 255, .55), transparent 70%); }
 .w-rain .sky-flash { animation: sky-flash 14s ease-out infinite 4s; }
@@ -3179,16 +3202,22 @@ html:has(body.chat-lock) { overflow: hidden; overscroll-behavior: none; }
 :root[data-theme="dark"] .w-rainbow .sky-bow { opacity: .45; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .w-rainbow .sky-bow { opacity: .45; } }
 
-@keyframes sky-glow { to { box-shadow: 0 0 0 9px var(--orb-glow), 0 0 28px 12px var(--orb-glow); } }
+/* เลือกเวลาแจ้งเตือนให้จด (ตั้งค่า → แจ้งเตือนให้จด) */
+.remind-time { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 4px 0 10px; }
+.remind-time span { font-weight: 600; }
+.remind-time select { flex: 1 1 180px; max-width: 260px; }
+
+/* ทุก keyframes ของท้องฟ้าเปลี่ยนแค่ transform/opacity (มีเทสต์ใน sky.rs) */
+@keyframes sky-glow { to { transform: none; } }
 @keyframes sky-twinkle { to { opacity: .45; } }
-@keyframes cloud-sway { from { transform: translateX(-16px); } to { transform: translateX(16px); } }
-@keyframes cloud-sway-s { from { transform: translateX(-8px); } to { transform: translateX(8px); } }
-@keyframes rain-fall { to { transform: translateY(200px); } }
+@keyframes cloud-sway { from { transform: translateX(-4%); } to { transform: translateX(4%); } }
+@keyframes cloud-sway-s { from { transform: translateX(-2%); } to { transform: translateX(2%); } }
+@keyframes rain-fall { to { transform: translateY(100%); } }
 @keyframes sky-flash { 0%, 88% { opacity: 0; } 89% { opacity: .9; } 90.5% { opacity: .15; } 92% { opacity: .6; } 96%, 100% { opacity: 0; } }
-@keyframes sky-bow { from { opacity: 0; scale: .8; } }
+@keyframes sky-bow { from { opacity: 0; transform: scale(.8); } }
 @media (prefers-reduced-motion: reduce) {
-  .bal-sky *, .bal-sky *::after { animation: none !important; }
-  .w-rain .sky-svg .rain.r-far, .w-rain .sky-svg .rain.r-mid { opacity: .35; }
+  .bal-sky *, .bal-sky *::before, .bal-sky *::after { animation: none !important; }
+  .w-rain .sky-l.rain.r-far, .w-rain .sky-l.rain.r-mid { opacity: .35; }
 }
 
 /* ซ่อนแถบเลื่อนทั้งเว็บ (ยังเลื่อนด้วยนิ้ว/ล้อเมาส์/คีย์บอร์ดได้ตามปกติ แค่ไม่โชว์แถบ) */

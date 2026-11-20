@@ -70,7 +70,22 @@ fn cloud(x: f32, y: f32, w: f32, seed: u32) -> String {
     )
 }
 
-/// ฝนหนึ่งชั้น: เม็ดฝนเส้นสั้นๆ วาง 2 ชุดซ้อน (บน-ล่าง) แล้วเลื่อนลงวนไปเรื่อยๆ ต่อกันเนียน
+/// ทุกชั้นใช้พิกัดเดียวกับภาพเดิม (viewBox 400×200, ชิดบน ตัดขอบ)
+const VB: &str = r#"class="sky-svg" viewBox="0 0 400 200" preserveAspectRatio="xMidYMin slice" aria-hidden="true""#;
+
+// ประหยัดแบต: แต่ละชั้นเมฆ/ฝนเป็นภาพแยกของตัวเอง ห่อด้วย <span> ที่เป็นตัวขยับ (transform)
+// → เบราว์เซอร์วาดภาพ (รวมฟิลเตอร์เบลอ) ครั้งเดียว แล้วให้การ์ดจอเลื่อนภาพนั้น ไม่ต้องวาดใหม่ทุกเฟรม
+// (เดิมทุกอย่างอยู่ใน SVG เดียว ขยับชิ้นข้างใน → ต้องวาดและเบลอใหม่ทุกเฟรม ดู .agents/perf/REPORT.md)
+
+/// เมฆหนึ่งชั้น: span (ขยับ) > svg > ฟิลเตอร์เบลอของชั้นนี้เอง + g ที่ติดฟิลเตอร์ (นิ่ง)
+fn cloud_layer(name: &str, clouds: &str) -> String {
+    format!(
+        r#"<span class="sky-l clouds {name}"><svg {VB}><defs><filter id="sky-soft-{name}" x="-10%" y="-30%" width="120%" height="160%"><feGaussianBlur stdDeviation="1.1"/></filter></defs><g filter="url(#sky-soft-{name})">{clouds}</g></svg></span>"#
+    )
+}
+
+/// ฝนหนึ่งชั้น: เม็ดฝนเส้นสั้นๆ วาง 2 ชุดซ้อน (บน-ล่าง ห่างกัน 200) แล้วเลื่อนลงวนไปเรื่อยๆ ต่อกันเนียน
+/// span (ขยับ สูงหนึ่งรอบพอดี) > svg > เม็ดฝน
 fn rain_layer(class: &str, count: u32, len: f32, width: f32, seed: u32) -> String {
     let mut drops = String::new();
     for i in 0..count {
@@ -81,7 +96,7 @@ fn rain_layer(class: &str, count: u32, len: f32, width: f32, seed: u32) -> Strin
             drops.push_str(&format!(r#"<line x1="{x:.1}" y1="{:.1}" x2="{x:.1}" y2="{:.1}"/>"#, y + dy, y + dy + l));
         }
     }
-    format!(r#"<g class="rain {class}" stroke-width="{width}" stroke-linecap="round"><g class="fall">{drops}</g></g>"#)
+    format!(r#"<span class="sky-l rain {class}"><svg {VB}><g stroke-width="{width}" stroke-linecap="round">{drops}</g></svg></span>"#)
 }
 
 fn scene() -> String {
@@ -91,19 +106,15 @@ fn scene() -> String {
     let near = [(-14.0, 64.0, 104.0), (205.0, 56.0, 92.0)]
         .iter().enumerate().map(|(i, (x, y, w))| cloud(*x, *y, *w, 31 + i as u32)).collect::<String>();
     let bank = (0..7).map(|i| cloud(-50.0 + i as f32 * 74.0, 26.0 + 10.0 * rnd(i, 5), 104.0 + 16.0 * rnd(i, 6), 51 + i)).collect::<String>();
+    // ฝน: กรอบจางลงด้านล่าง (CSS mask) > เอียง 12° (CSS) > 3 ชั้นความลึก · แล้วเมฆ ไกล → แผงฝน → ใกล้ (ลำดับซ้อนเดิม)
     format!(
-        r##"<svg class="sky-svg" viewBox="0 0 400 200" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
-<defs><filter id="sky-soft" x="-10%" y="-30%" width="120%" height="160%"><feGaussianBlur stdDeviation="1.1"/></filter>
-<linearGradient id="sky-fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#fff" stop-opacity=".75"/><stop offset=".9" stop-color="#fff" stop-opacity="0"/></linearGradient>
-<mask id="sky-rainmask"><rect width="400" height="200" fill="url(#sky-fade)"/></mask></defs>
-<g mask="url(#sky-rainmask)"><g transform="rotate(12 200 100)">{}{}{}</g></g>
-<g class="clouds far" filter="url(#sky-soft)">{far}</g>
-<g class="clouds bank" filter="url(#sky-soft)">{bank}</g>
-<g class="clouds near" filter="url(#sky-soft)">{near}</g>
-</svg>"##,
+        r#"<span class="sky-rain"><span class="sky-tilt">{}{}{}</span></span>{}{}{}"#,
         rain_layer("r-far", 44, 8.0, 1.0, 101),
         rain_layer("r-mid", 28, 12.0, 1.4, 202),
         rain_layer("r-near", 14, 16.0, 1.8, 303),
+        cloud_layer("far", &far),
+        cloud_layer("bank", &bank),
+        cloud_layer("near", &near),
     )
 }
 
@@ -152,6 +163,39 @@ mod tests {
         assert_eq!(a.matches("<line x1").count(), (44 + 28 + 14) * 2);
         assert!(a.contains("clouds bank") && a.contains("clouds near") && a.contains("clouds far"));
         assert!((0..500).all(|i| (0.0..1.0).contains(&rnd(i, 9))));
+        // แต่ละชั้นเป็นภาพแยก มีชั้นละหนึ่งอัน และเม็ดฝนครบทุกชั้น (วาดซ้ำ 2 ชุด)
+        for name in ["far", "bank", "near"] {
+            assert_eq!(a.matches(&format!(r#"<span class="sky-l clouds {name}">"#)).count(), 1, "{name}");
+            assert!(a.contains(&format!(r#"filter="url(#sky-soft-{name})""#)), "{name} blur");
+        }
+        for (class, n) in [("r-far", 44), ("r-mid", 28), ("r-near", 14)] {
+            let start = a.find(&format!(r#"<span class="sky-l rain {class}">"#)).expect(class);
+            let end = start + a[start..].find("</svg>").unwrap();
+            assert_eq!(a[start..end].matches("<line").count(), n * 2, "{class}");
+        }
+        // ห้ามมี mask/ฟิลเตอร์บนตัวที่ขยับ (span) — ไม่งั้นต้องวาดใหม่ทุกเฟรม
+        assert!(!a.contains("<mask"));
+        assert!(a.match_indices("<span").all(|(i, _)| { let tag = &a[i..i + a[i..].find('>').unwrap()]; !tag.contains("filter") && !tag.contains("mask") }));
+    }
+
+    /// แอนิเมชันของท้องฟ้าต้องเปลี่ยนแค่ transform / opacity (การ์ดจอทำได้เอง ไม่ต้องวาดใหม่)
+    #[test]
+    fn sky_keyframes_are_compositor_only() {
+        let css = include_str!("../style.css");
+        for name in ["sky-glow", "sky-twinkle", "cloud-sway", "cloud-sway-s", "rain-fall", "sky-flash", "sky-bow"] {
+            let at = css.find(&format!("@keyframes {name} ")).unwrap_or_else(|| panic!("missing @keyframes {name}"));
+            // เนื้อหา keyframes = จาก { แรก จนวงเล็บปิดครบ
+            let body = &css[at..];
+            let (mut depth, mut end) = (0, 0);
+            for (i, ch) in body.char_indices() {
+                match ch { '{' => depth += 1, '}' => { depth -= 1; if depth == 0 { end = i; break; } } _ => {} }
+            }
+            let inner = &body[body.find('{').unwrap() + 1..end];
+            for decl in inner.split(['{', '}', ';']).filter_map(|s| s.split_once(':')).map(|(p, _)| p.trim()) {
+                // ข้าม selector ของ keyframe เช่น "0%, 88%" (ไม่มี ':') — เหลือแต่ชื่อ property
+                assert!(decl == "transform" || decl == "opacity", "@keyframes {name} animates {decl}");
+            }
+        }
     }
 }
 #[cfg(test)]
