@@ -274,8 +274,8 @@ fn PushCard() -> impl IntoView {
         <div class="card">
             <h3 class="hand"><span inner_html=icons::svg("bell", 30, "#ffe59a")></span>{move || tr(st.lang.get(), " แจ้งเตือนให้จด", " Daily reminder")}</h3>
             <p class="muted small">{move || tr(st.lang.get(),
-                "เตือนวันละครั้งตามเวลาที่เลือก (หรือให้แอปเรียนรู้เวลาที่คุณมักจดเอง เริ่มต้น 2 ทุ่ม) ถ้าวันนั้นยังไม่ได้จด หรือน่าจะลืมจดของประจำ — จดครบแล้วจะไม่กวน",
-                "One nudge a day at the time you pick (or let the app learn when you usually log, 8 pm to start) — only if nothing's logged or a regular looks forgotten")}</p>
+                "เลือกเวลาเอง: เตือนทุกวันตอนต้นชั่วโมงนั้น (ยังไม่จด = เตือนให้จด · จดครบแล้ว = สรุปสั้นๆ) · อัตโนมัติ: เตือนตอนที่คุณมักจด (เริ่มต้น 2 ทุ่ม) เฉพาะวันที่ยังไม่ได้จดหรือน่าจะลืมของประจำ",
+                "Pick a time: a nudge every day at the start of that hour (nothing logged = reminder · all logged = short recap) · Auto: at the time you usually log (8 pm to start), only if nothing's logged or a regular looks forgotten")}</p>
             <RemindTime/>
             {move || {
                 let l = st.lang.get();

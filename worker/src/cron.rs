@@ -269,8 +269,15 @@ pub async fn smart_push(env: &Env) -> Result<()> {
             message.insert(uid.clone(), crate::push::reminder(th, &name, &missing));
         } else if !missing.is_empty() {
             message.insert(uid.clone(), crate::push::forgot(th, &missing));
+        } else if chosen.is_some() {
+            // เลือกเวลาเอง = อยากได้แจ้งเตือนทุกวันตามเวลานั้น → จดครบแล้วก็ส่งสรุปสั้นๆ แทนการเงียบ
+            let mine: Vec<_> = t.iter().filter(|x| x.date == today && x.source_key.is_none()).collect();
+            let spent: f64 = mine.iter().filter(|x| x.kind == piggy_core::Kind::Expense).map(|x| x.amount).sum();
+            message.insert(uid.clone(), crate::push::summary(th, mine.len(), spent));
         }
     }
+    // บันทึกแค่จำนวน (ไม่มีข้อมูลส่วนตัว) ไว้ดูใน wrangler tail / Workers Logs
+    console_log!("smart_push hour={hour} users={} to_send={}", users.len(), message.len());
     if message.is_empty() {
         return Ok(());
     }

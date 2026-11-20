@@ -219,6 +219,17 @@ pub fn reminder(th: bool, name: &str, missing: &[piggy_core::routine::Habit]) ->
     serde_json::json!({ "title": title, "body": body, "url": "/?tab=home" })
 }
 
+/// ผู้ใช้เลือกเวลาเตือนเอง และวันนี้จดครบแล้ว → ส่งสรุปสั้นๆ (ให้รู้ว่าเตือนตามเวลาจริง ไม่เงียบหาย)
+pub fn summary(th: bool, entries: usize, spent: f64) -> serde_json::Value {
+    let spent = spent.round() as i64;
+    let (title, body) = if th {
+        ("วันนี้จดครบแล้ว เก่งมาก ✨".to_string(), format!("จดไป {entries} รายการ ใช้ไป ฿{spent} — มีอะไรเพิ่มจดต่อได้เลย"))
+    } else {
+        ("All logged today ✨".to_string(), format!("{entries} entries, ฿{spent} spent — add more anytime"))
+    };
+    serde_json::json!({ "title": title, "body": body, "url": "/?tab=home" })
+}
+
 /// จดแล้วบางส่วน แต่ของประจำยังไม่เห็น
 pub fn forgot(th: bool, missing: &[piggy_core::routine::Habit]) -> serde_json::Value {
     let (title, body) = if th {
