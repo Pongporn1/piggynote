@@ -49,6 +49,7 @@ for (const [port, n] of Object.entries(PORTS)) {
           case 'GET /api/brain': return send(200, '[]');
           case 'GET /api/avatar': return send(200, '{"none":true}');
           case 'GET /api/ask/quota': return send(200, '{"used":null,"limit":10000,"backup":false}');
+          case 'POST /api/rum': st.lastRum = Buffer.concat(chunks).toString().slice(0, 4096); res.writeHead(204); return res.end();
           case 'GET /api/push/key': return send(200, '{"key":"BPerfMockVapidPublicKeyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}');
           case 'POST /api/brain/refresh': case 'POST /api/ai/lines': case 'POST /api/ai/month':
             return send(503, '{"error":"perf mock: AI disabled"}');

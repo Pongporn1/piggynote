@@ -1,0 +1,5 @@
+# Leptos: ลบชนิดข้อมูลเฉพาะของแต่ละ component (erase_components) → โค้ด wasm ซ้ำซ้อนน้อยลงมาก
+# วัดแล้ว: ไฟล์ wasm 2,533 → 2,100 KB, gzip 970 → 779 KB (−20%) = เปิดแอปครั้งแรก/หลังอัปเดตเร็วขึ้น
+# (มีผลแค่ตอน build เป็น wasm · Worker ไม่ได้ใช้ Leptos จึงไม่กระทบ)
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "erase_components"]
