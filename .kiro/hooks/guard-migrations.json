@@ -1,0 +1,17 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Guard existing Supabase migrations",
+      "trigger": "PreToolUse",
+      "description": "Asks the user before an existing supabase/*.sql file is edited; new migrations should be new numbered files.",
+      "matcher": "^(fs_write|str_replace|smart_relocate)$",
+      "action": {
+        "type": "command",
+        "command": "pwsh -NoProfile -ExecutionPolicy Bypass -File \"k:\\Projects\\piggynote\\.kiro\\hooks\\scripts\\guard-migrations.ps1\"",
+        "timeout": 15
+      },
+      "enabled": true
+    }
+  ]
+}

@@ -10,3 +10,8 @@ node_modules
 .env
 .env.*
 *.log
+
+# ผลทดสอบประสิทธิภาพ (ไฟล์ใหญ่ สร้างใหม่ได้จากสคริปต์ใน .agents/perf/scripts)
+/.agents/perf/tools/
+/.agents/perf/results/
+/.agents/perf/.wrangler/

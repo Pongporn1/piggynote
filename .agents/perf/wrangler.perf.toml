@@ -1,0 +1,17 @@
+# Perf-test-only Worker config (NOT a project file, never deploy).
+# Same Worker code + same frontend build as production, but:
+#   - SUPABASE_URL points to a .invalid host (RFC 2606: never resolves) -> no request can reach real Supabase
+#   - no [ai] binding  -> no Workers AI usage / quota
+#   - no R2, no cron triggers
+name = "piggynote-perf-local"
+main = "../../worker/build/index.js"
+compatibility_date = "2026-11-01"
+
+[assets]
+directory = "../../frontend/dist"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[vars]
+SUPABASE_URL = "https://supabase.perf.invalid"
+SUPABASE_ANON_KEY = "perf-local-anon"

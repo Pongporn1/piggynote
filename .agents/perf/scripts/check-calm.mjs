@@ -1,0 +1,35 @@
+// Functional regression check for the fixes: boot screen removed, fonts load, idle pause/wake, scroll pause, keep-list.
+import { launch, newProxyContext, proxyBase, MOBILE, RESULTS, save, stamp } from './lib.mjs';
+import path from 'node:path';
+const browser = await launch();
+const ctx = await newProxyContext(browser, { device: MOBILE });
+const page = await ctx.newPage();
+const errors = [];
+page.on('pageerror', (e) => errors.push(String(e)));
+const running = () => page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running' && a.effect.getTiming().iterations === Infinity).length);
+const r = {};
+await page.goto(proxyBase(1000) + '/'); await page.waitForSelector('.balance-card');
+r.bootRemoved = await page.evaluate(() => !document.getElementById('boot'));
+await page.waitForTimeout(2000);
+r.runningAt2s = await running();
+await page.waitForTimeout(8000);
+r.runningAt10sIdle = await running();
+r.pausedFlagAt10s = await page.evaluate(() => window.piggyCalm.isPaused());
+await page.screenshot({ path: path.join(RESULTS, 'screens', 'after-idle-paused.png') });
+await page.mouse.click(195, 300); await page.waitForTimeout(300);
+r.runningAfterTap = await running();
+await page.mouse.move(195, 420);
+await page.mouse.wheel(0, 200); await page.waitForTimeout(80);
+r.runningDuringScroll = await running();
+await page.waitForTimeout(600);
+r.runningAfterScroll = await page.evaluate(() => window.piggyCalm.isPaused()) ? 'paused' : await running();
+// new screen opened while awake then idle: tab switch -> wait 9 s -> paused
+await page.locator('.nav-btn').nth(1).click(); await page.waitForTimeout(9500);
+r.statsIdlePaused = await running();
+await page.locator('.nav-btn').nth(0).click(); await page.waitForTimeout(500);
+r.homeAfterNavRunning = await running();
+r.fontsLoaded = await page.evaluate(() => [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family).filter((v, i, a) => a.indexOf(v) === i));
+r.errors = errors;
+console.log(JSON.stringify(r, null, 1));
+save('check-calm.json', { at: stamp(), ...r });
+await browser.close();

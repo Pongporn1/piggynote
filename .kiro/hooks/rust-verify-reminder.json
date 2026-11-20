@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Verify Rust changes before reporting done",
+      "trigger": "PostFileSave",
+      "description": "After a .rs file is saved, reminds the agent to compile-check the wasm crates and run core tests before saying the work is done.",
+      "matcher": "\\.rs$",
+      "action": {
+        "type": "agent",
+        "prompt": "A Rust file was changed. Before reporting the work as done, run from k:\\Projects\\piggynote: `cargo check -p piggy-frontend -p piggy-worker --target wasm32-unknown-unknown` and `cargo test -p piggy-core`. Fix any errors and report the results."
+      }
+    }
+  ]
+}

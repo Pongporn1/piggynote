@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Guard risky shell commands",
+      "trigger": "PreToolUse",
+      "description": "Asks the user before deploys, force pushes, hard resets, recursive deletes, Supabase db reset/push, or destructive SQL.",
+      "matcher": "^execute_pwsh$",
+      "action": {
+        "type": "command",
+        "command": "pwsh -NoProfile -ExecutionPolicy Bypass -File \"k:\\Projects\\piggynote\\.kiro\\hooks\\scripts\\guard-shell.ps1\"",
+        "timeout": 15
+      }
+    }
+  ]
+}
