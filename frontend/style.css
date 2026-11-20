@@ -197,6 +197,9 @@ input:focus { background: var(--card); box-shadow: 0 0 0 3px var(--yellow); }
   display: flex; align-items: center; gap: 10px; width: 100%;
   padding: 10px 6px; text-align: left; background: none; border: none;
   border-bottom: 2px dashed var(--line);
+  /* แถวที่อยู่นอกจอไม่ต้องจัดหน้า/วาด (หน้าประวัติมีหลายร้อยแถว) — วัดแล้วเลื่อนลื่นขึ้น เปลี่ยนแท็บมาเร็วขึ้น
+     contain-intrinsic-size: auto = จำความสูงจริงหลังวาดครั้งแรก แถบเลื่อนจึงไม่กระโดด */
+  content-visibility: auto; contain-intrinsic-size: auto 62px;
 }
 .tx:last-child { border-bottom: none; }
 .tx-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }

@@ -29,6 +29,28 @@ thread_local! {
     // สภาพที่ควรเป็นตอนนี้ (วัน|ภาษา|พลังทีม|จดวันนี้แล้วหรือยัง) — คำพูดที่แต่งตอนสภาพต่างจากนี้ถือว่าเก่า ไม่โชว์
     static WANT: ArcRwSignal<String> = ArcRwSignal::new(String::new());
     static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // AI ขอไม่สำเร็จ (ล่ม / โควตาหมด) → พักก่อนขอใหม่ ไม่งั้นนาฬิกาแอป (ทุก 60 วิ) จะยิงซ้ำทุกนาที
+    // (ห้ามลองใหม่ก่อน, จำนวนครั้งที่ล้มติดกัน) — พัก 15 นาที แล้วเพิ่มเป็น 2 เท่า สูงสุด 2 ชั่วโมง
+    // จำไว้ในเครื่องด้วย → ปิดเปิดแอปใหม่ระหว่างพักก็ไม่ยิงซ้ำ
+    static BACKOFF: std::cell::Cell<(f64, u32)> = std::cell::Cell::new(LocalStorage::get(BACKOFF_KEY).unwrap_or((0.0, 0)));
+}
+
+const BACKOFF_KEY: &str = "piggynote.lines_backoff";
+
+fn set_backoff(v: (f64, u32)) {
+    BACKOFF.with(|b| b.set(v));
+    if v.1 == 0 {
+        LocalStorage::delete(BACKOFF_KEY);
+    } else {
+        let _ = LocalStorage::set(BACKOFF_KEY, v);
+    }
+}
+
+const BACKOFF_FIRST_MS: f64 = 15.0 * 60_000.0;
+const BACKOFF_MAX_MS: f64 = 120.0 * 60_000.0;
+
+fn backoff_delay(fails: u32) -> f64 {
+    (BACKOFF_FIRST_MS * 2f64.powi(fails.saturating_sub(1).min(8) as i32)).min(BACKOFF_MAX_MS)
 }
 
 fn stamp(st: AppState, l: Lang) -> String {
@@ -83,6 +105,10 @@ async fn refresh_inner(st: AppState) {
     if st.phase.get_untracked() != crate::state::Phase::Ready || st.txs.with_untracked(|t| t.is_empty()) {
         return; // ยังไม่มีข้อมูลให้พูดถึง
     }
+    let now = js_sys::Date::now();
+    if BACKOFF.with(|b| now < b.get().0) {
+        return; // เพิ่งล้มไป ยังอยู่ในช่วงพัก (ระหว่างนี้ใช้คำพูดสำรองประจำตัว)
+    }
     let mut facts = crate::pages::ask::build_facts(st, l);
     let snap = crate::pages::snapshot(st);
     facts.push_str(&format!("\nteam_energy={}", crate::vital::Vital::pick(&snap).id()));
@@ -90,9 +116,16 @@ async fn refresh_inner(st: AppState) {
     let n = st.txs.with_untracked(|t| t.iter().filter(|x| x.date == today && x.kind == piggy_core::model::Kind::Expense).count());
     facts.push_str(&format!("\nexpenses_logged_today={n}"));
     let lang = if l == Lang::Th { "th" } else { "en" };
-    if let Ok(lines) = crate::api::ai_lines(st, lang, &facts).await {
-        let saved = Saved { stamp: want, lines };
-        let _ = LocalStorage::set(KEY, &saved);
-        LINES.with(|s| s.set(saved));
+    match crate::api::ai_lines(st, lang, &facts).await {
+        Ok(lines) => {
+            set_backoff((0.0, 0));
+            let saved = Saved { stamp: want, lines };
+            let _ = LocalStorage::set(KEY, &saved);
+            LINES.with(|s| s.set(saved));
+        }
+        Err(_) => {
+            let fails = BACKOFF.with(|b| b.get().1) + 1;
+            set_backoff((js_sys::Date::now() + backoff_delay(fails), fails));
+        }
     }
 }

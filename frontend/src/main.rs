@@ -28,6 +28,10 @@ mod vital;
 fn main() {
     // ถ้าโค้ด Rust พัง ให้แสดงข้อความ error สวยๆ ใน Console ของเบราว์เซอร์
     console_error_panic_hook::set_once();
+    // ลบหน้าจอระหว่างโหลด (อยู่ใน index.html) — ทำในงานเดียวกับการวาดแอป จอจึงไม่กระพริบว่าง
+    if let Some(boot) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("boot")) {
+        boot.remove();
+    }
     // วาดคอมโพเนนต์ App ลงใน <body>
     leptos::mount::mount_to_body(app::App);
 }

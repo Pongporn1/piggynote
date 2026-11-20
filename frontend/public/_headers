@@ -1,0 +1,7 @@
+# Cloudflare Workers static assets: custom response headers
+# ไฟล์ที่ชื่อมี hash (Trunk ใส่ให้ทุก build) ไม่มีวันเปลี่ยนเนื้อหา → ให้เบราว์เซอร์เก็บได้ 1 ปีโดยไม่ต้องถามเซิร์ฟเวอร์อีก
+# ห้ามใส่ index.html และ sw.js ตรงนี้ (ต้องเช็กของใหม่ทุกครั้ง ไม่งั้นผู้ใช้ไม่ได้เวอร์ชันใหม่)
+/piggy-frontend-*
+  Cache-Control: public, max-age=31536000, immutable
+/style-*
+  Cache-Control: public, max-age=31536000, immutable

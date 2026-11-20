@@ -20,6 +20,8 @@ const CONFIG_KEY: &str = "piggynote.config";
 const QUEUE_KEY: &str = "piggynote.queue";
 const BRAIN_KEY: &str = "piggynote.brain";
 const AVATAR_KEY: &str = "piggynote.avatar";
+/// สัปดาห์ที่ขอให้เซิร์ฟเวอร์สรุปล่าสุด + เวลาที่ขอ (กันขอซ้ำทุกครั้งที่เปิดแอปตอน AI ล่ม)
+const BRAIN_ASKED_KEY: &str = "piggynote.brain_asked";
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Config {
@@ -455,11 +457,20 @@ pub async fn push_key() -> Option<String> {
     struct K {
         key: String,
     }
-    let r = Request::get("/api/push/key").send().await.ok()?;
-    if !r.ok() {
-        return None;
+    // กุญแจนี้สร้างครั้งเดียวแล้วไม่เปลี่ยน → จำไว้ทั้งรอบที่เปิดแอป (เดิมถามเซิร์ฟเวอร์ทุกครั้งที่เข้าหน้าตั้งค่า)
+    // (จำทั้งกรณีได้กุญแจ และกรณีเซิร์ฟเวอร์ตอบว่ายังไม่ได้ตั้งค่า · เน็ตหลุดไม่จำ จะได้ลองใหม่ได้)
+    if let Some(k) = PUSH_KEY.with(|c| c.borrow().clone()) {
+        return k;
     }
-    r.json::<K>().await.ok().map(|k| k.key)
+    let r = Request::get("/api/push/key").send().await.ok()?;
+    let key = if r.ok() { r.json::<K>().await.ok().map(|k| k.key) } else { None };
+    PUSH_KEY.with(|c| *c.borrow_mut() = Some(key.clone()));
+    key
+}
+
+thread_local! {
+    /// None = ยังไม่เคยถาม · Some(None) = เซิร์ฟเวอร์ยังไม่ได้ตั้งค่าแจ้งเตือน · Some(Some(k)) = กุญแจ
+    static PUSH_KEY: std::cell::RefCell<Option<Option<String>>> = const { std::cell::RefCell::new(None) };
 }
 pub async fn push_subscribe(st: AppState, subscription_json: String) -> Result<(), String> {
     authed(st, M::Post, "/api/push/subscribe", Some(subscription_json)).await.map(|_| ())
@@ -579,6 +590,14 @@ pub async fn sync_brain(st: AppState) {
     if have || BRAIN_ASKED.with(|a| a.replace(Some(target))) == Some(target) {
         return;
     }
+    // ขอสัปดาห์เดียวกันไปแล้วไม่ถึง 6 ชม. (เช่น AI ล่มตอนนั้น) → ไม่ขอซ้ำทุกครั้งที่เปิดแอป
+    let now = now_ms();
+    let recent = LocalStorage::get::<(chrono::NaiveDate, chrono::NaiveDate, f64)>(BRAIN_ASKED_KEY)
+        .is_ok_and(|(w, t, at)| (w, t) == target && now - at < 6.0 * 3_600_000.0);
+    if recent {
+        return;
+    }
+    let _ = LocalStorage::set(BRAIN_ASKED_KEY, (target.0, target.1, now));
     let body = serde_json::json!({ "today": today }).to_string();
     if let Ok(v) = call::<serde_json::Value>(st, M::Post, "/api/brain/refresh", Some(body)).await {
         if let Ok(row) = serde_json::from_value::<BrainWeek>(v) {

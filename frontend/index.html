@@ -61,6 +61,58 @@
     // iPhone จะแสดงสถานะ "กำลังกด" (:active ใน CSS) ก็ต่อเมื่อหน้าเว็บมีตัวฟัง touchstart
     document.addEventListener("touchstart", function () {}, { passive: true });
 
+    // ประหยัดแบต/ลดความร้อน: แอนิเมชันที่วนไม่รู้จบ (ตัวละครหายใจ ท้องฟ้า ดาวกระพริบ) ต้องวาดใหม่ทุกเฟรม
+    // วัดแล้ววางเครื่องเฉยๆ หน้าแรกกิน CPU ~1.8 คอร์ + GPU ~66% (ดู .agents/perf/REPORT.md)
+    // → หยุดเฉพาะแอนิเมชันวนไม่รู้จบเมื่อ (1) ไม่ได้แตะจอ 8 วินาที หรือ (2) กำลังเลื่อนจอ (เลื่อนลื่นขึ้นมาก)
+    //   แตะ/กดปุ่มเมื่อไหร่ ทุกตัวกลับมาขยับต่อทันที · แอนิเมชันครั้งเดียว (การ์ดเด้งเข้า, ป๊อปอัป) ไม่ถูกแตะ
+    //   ตัวบอกว่า "กำลังทำงาน" (หน้าโหลด, จุดรอ AI) ขยับต่อเสมอ ไม่งั้นจะดูเหมือนแอปค้าง
+    (function () {
+      if (!document.getAnimations) return;
+      var IDLE_MS = 8000, KEEP = ".center-screen, .work-face, .work-dots, .work-orb, .typing, .chat-status";
+      var paused = false, scrolling = false, idleT = 0, scrollT = 0, queued = false, mine = [], mo = null;
+      function loops() {
+        return document.getAnimations().filter(function (a) {
+          var e = a.effect, t = e && e.getTiming && e.getTiming(), el = e && e.target;
+          return t && t.iterations === Infinity && a.playState === "running" && !(el && el.closest && el.closest(KEEP));
+        });
+      }
+      function pauseLoops() { loops().forEach(function (a) { a.pause(); mine.push(a); }); }
+      function setPaused(p) {
+        if (p === paused) return;
+        paused = p;
+        if (p) {
+          pauseLoops();
+          // ระหว่างหยุด: ของที่เพิ่งโผล่ขึ้นมา (เช่น ข้อมูลอัปเดต) ก็หยุดด้วย
+          mo = mo || new MutationObserver(function () {
+            if (queued) return;
+            queued = true;
+            requestAnimationFrame(function () { queued = false; if (paused) pauseLoops(); });
+          });
+          mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+        } else {
+          if (mo) mo.disconnect();
+          var list = mine; mine = [];
+          list.forEach(function (a) { if (a.playState === "paused") a.play(); });
+        }
+      }
+      function wake() {
+        clearTimeout(idleT);
+        if (!scrolling) setPaused(false);
+        idleT = setTimeout(function () { setPaused(true); }, IDLE_MS);
+      }
+      function onScroll() {
+        scrolling = true;
+        setPaused(true);
+        clearTimeout(scrollT);
+        scrollT = setTimeout(function () { scrolling = false; wake(); }, 250);
+      }
+      ["pointerdown", "keydown", "touchstart"].forEach(function (n) { document.addEventListener(n, wake, { capture: true, passive: true }); });
+      document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+      document.addEventListener("visibilitychange", function () { if (!document.hidden) wake(); });
+      window.piggyCalm = { wake: wake, isPaused: function () { return paused; } };
+      wake();
+    })();
+
     // Service worker: เปิดแอปตอนไม่มีเน็ตได้ + รับแจ้งเตือน
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(function () {});
 
@@ -132,13 +184,16 @@
   <!-- ฟอนต์ลายมือภาษาไทย: Mali (ตัวหนังสือทั่วไป) + Sriracha (หัวข้อ) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Mali:wght@400;500;600;700&family=Sriracha&display=swap" rel="stylesheet" />
+  <!-- โหลดแบบไม่บล็อกการวาดหน้า (preload แล้วค่อยเปลี่ยนเป็น stylesheet) → จอไม่ว่างรอฟอนต์ · ระหว่างรอใช้ฟอนต์ระบบ (display=swap) -->
+  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Mali:wght@400;500;600;700&family=Sriracha&display=swap" onload="this.onload=null;this.rel='stylesheet'" />
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mali:wght@400;500;600;700&family=Sriracha&display=swap" /></noscript>
 
   <!-- คำสั่งให้ Trunk: คัดลอกไฟล์ + คอมไพล์ Rust เป็น wasm -->
   <link data-trunk rel="css" href="style.css" />
   <link data-trunk rel="copy-file" href="public/manifest.webmanifest" />
   <link data-trunk rel="copy-file" href="public/privacy.html" />
   <link data-trunk rel="copy-file" href="public/sw.js" />
+  <link data-trunk rel="copy-file" href="public/_headers" />
   <link data-trunk rel="copy-dir" href="public/icons" />
   <link data-trunk rel="rust" data-wasm-opt="z" />
 </head>
@@ -169,5 +224,13 @@
       <radialGradient id="skLamp"><stop offset="0" stop-color="#fff7c2" stop-opacity=".9"/><stop offset="1" stop-color="#fff7c2" stop-opacity="0"/></radialGradient>
     </defs>
   </svg>
+  <!-- หน้าจอระหว่างโหลดโปรแกรม (wasm ~1 MB) — มีอะไรขึ้นจอทันที ไม่ต้องจ้องจอว่าง · main.rs ลบทิ้งตอนแอปเริ่ม -->
+  <div id="boot" class="center-screen" aria-hidden="true">
+    <img class="wiggle" src="/icons/icon-192.png" width="96" height="96" alt="" />
+    <p class="hand" id="boot-msg">กำลังเปิดกระปุก...</p>
+  </div>
+  <script>
+    try { if (localStorage.getItem("piggynote.lang") === "\"en\"") document.getElementById("boot-msg").textContent = "Opening your piggy bank..."; } catch (e) {}
+  </script>
 </body>
 </html>
