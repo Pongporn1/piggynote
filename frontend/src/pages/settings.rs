@@ -109,6 +109,29 @@ pub fn SettingsPage() -> impl IntoView {
         });
     };
 
+    // สำรองทุกอย่างเป็น JSON (ครบกว่า CSV): โปรไฟล์ + การตั้งค่า/เป้าออม/พักก่อนซื้อ, ทุกรายการ, รายการประจำ, หนี้, สรุปรายสัปดาห์
+    // ไฟล์นี้ใช้กู้ข้อมูลคืนได้ทั้งหมดถ้าบัญชีมีปัญหาหรือเผลอกดลบ
+    let export_json = move |_| {
+        let backup = serde_json::json!({
+            "app": "piggynote",
+            "format": 1,
+            "exported_at": js_sys::Date::new_0().to_iso_string().as_string(),
+            "account": st.session.with_untracked(|s| s.as_ref().and_then(|s| s.email.clone())),
+            "profile": st.profile.get_untracked(),
+            "transactions": st.txs.get_untracked(),
+            "recurring": st.recurring.get_untracked(),
+            "loans": st.loans.get_untracked(),
+            "weekly_summaries": st.weeks.get_untracked(),
+        });
+        let Ok(text) = serde_json::to_string_pretty(&backup) else { return };
+        let name = format!("piggynote-backup-{}.json", i18n::today());
+        spawn_local(async move {
+            if let Err(e) = bridge::save_file(&name, &text, "application/json").await {
+                st.notify(e);
+            }
+        });
+    };
+
     let email = move || st.session.with(|s| s.as_ref().and_then(|s| s.email.clone())).unwrap_or_default();
 
     view! {
@@ -195,9 +218,10 @@ pub fn SettingsPage() -> impl IntoView {
         <div class="card">
             <h3 class="hand">{move || tr(st.lang.get(), "ข้อมูลของฉัน", "My data")}</h3>
             <p class="muted small">{move || format!("{} {}", tr(st.lang.get(), "บัญชี:", "Account:"), email())}</p>
-            <button class="btn" on:click=export>{move || tr(st.lang.get(), "สำรองข้อมูล / ส่งออก CSV (เปิดใน Excel ได้)", "Back up / export CSV (opens in Excel)")}</button>
-            <p class="muted small">{move || tr(st.lang.get(), "ข้อมูลเก็บบนเซิร์ฟเวอร์อยู่แล้ว ปุ่มนี้ไว้เก็บสำเนาเองเผื่อไว้ แนะนำเดือนละครั้ง",
-                "Your data already lives on the server — this keeps your own copy. Once a month is plenty.")}</p>
+            <button class="btn" on:click=export_json>{move || tr(st.lang.get(), "สำรองข้อมูลทั้งหมด (ไฟล์ JSON)", "Back up everything (JSON file)")}</button>
+            <button class="btn" on:click=export>{move || tr(st.lang.get(), "ส่งออกรายการเป็น CSV (เปิดใน Excel ได้)", "Export entries as CSV (opens in Excel)")}</button>
+            <p class="muted small">{move || tr(st.lang.get(), "ข้อมูลเก็บบนเซิร์ฟเวอร์อยู่แล้ว ไฟล์ JSON คือสำเนาครบทุกอย่าง (รายการ หนี้ บิลประจำ เป้าออม การตั้งค่า) ไว้กู้คืนเผื่อฉุกเฉิน · CSV มีแค่รายการรับจ่าย ไว้เปิดดูใน Excel · แนะนำสำรองเดือนละครั้ง",
+                "Your data already lives on the server. The JSON file is a complete copy (entries, loans, bills, savings goals, settings) for emergency recovery · CSV has entries only, for Excel · Once a month is plenty.")}</p>
             <button class="btn" on:click=move |_| spawn_local(api::logout(st))>{move || tr(st.lang.get(), "ออกจากระบบ", "Sign out")}</button>
             <button class="btn danger" on:click=move |_| st.modal.set(Some(Modal::ConfirmWipe))>{move || tr(st.lang.get(), "ลบข้อมูลทั้งหมด", "Delete all data")}</button>
         </div>
