@@ -1,0 +1,12 @@
+# ให้ทุกเครื่องเก็บไฟล์ข้อความเป็น LF เหมือนกัน (Windows ไม่แปลงเป็น CRLF → ไม่มีคำเตือน และ diff ไม่เพี้ยน)
+* text=auto eol=lf
+
+# ไฟล์ Windows script ใช้ CRLF ได้ตามปกติ
+*.ps1 text eol=crlf
+
+# ไฟล์ไบนารี (ห้ามแปลง)
+*.png binary
+*.jpg binary
+*.ico binary
+*.wasm binary
+*.woff2 binary

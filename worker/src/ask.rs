@@ -739,6 +739,8 @@ fn trim_reply(s: &str, max: usize) -> String {
 }
 
 /// แยกแท็ก [mood:X] ออกจากคำตอบ — ไม่มี/ไม่รู้จัก = neutral (กันโมเดลตอบอารมณ์แปลกๆ)
+/// ตอนนี้ไม่มีโค้ดจริงเรียกใช้แล้ว (ใช้แท็ก [who:mood] แทน) — เก็บไว้ให้เทสต์เดิมเท่านั้น
+#[cfg(test)]
 fn split_mood(raw: &str) -> (&'static str, &str) {
     let t = raw.trim_start();
     if let Some(rest) = t.strip_prefix("[mood:").or_else(|| t.strip_prefix("[Mood:")) {
