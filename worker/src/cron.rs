@@ -185,9 +185,10 @@ pub async fn smart_push(env: &Env) -> Result<()> {
         console_log!("push skipped: service key not set");
         return Ok(());
     };
-    // ชั่วโมงตอนนี้ (เวลาไทย)
+    // ชั่วโมงตอนนี้ (เวลาไทย) — ผู้ใช้เลือกเวลาเองได้ 6 โมงเช้า–5 ทุ่ม · ถ้าให้แอปเรียนรู้เอง ส่งเฉพาะ 9 โมง–4 ทุ่ม
     let hour = ((Date::now().as_millis() / 3_600_000 + 7) % 24) as u32;
-    if !(9..=22).contains(&hour) {
+    let range = piggy_core::discipline::REMIND_HOURS;
+    if !(*range.start() as u32..=*range.end() as u32).contains(&hour) {
         return Ok(());
     }
     let supa = Supa::from_env(env)?;
@@ -250,8 +251,14 @@ pub async fn smart_push(env: &Env) -> Result<()> {
         if no_spend.contains(&today) {
             continue;
         }
-        let usual = piggy_core::routine::usual_log_minute(t, today, 420).unwrap_or(20 * 60);
-        if hour != (usual / 60).clamp(9, 22) {
+        // เวลาที่ผู้ใช้เลือกเองมาก่อน · ไม่ได้เลือก = เวลาที่มักจด (เรียนรู้เอง, ยังไม่รู้ = 2 ทุ่ม)
+        let chosen = p
+            .and_then(|p| p.discipline.get("remind_hour"))
+            .and_then(|v| v.as_u64())
+            .map(|h| h as u32)
+            .filter(|h| (*range.start() as u32..=*range.end() as u32).contains(h));
+        let want = chosen.unwrap_or_else(|| (piggy_core::routine::usual_log_minute(t, today, 420).unwrap_or(20 * 60) / 60).clamp(9, 22));
+        if hour != want {
             continue;
         }
         let th = p.and_then(|p| p.lang.as_deref()) != Some("en");

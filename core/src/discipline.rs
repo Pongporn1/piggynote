@@ -45,7 +45,13 @@ pub struct Discipline {
     /// กิจวัตรที่ผู้ใช้ตอบว่า "ไม่ต้องจดให้" (ไม่เสนอซ้ำ)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_no: Vec<String>,
+    /// ชั่วโมงที่อยากให้แจ้งเตือนให้จด (เวลาไทย, REMIND_HOURS) — ไม่ตั้ง = ให้แอปเรียนรู้จากเวลาที่มักจดเอง
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind_hour: Option<u8>,
 }
+
+/// ชั่วโมงที่เลือกให้แจ้งเตือนได้ (6 โมงเช้า – 5 ทุ่ม) — Worker ส่งทุกต้นชั่วโมงตามนี้
+pub const REMIND_HOURS: std::ops::RangeInclusive<u8> = 6..=23;
 
 impl Discipline {
     /// กด/ยกเลิก "วันนี้ไม่ได้ใช้เงิน" แล้วตัดของเก่าเกิน 120 รายการทิ้ง
@@ -200,6 +206,9 @@ pub fn validate(d: &Discipline) -> Result<(), &'static str> {
         if !ok_money(c.target) || c.category.as_deref().is_some_and(|x| crate::category::find(Kind::Expense, x).is_none()) {
             return Err("invalid challenge");
         }
+    }
+    if d.remind_hour.is_some_and(|h| !REMIND_HOURS.contains(&h)) {
+        return Err("reminder hour must be 6-23");
     }
     Ok(())
 }
@@ -518,6 +527,19 @@ mod tests {
         let mut bad = dis.clone();
         bad.category_limits.insert("rockets".into(), 5.0);
         assert!(validate(&bad).is_err());
+    }
+
+    #[test]
+    fn reminder_hour_is_optional_and_bounded() {
+        let auto: Discipline = serde_json::from_str("{}").unwrap();
+        assert_eq!(auto.remind_hour, None);
+        assert!(!serde_json::to_string(&auto).unwrap().contains("remind_hour"), "ไม่ตั้ง = ไม่ต้องเก็บ");
+        let set: Discipline = serde_json::from_str(r#"{"remind_hour":21}"#).unwrap();
+        assert_eq!(set.remind_hour, Some(21));
+        assert!(validate(&set).is_ok());
+        for bad in [0u8, 5, 24] {
+            assert!(validate(&Discipline { remind_hour: Some(bad), ..Default::default() }).is_err(), "{bad}");
+        }
     }
 
     #[test]

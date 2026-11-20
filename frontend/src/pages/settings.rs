@@ -274,8 +274,9 @@ fn PushCard() -> impl IntoView {
         <div class="card">
             <h3 class="hand"><span inner_html=icons::svg("bell", 30, "#ffe59a")></span>{move || tr(st.lang.get(), " แจ้งเตือนให้จด", " Daily reminder")}</h3>
             <p class="muted small">{move || tr(st.lang.get(),
-                "เตือนวันละครั้งตอนที่คุณมักจด (เรียนรู้เอง เริ่มต้น 2 ทุ่ม) ถ้าวันนั้นยังไม่ได้จด หรือน่าจะลืมจดของประจำ — จดครบแล้วจะไม่กวน",
-                "One nudge a day at the time you usually log (learned, 8 pm to start) — only if nothing's logged or a regular looks forgotten")}</p>
+                "เตือนวันละครั้งตามเวลาที่เลือก (หรือให้แอปเรียนรู้เวลาที่คุณมักจดเอง เริ่มต้น 2 ทุ่ม) ถ้าวันนั้นยังไม่ได้จด หรือน่าจะลืมจดของประจำ — จดครบแล้วจะไม่กวน",
+                "One nudge a day at the time you pick (or let the app learn when you usually log, 8 pm to start) — only if nothing's logged or a regular looks forgotten")}</p>
+            <RemindTime/>
             {move || {
                 let l = st.lang.get();
                 match status.get() {
@@ -309,6 +310,32 @@ fn PushCard() -> impl IntoView {
                 }
             }}
         </div>
+    }
+}
+
+/// เลือกเวลาแจ้งเตือนให้จด: "อัตโนมัติ" (เรียนรู้เอง) หรือชั่วโมงที่ต้องการ (เวลาไทย, ส่งตอนต้นชั่วโมง)
+#[component]
+fn RemindTime() -> impl IntoView {
+    let st = use_app();
+    let current = move || st.profile.with(|p| p.as_ref().and_then(|p| p.discipline.remind_hour));
+    let on_change = move |e: leptos::ev::Event| {
+        let v = event_target_value(&e);
+        let hour = v.parse::<u8>().ok().filter(|h| discipline::REMIND_HOURS.contains(h));
+        if hour == current() {
+            return;
+        }
+        crate::smart::save_profile_change(st, move |p| p.discipline.remind_hour = hour, "ตั้งเวลาแจ้งเตือนแล้ว", "Reminder time saved");
+    };
+    view! {
+        <label class="remind-time">
+            <span>{move || tr(st.lang.get(), "เวลาแจ้งเตือน", "Reminder time")}</span>
+            <select prop:value=move || current().map(|h| h.to_string()).unwrap_or_default() on:change=on_change>
+                <option value="">{move || tr(st.lang.get(), "อัตโนมัติ (ตามเวลาที่มักจด)", "Auto (when you usually log)")}</option>
+                {discipline::REMIND_HOURS.map(|h| view! {
+                    <option value=h.to_string() selected=move || current() == Some(h)>{format!("{h:02}:00")}</option>
+                }).collect_view()}
+            </select>
+        </label>
     }
 }
 

@@ -339,7 +339,7 @@ pub fn run_autos(st: AppState) {
 }
 
 /// บันทึกโปรไฟล์ (เปลี่ยนในเครื่องก่อน ไม่สำเร็จ = ย้อนกลับ)
-fn save_profile_change(st: AppState, change: impl FnOnce(&mut piggy_core::Profile), ok: &'static str, ok_en: &'static str) {
+pub(crate) fn save_profile_change(st: AppState, change: impl FnOnce(&mut piggy_core::Profile), ok: &'static str, ok_en: &'static str) {
     let Some(before) = st.profile.get_untracked() else { return };
     let mut p = before.clone();
     change(&mut p);
