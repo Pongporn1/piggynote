@@ -3193,14 +3193,6 @@ html:has(body.chat-lock) { overflow: hidden; overscroll-behavior: none; }
   :root:not([data-theme="light"]) .bal-sky.w-rain { --sky: #1f2737; --sky2: #1d2231; --cloud: #3a4357; --cloud-shade: #262d3c; --cloud-hi: #566179; --rain: rgba(170, 200, 255, .55); }
 }
 
-/* รุ้ง: โค้งพาสเทลมุมซ้ายบน หลังหัวข้อ "เงินคงเหลือ" */
-.sky-bow { top: 8px; left: calc(46% - 170px); width: 340px; height: 340px; border-radius: 50%; opacity: 0;
-  background: radial-gradient(circle closest-side, transparent 79%, #ffb3c7 79% 82%, #ffd59a 82% 85%, #fff1a6 85% 88%, #bdebd3 88% 91%, #b5dcf7 91% 94%, #cfc2ff 94% 97%, transparent 97%);
-  -webkit-mask-image: linear-gradient(180deg, #000 18%, transparent 46%);
-          mask-image: linear-gradient(180deg, #000 18%, transparent 46%); }
-.w-rainbow .sky-bow { opacity: .8; animation: sky-bow 1.4s var(--spring) backwards; }
-:root[data-theme="dark"] .w-rainbow .sky-bow { opacity: .45; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .w-rainbow .sky-bow { opacity: .45; } }
 
 /* เลือกเวลาแจ้งเตือนให้จด (ตั้งค่า → แจ้งเตือนให้จด) */
 .remind-time { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 4px 0 10px; }
@@ -3214,7 +3206,6 @@ html:has(body.chat-lock) { overflow: hidden; overscroll-behavior: none; }
 @keyframes cloud-sway-s { from { transform: translateX(-2%); } to { transform: translateX(2%); } }
 @keyframes rain-fall { to { transform: translateY(100%); } }
 @keyframes sky-flash { 0%, 88% { opacity: 0; } 89% { opacity: .9; } 90.5% { opacity: .15; } 92% { opacity: .6; } 96%, 100% { opacity: 0; } }
-@keyframes sky-bow { from { opacity: 0; transform: scale(.8); } }
 @media (prefers-reduced-motion: reduce) {
   .bal-sky *, .bal-sky *::before, .bal-sky *::after { animation: none !important; }
   .w-rain .sky-l.rain.r-far, .w-rain .sky-l.rain.r-mid { opacity: .35; }

@@ -6,7 +6,7 @@
 //! - ☀️ แจ่มใส: ปกติ / พอใช้สบาย
 //! - ⛅ มีเมฆ: แนวโน้มเริ่มน่าห่วง หรือวันนี้ใช้เกินงบ
 //! - 🌧️ ฝนตก: เงินจะไม่พอ / ติดลบ
-//! - 🌈 รุ้ง: วันนี้มีเงินเข้า
+//! - วันเงินเข้า: ฟ้าใสแบบแจ่มใส (เอาสายรุ้งออกแล้ว ตามที่ผู้ใช้ขอ)
 //!
 //! เวลา: เช้าตรู่ (05–07) · กลางวัน (07–17) · เย็น (17–19) · กลางคืน (19–05, มีดาวถ้าฟ้าใส)
 //! ทั้งหมดเป็น CSS ล้วน ไม่มีรูปภาพ ไม่ใช้ข้อมูลเน็ต และหยุดขยับถ้าเครื่องตั้งให้ลดการเคลื่อนไหว
@@ -130,7 +130,6 @@ pub fn Sky() -> impl IntoView {
     let svg = SCENE.with(|s| s.clone());
     view! {
         <div class=move || class.get() aria-hidden="true">
-            <span class="sky-bow"></span>
             <span class="sky-stars"></span>
             <span class="sky-orb"></span>
             <span class="sky-flash"></span>
@@ -182,7 +181,7 @@ mod tests {
     #[test]
     fn sky_keyframes_are_compositor_only() {
         let css = include_str!("../style.css");
-        for name in ["sky-glow", "sky-twinkle", "cloud-sway", "cloud-sway-s", "rain-fall", "sky-flash", "sky-bow"] {
+        for name in ["sky-glow", "sky-twinkle", "cloud-sway", "cloud-sway-s", "rain-fall", "sky-flash"] {
             let at = css.find(&format!("@keyframes {name} ")).unwrap_or_else(|| panic!("missing @keyframes {name}"));
             // เนื้อหา keyframes = จาก { แรก จนวงเล็บปิดครบ
             let body = &css[at..];

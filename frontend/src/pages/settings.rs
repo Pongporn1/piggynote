@@ -174,7 +174,7 @@ pub fn SettingsPage() -> impl IntoView {
             </Show>
             <h3 class="hand theme-head">{move || tr(st.lang.get(), "ท้องฟ้าหลังการ์ดเงิน", "Sky behind balance")}</h3>
             <p class="muted small">{move || tr(st.lang.get(), "",
-                "Weather follows your money (clear · cloudy · rain · rainbow on payday), colours follow the time of day")}</p>
+                "Weather follows your money (clear · cloudy · rain), colours follow the time of day")}</p>
             <div class="seg">
                 {[(true, "เปิด", "On"), (false, "ปิด", "Off")]
                     .into_iter()
