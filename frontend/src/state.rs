@@ -56,6 +56,7 @@ pub struct AppState {
     pub config: RwSignal<Option<Config>>,
     pub session: RwSignal<Option<Session>>,
     pub profile: RwSignal<Option<Profile>>,
+    pub preferences_saving: RwSignal<bool>,
     pub txs: RwSignal<Vec<Tx>>,
     pub recurring: RwSignal<Vec<Recurring>>,
     pub loans: RwSignal<Vec<Loan>>,
@@ -148,6 +149,7 @@ impl AppState {
             config: RwSignal::new(None),
             session: RwSignal::new(None),
             profile,
+            preferences_saving: RwSignal::new(false),
             txs,
             recurring,
             loans,
@@ -243,6 +245,27 @@ impl AppState {
                 }
             }
         });
+    }
+
+    pub async fn save_preferences(self, change: impl FnOnce(&mut discipline::Discipline)) -> Result<(), String> {
+        if self.preferences_saving.get_untracked() {
+            return Err(crate::i18n::tr(self.lang.get_untracked(), "กำลังบันทึกอยู่", "A save is in progress").into());
+        }
+        let account = || self.session.get_untracked().and_then(|s| piggy_core::jwt::claims(&s.access_token).map(|c| c.sub));
+        let owner = account().ok_or("not signed in")?;
+        let mut profile = self.profile.get_untracked().unwrap_or_default();
+        change(&mut profile.discipline);
+        discipline::validate(&profile.discipline)?;
+        self.preferences_saving.set(true);
+        let result = crate::api::save_profile(self, &profile).await;
+        self.preferences_saving.set(false);
+        let saved = result?;
+        if account().as_deref() != Some(owner.as_str()) {
+            return Err("account changed".into());
+        }
+        self.profile.set(Some(saved));
+        self.persist_cache();
+        Ok(())
     }
 
     pub fn set_lang(&self, l: Lang) {

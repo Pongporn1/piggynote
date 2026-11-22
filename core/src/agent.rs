@@ -42,6 +42,8 @@ pub enum Action {
     DeleteLastTx,
     /// ตั้งงบต่อวัน (null = ยกเลิก ให้แอปคิดเอง)
     SetDailyBudget { amount: Option<f64> },
+    /// Total spending ceiling for a particular calendar month.
+    SetMonthlyBudget { #[serde(default)] month: Option<NaiveDate>, amount: Option<f64> },
     /// ตั้งวันที่อยากให้เงินพอใช้ถึง (null = ยกเลิก)
     SetGoalDate { date: Option<NaiveDate> },
     /// ตั้งงบรายเดือนของหมวด (null = ยกเลิก)
@@ -140,6 +142,7 @@ Allowed objects:\n\
 {{\"do\":\"edit_last_tx\",\"amount\":N|null,\"category\":ID|null,\"note\":\"text|null\"}} — fix the most recent entry\n\
 {{\"do\":\"delete_last_tx\"}}\n\
 {{\"do\":\"set_daily_budget\",\"amount\":N|null}}\n\
+{{\"do\":\"set_monthly_budget\",\"month\":\"YYYY-MM-01|null\",\"amount\":N|null}} — total spending budget for one calendar month, null month means this month; use amount null only when explicitly asked to remove it\n\
 {{\"do\":\"set_goal_date\",\"date\":\"YYYY-MM-DD|null\"}} — the day money must last until\n\
 {{\"do\":\"set_category_limit\",\"category\":ID,\"amount\":N|null}} — monthly limit for a category\n\
 {{\"do\":\"set_nickname\",\"name\":\"text\"}}\n\
@@ -227,6 +230,12 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
         }
         Action::DeleteLastTx => Action::DeleteLastTx,
         Action::SetDailyBudget { amount } => Action::SetDailyBudget { amount: amount.map(money).transpose()? },
+        Action::SetMonthlyBudget { month, amount } => Action::SetMonthlyBudget {
+            month: Some(crate::discipline::month_start(day_in(month.unwrap_or(today), today, 366, 730)?)),
+            amount: amount.map(|value| {
+                if crate::discipline::valid_monthly_budget(value) { Ok((value * 100.0).round() / 100.0) } else { Err("amount") }
+            }).transpose()?,
+        },
         Action::SetGoalDate { date } => Action::SetGoalDate { date: date.map(|d| day_in(d, today, 0, 730)).transpose()? },
         Action::SetCategoryLimit { category, amount } => {
             let c = category::find(Kind::Expense, category.trim()).ok_or("category")?.id.to_string();
@@ -407,6 +416,15 @@ pub fn describe(a: &Action, th: bool) -> String {
         (Action::SetDailyBudget { amount: None }, true) => "ยกเลิกงบต่อวัน (ให้แอปคิดเอง)".into(),
         (Action::SetDailyBudget { amount: Some(a) }, false) => format!("Set daily budget to {}", baht(*a)),
         (Action::SetDailyBudget { amount: None }, false) => "Remove the daily budget".into(),
+        (Action::SetMonthlyBudget { month, amount }, th) => {
+            let month = month.map(|d| d.format("%Y-%m").to_string()).unwrap_or_else(|| if th { "เดือนนี้" } else { "this month" }.into());
+            match (amount, th) {
+                (Some(a), true) => format!("ตั้งงบรวม {month} เป็น {}", baht(*a)),
+                (Some(a), false) => format!("Set total budget for {month} to {}", baht(*a)),
+                (None, true) => format!("ล้างงบรวม {month}"),
+                (None, false) => format!("Remove the total budget for {month}"),
+            }
+        }
         (Action::SetGoalDate { date: Some(x) }, true) => format!("ตั้งเป้าให้เงินพอใช้ถึง {}", d(*x)),
         (Action::SetGoalDate { date: None }, true) => "ยกเลิกวันเป้าหมาย".into(),
         (Action::SetGoalDate { date: Some(x) }, false) => format!("Make the money last until {}", d(*x)),
@@ -530,6 +548,14 @@ mod tests {
         assert!(check(Action::SetTheme { theme: "neon".into() }, today).is_err());
         assert!(check(Action::EditLastTx { amount: None, category: None, note: None }, today).is_err());
         assert!(check(Action::SetGoalDate { date: Some(d("2026-11-30")) }, today).is_ok());
+    }
+
+    #[test]
+    fn monthly_action_pins_calendar_month_and_rejects_invalid_limits() {
+        let today = d("2026-11-23");
+        let action = Action::SetMonthlyBudget { month: None, amount: Some(3500.255) };
+        assert_eq!(check(action, today).unwrap(), Action::SetMonthlyBudget { month: Some(d("2026-11-01")), amount: Some(3500.26) });
+        assert!(check(Action::SetMonthlyBudget { month: None, amount: Some(0.0) }, today).is_err());
     }
 
     #[test]

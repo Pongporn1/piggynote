@@ -103,6 +103,12 @@ impl Who {
             Who::Raccoon => tr(l, "แรคคูน", "Snap"),
         }
     }
+    pub fn custom_name(self, st: crate::state::AppState) -> Option<String> {
+        st.profile.try_with(|p| p.as_ref().and_then(|p| p.discipline.buddy_names.get(self.key()).cloned())).flatten()
+    }
+    pub fn display_name(self, st: crate::state::AppState, l: Lang) -> String {
+        self.custom_name(st).unwrap_or_else(|| self.name(l).into())
+    }
     pub fn role(self, l: Lang) -> &'static str {
         match self {
             Who::Pig => tr(l, "เจ้าของกระปุก", "Keeper of the bank"),
@@ -158,7 +164,7 @@ pub fn Buddy(who: Who, #[prop(optional)] say: Option<(&'static str, &'static str
         <div class="buddy">
             {move || sticker(who, st.lang.get(), 100)}
             <div class="buddy-bubble">
-                <b>{move || who.name(st.lang.get())}</b>
+                <b>{move || who.display_name(st, st.lang.get())}</b>
                 <small class="muted">{move || format!(" · {}", who.role(st.lang.get()))}</small>
                 <p>{move || {
                     let l = st.lang.get();

@@ -569,6 +569,38 @@ button.sum-row.sum-btn {
   border: 2px solid var(--border); border-radius: var(--wobbly); box-shadow: 3px 3px 0 var(--shadow); cursor: pointer;
 }
 .recap-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow); }
+.monthly-budget {
+  background: color-mix(in srgb, var(--mint) 18%, var(--card));
+}
+.monthly-budget-heading { display: flex; align-items: center; gap: 8px; }
+.monthly-budget-heading h3 { margin: 0; }
+.monthly-budget-month { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; margin: 12px 0; text-align: center; }
+.monthly-budget-month .btn { min-width: 44px; min-height: 44px; padding: 0 10px; font-size: 1.5rem; line-height: 1; }
+.monthly-budget-totals { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 12px 0 3px; }
+.monthly-budget-totals div { display: grid; gap: 1px; }
+.monthly-budget-totals b { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.monthly-budget-form, .friend-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; margin-top: 12px; }
+.monthly-budget-form label, .friend-form label { display: grid; gap: 4px; margin: 0; min-width: 0; }
+.monthly-budget-form input, .friend-form input { margin: 0; font-size: max(1rem, 16px); }
+.monthly-budget-form .btn, .friend-form .btn { min-height: 44px; }
+.monthly-budget > .link, .friend-sheet > .link { margin-top: 8px; }
+@media (max-width: 520px) {
+  .monthly-budget-form { padding-inline-end: clamp(42px, 12vw, 58px); }
+}
+.chat-shortcuts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 3px 0 7px; }
+.chat-shortcuts button {
+  font: inherit; font-size: .78rem; font-weight: 650; color: var(--ink);
+  background: color-mix(in srgb, var(--mint) 35%, var(--card)); border: 1px solid var(--border);
+  border-radius: 14px; padding: 6px 10px; min-height: 34px; cursor: pointer;
+}
+.chat-bubble .ask-evidence a { color: var(--ink); text-decoration-color: var(--ink-soft); overflow-wrap: anywhere; }
+.friend-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.friend-tile {
+  display: grid; justify-items: center; gap: 3px; min-width: 0; padding: 5px 3px; cursor: pointer;
+  font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+}
+.friend-tile b { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .68rem; }
+.friend-tile.on { background: color-mix(in srgb, var(--mint) 52%, var(--card)); box-shadow: 2px 2px 0 var(--border); }
 
 /* ---------- สรุปรายเดือน (หน้าสถิติ) ---------- */
 .recap-head { align-items: center; margin-bottom: 8px; }

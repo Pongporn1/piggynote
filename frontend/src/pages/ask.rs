@@ -16,6 +16,7 @@ use std::collections::HashMap;
 #[derive(Clone)]
 pub struct Msg {
     pub id: usize,
+    pub sources: Vec<piggy_core::meals::Source>,
     /// true = ผู้ใช้พิมพ์, false = แม่หมอเหมียวตอบ
     pub me: bool,
     pub text: String,
@@ -41,7 +42,7 @@ pub struct Msg {
 
 impl Msg {
     fn user(text: String, images: Vec<String>) -> Self {
-        Msg { id: 0, me: true, text, evidence: vec![], mood: "neutral".into(), at: 0.0, images, actions: vec![], model: String::new(), photo_note: None, who: String::new(), reaction: None }
+        Msg { id: 0, sources: vec![], me: true, text, evidence: vec![], mood: "neutral".into(), at: 0.0, images, actions: vec![], model: String::new(), photo_note: None, who: String::new(), reaction: None }
     }
     fn bot(who: &str, text: String, mood: &str) -> Self {
         Msg { me: false, who: who.into(), mood: mood.into(), ..Msg::user(text, vec![]) }
@@ -61,6 +62,8 @@ pub enum Card {
 /// ข้อความที่เก็บลงเครื่อง (ไม่เก็บรูปและรายการประกอบ)
 #[derive(Serialize, Deserialize)]
 struct Saved {
+    #[serde(default)]
+    sources: Vec<piggy_core::meals::Source>,
     me: bool,
     text: String,
     mood: String,
@@ -135,7 +138,7 @@ impl Chat {
         }
         let saved: SavedChat = LocalStorage::get(&key).unwrap_or_default();
         let msgs = saved.msgs.into_iter().enumerate().map(|(id, s)| Msg {
-            id, me: s.me, text: s.text, evidence: vec![], mood: s.mood, at: s.at,
+            id, sources: s.sources, me: s.me, text: s.text, evidence: vec![], mood: s.mood, at: s.at,
             images: vec![], actions: s.actions, model: if s.had_image && s.me { "photo".into() } else { s.model }, photo_note: s.photo_note,
             who: if s.me { String::new() } else if s.who.is_empty() { "cat".into() } else { s.who }, reaction: s.reaction,
         }).collect();
@@ -151,7 +154,7 @@ impl Chat {
         let msgs = self.msgs.with_untracked(|m| {
             let from = m.len().saturating_sub(60);
             m[from..].iter().map(|x| Saved {
-                me: x.me, text: x.text.clone(), mood: x.mood.clone(), at: x.at,
+                sources: x.sources.clone(), me: x.me, text: x.text.clone(), mood: x.mood.clone(), at: x.at,
                 actions: x.actions.clone(), model: x.model.clone(), had_image: !x.images.is_empty() || x.model == "photo", photo_note: x.photo_note.clone(),
                 who: x.who.clone(), reaction: x.reaction.clone(),
             }).collect::<Vec<_>>()
@@ -393,14 +396,17 @@ fn rate_answer(st: AppState, rate: f64, l: Lang) -> Option<(Answer, &'static str
 }
 
 /// หา @ชื่อตัวละคร ในข้อความ (ชื่อยาวก่อน เช่น "คุณฮูก" ก่อน "ฮูก")
-pub(crate) fn mention(text: &str) -> Option<Who> {
+fn mention(st: AppState, text: &str) -> Option<Who> {
     let lower = text.to_lowercase();
     let mut best: Option<(usize, Who)> = None;
     for (at, _) in lower.match_indices('@') {
         let rest = &lower[at + 1..];
         for w in crate::cast::TEAM {
-            for a in w.aliases() {
-                if rest.starts_with(&a.to_lowercase()) && best.map_or(true, |(n, _)| a.len() > n) {
+            let custom = w.custom_name(st);
+            for a in custom.as_deref().into_iter().chain([w.name(Lang::Th), w.name(Lang::En)]).chain(w.aliases().iter().copied()) {
+                let a = a.to_lowercase();
+                if rest.strip_prefix(&a).is_some_and(|tail| tail.is_empty() || tail.starts_with(|c: char| c.is_whitespace() || c.is_ascii_punctuation()))
+                    && best.is_none_or(|(n, _)| a.len() > n) {
                     best = Some((a.len(), w));
                 }
             }
@@ -451,11 +457,16 @@ fn step(who: Who, th: &'static str, en: &'static str, l: Lang) -> (Who, String) 
 }
 
 /// ใครทำอะไรระหว่างรอ — เรียงตามงานจริงของคำถามแบบนั้น
-fn plan_work(text: &str, photos: usize, speaker: Option<Who>, l: Lang) -> Work {
+fn plan_work(st: AppState, text: &str, photos: usize, speaker: Option<Who>, l: Lang) -> Work {
     let q = text.to_lowercase();
     let has = |ws: &[&str]| ws.iter().any(|w| q.contains(w));
     let start = js_sys::Date::now();
     let mut steps = vec![];
+    if photos == 0 && piggy_core::meals::is_request(text) {
+        let who = speaker.unwrap_or(Who::Cat);
+        steps.push(step(who, "กำลังดูราคาสินค้าจากร้าน", "Checking retailer prices", l));
+        return Work { crew: vec![who], steps, start, backup: false };
+    }
     if photos > 0 {
         steps.push((Who::Raccoon, match l {
             Lang::Th => format!("กำลังอ่านรูป {photos} รูป"),
@@ -467,12 +478,12 @@ fn plan_work(text: &str, photos: usize, speaker: Option<Who>, l: Lang) -> Work {
     }
     if let Some(w) = speaker {
         steps.push((w, match l {
-            Lang::Th => format!("{} กำลังเปิดข้อมูล", w.name(l)),
-            Lang::En => format!("{} is opening the files", w.name(l)),
+            Lang::Th => format!("{} กำลังเปิดข้อมูล", w.display_name(st, l)),
+            Lang::En => format!("{} is opening the files", w.display_name(st, l)),
         }));
         steps.push((w, match l {
-            Lang::Th => format!("{} กำลังคิดคำตอบ", w.name(l)),
-            Lang::En => format!("{} is thinking", w.name(l)),
+            Lang::Th => format!("{} กำลังคิดคำตอบ", w.display_name(st, l)),
+            Lang::En => format!("{} is thinking", w.display_name(st, l)),
         }));
         return Work { crew: vec![w], steps, start, backup: false };
     }
@@ -664,6 +675,10 @@ pub(crate) fn build_facts(st: AppState, l: Lang) -> String {
         f.push_str(&format!("\nset_aside_in_savings_goals={:.0}", snap.savings));
     }
     let profile = st.profile.get_untracked().unwrap_or_default();
+    if let Some(limit) = profile.discipline.monthly_budgets.get(&piggy_core::discipline::month_start(today)) {
+        let spent = st.txs.with_untracked(|t| piggy_core::discipline::monthly_spent(t, today, today));
+        f.push_str(&format!("\nmonthly_spending_limit={limit:.2}; spent_this_month={spent:.2}; left_in_monthly_budget={:.2}", limit - spent));
+    }
     // ชื่อเล่นที่ผู้ใช้ตั้งเอง — ให้ AI เรียกชื่อจริงแทนคำเรียกกลางๆ อย่าง "น้องๆ"
     if let Some(n) = profile.nickname.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         f.push_str(&format!("\nuser_name={}", n.chars().take(30).collect::<String>()));
@@ -683,6 +698,7 @@ fn Bubble(m: Msg) -> impl IntoView {
     let evidence = StoredValue::new(m.evidence);
     // เพิ่งตอบ: ตัวหนังสือค่อยๆ โผล่ทีละคำ + แมวเล่นท่าตามอารมณ์
     let live = !m.me && js_sys::Date::now() - m.at < 1500.0;
+    let reveal_words = live && m.model != "food";
     // ข้อความที่เราเพิ่งส่ง → พุ่งขึ้นจากช่องพิมพ์
     let sent = m.me && js_sys::Date::now() - m.at < 1500.0;
     let row = if m.me { format!("chat-row me{}", if sent { " sent" } else { "" }) } else { format!("chat-row mood-{}{}", m.mood, if live { " live" } else { "" }) };
@@ -697,7 +713,7 @@ fn Bubble(m: Msg) -> impl IntoView {
         let first = i;
         // ไฮไลต์สั้นๆ (ตัวเลข/วันที่/คำตัดสิน) ห้ามตัดขึ้นบรรทัดใหม่กลางคำ เช่น "150 | บาท"
         let short = seg.chars().count() <= 16;
-        let inner = if live {
+        let inner = if reveal_words {
             crate::scroll::words(&seg, lang).into_iter().map(|w| {
                 i += 1;
                 view! { <span class="w" style=format!("--i:{}", (i - 1).min(160))>{w}</span> }.into_any()
@@ -711,17 +727,19 @@ fn Bubble(m: Msg) -> impl IntoView {
             Mark::Plain => inner,
         }
     }).collect_view();
-    let text = (!m.text.trim().is_empty()).then(|| view! { <p class:type-in=live>{parts}</p> });
+    let text = (!m.text.trim().is_empty()).then(|| view! { <p class:type-in=reveal_words>{parts}</p> });
     let photos = m.images.clone();
     let n_photos = photos.len();
     let had_photo = m.me && m.model == "photo";
     let chip = match m.model.as_str() {
         "deep" => Some(("🧠", "คิดลึก", "deep think")),
         "vision" => Some(("👁️", "ดูรูป", "looked at photo")),
+        "food" => Some(("🛒", "จัดงบอาหาร", "food budget")),
         "local" => Some(("🧮", "คิดเลขจากข้อมูลจริง", "calculated from your data")),
         "backup" => Some(("🔮", "ลูกแก้วสำรอง", "backup crystal ball")),
         _ => None,
     };
+    let sources = m.sources.iter().filter(|s| s.url.starts_with("https://www.allonline.7eleven.co.th/p/")).cloned().collect::<Vec<_>>();
     let (msg_id, actions) = (m.id, m.actions.clone());
     // ใครพูดฟองนี้ — แม่หมอไม่ต้องขึ้นชื่อ (เป็นเจ้าของแชตอยู่แล้ว) ตัวอื่นขึ้นชื่อ + หน้าที่
     let who = Who::from_key(&m.who).unwrap_or(Who::Cat);
@@ -737,9 +755,9 @@ fn Bubble(m: Msg) -> impl IntoView {
                 </span>
             })}
             <div class="chat-bubble">
-                {guest.then(|| view! { <span class="chat-who">{move || who.name(st.lang.get())}<small>{move || who.role(st.lang.get())}</small></span> })}
+                {guest.then(|| view! { <span class="chat-who">{move || who.display_name(st, st.lang.get())}<small>{move || who.role(st.lang.get())}</small></span> })}
                 {reaction.map(|(w, e)| view! {
-                    <span class="chat-react" title=move || w.name(st.lang.get())>{move || sticker(w, st.lang.get(), 26)}<i>{e.clone()}</i></span>
+                    <span class="chat-react" title=move || w.display_name(st, st.lang.get())>{move || sticker(w, st.lang.get(), 26)}<i>{e.clone()}</i></span>
                 })}
                 {(n_photos > 0).then(|| view! {
                     <div class="chat-photos" class:many={n_photos > 1}>
@@ -748,6 +766,13 @@ fn Bubble(m: Msg) -> impl IntoView {
                 })}
                 {had_photo.then(|| view! { <span class="chat-photo-gone">{move || tr(st.lang.get(), "📷 รูป (ไม่ได้เก็บรูปไว้ในเครื่อง)", "📷 photo (not kept)")}</span> })}
                 {text}
+                {(!sources.is_empty()).then(|| view! {
+                    <div class="ask-evidence">
+                        <details><summary>{move || tr(st.lang.get(), "ดูสินค้าและแหล่งราคา", "Products and price sources")}</summary>
+                        {sources.into_iter().map(|s| view! { <p><a href=s.url target="_blank" rel="noopener noreferrer">{s.name}</a></p> }).collect_view()}
+                        </details>
+                    </div>
+                })}
                 {chip.map(|(icon, th, en)| view! { <span class="model-chip">{icon}" "{move || tr(st.lang.get(), th, en)}</span> })}
                 {(!actions.is_empty()).then(|| view! { <ActionCards msg_id=msg_id actions=actions.clone()/> })}
                 {(count > 0).then(|| view! {
@@ -810,7 +835,7 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>) -> impl IntoView {
                     let boss = crate::agent::owner(a);
                     view! {
                         <div class=cls>
-                            <span class="agent-boss" title=boss.name(l)>{sticker(boss, l, 30)}</span>
+                            <span class="agent-boss" title=boss.display_name(st, l)>{sticker(boss, l, 30)}</span>
                             <span class="agent-text">{text}</span>
                             <div class="agent-btns">{match s {
                                 Card::Pending => view! {
@@ -961,7 +986,7 @@ pub fn AskPiggy() -> impl IntoView {
         input.with(|t| {
             let at = t.rfind('@')?;
             let q = &t[at + 1..];
-            (!q.contains(char::is_whitespace) && q.chars().count() <= 12 && mention(t).map_or(true, |_| !t[at..].contains(' '))).then(|| q.to_lowercase())
+            (!q.ends_with(char::is_whitespace) && q.chars().count() <= piggy_core::discipline::MAX_BUDDY_NAME).then(|| q.to_lowercase())
         })
     });
     let submit = move |text: String| {
@@ -1012,21 +1037,22 @@ pub fn AskPiggy() -> impl IntoView {
             merged.into_iter().skip(n.saturating_sub(4)).collect()
         });
         // @ตัวละคร → คุยกับตัวนั้นตรงๆ / ตัวละครกดรีแอ็กชันข้อความเรา (กฎในเครื่อง ไม่ใช้ AI)
-        let speaker = mention(&text).filter(|w| *w != Who::Cat);
+        let speaker = mention(st, &text).filter(|w| *w != Who::Cat);
         let mut me = Msg::user(text.clone(), images.clone());
         me.reaction = react(st, &text, images.len()).map(|(w, e)| (w.key().to_string(), e.to_string()));
         chat.push(me);
         chat.busy.set(true);
-        let mut work = plan_work(&text, images.len(), speaker, l);
-        work.backup = power.get_untracked().is_some_and(|p| p.main_ok == Some(false));
+        let mut work = plan_work(st, &text, images.len(), speaker, l);
+        work.backup = !(images.is_empty() && piggy_core::meals::is_request(&text)) && power.get_untracked().is_some_and(|p| p.main_ok == Some(false));
         chat.work.set(Some(work));
         let owner = st.session.get_untracked().and_then(|s| piggy_core::jwt::claims(&s.access_token).map(|c| c.sub));
         spawn_local(async move {
             // 1) คำถามที่คิดเลขเองได้แน่ๆ — ตอบในเครื่องเลย ไม่ให้ AI ตีความตัวเลข (มีรูปแนบ / เรียก @ = ให้ AI ตอบ)
             let has_photos = !images.is_empty();
-            let purchase = if has_photos || speaker.is_some() { None } else { ask::purchase_amount(&text).and_then(|a| purchase_answer(st, a, l)) };
+            let meal_request = !has_photos && piggy_core::meals::is_request(&text);
+            let purchase = if meal_request || has_photos || speaker.is_some() { None } else { ask::purchase_amount(&text).and_then(|a| purchase_answer(st, a, l)) };
             let is_purchase = purchase.is_some();
-            let fixed = if has_photos || speaker.is_some() {
+            let fixed = if meal_request || has_photos || speaker.is_some() {
                 None
             } else {
                 purchase.or_else(|| ask::spend_rate(&text).and_then(|r| rate_answer(st, r, l)))
@@ -1035,6 +1061,7 @@ pub fn AskPiggy() -> impl IntoView {
             let local_mood = fixed.as_ref().map(|p| p.1);
             let fixed = fixed.map(|p| p.0);
             let intent = match (&fixed, has_photos, ask::quick(&text)) {
+                _ if meal_request => None,
                 (Some(_), _, _) | (None, true, _) => None,
                 (None, false, Some(i)) => Some(i),
                 (None, false, None) => api::interpret_question(st, &text).await.ok(),
@@ -1042,7 +1069,7 @@ pub fn AskPiggy() -> impl IntoView {
             // 2) คิดเลขในเครื่อง (ถ้าทำได้)
             let local = fixed.or_else(|| intent.and_then(|i| local_answer(st, &i, l)));
             // 3) ให้ AI เล่า
-            let mut facts = build_facts(st, l);
+            let mut facts = if meal_request { String::new() } else { build_facts(st, l) };
             if let Some(a) = &local {
                 facts.push_str("\nCOMPUTED_FOR_THIS_QUESTION:\n");
                 facts.push_str(&plain(&a.lines.join("\n")));
@@ -1119,7 +1146,7 @@ pub fn AskPiggy() -> impl IntoView {
                         }
                         let n = turns.len();
                         let mut evidence = a.map(|a| a.evidence).unwrap_or_default();
-                        let (mut actions, model) = (r.actions, r.model);
+                        let (mut actions, model, mut sources) = (r.actions, r.model, r.sources);
                         // ใครตอบ: ลูกแก้วสำรอง → ลูกแก้วบนหัวแชตเปลี่ยนเป็น "ใช้สำรอง" ทันที (ถามพลังใหม่หลังตอบเสร็จ)
                         via_backup.set(Some((model == "backup", js_sys::Date::now())));
                         // ทีมทยอยพูดทีละฟอง: ฟองแรกขึ้นทันที ตัวถัดไปโชว์ "กำลังพิมพ์…" ก่อน
@@ -1138,6 +1165,7 @@ pub fn AskPiggy() -> impl IntoView {
                             let mut m = Msg::bot(&who, text, &mood);
                             m.evidence = std::mem::take(&mut evidence);
                             if i + 1 == n {
+                                m.sources = std::mem::take(&mut sources);
                                 m.actions = std::mem::take(&mut actions);
                                 m.model = model.clone();
                             }
@@ -1153,8 +1181,6 @@ pub fn AskPiggy() -> impl IntoView {
                     (Err(e), None) => {
                         let msg = if e == "ai_quota" {
                             tr(l, "วันนี้พลังลูกแก้วหมดแล้วค่ะ 🔮 (โควตา AI ฟรีรายวันใช้ครบแล้ว) จะกลับมาตอน 7 โมงเช้า ระหว่างนี้ถาม \"ซื้อ X บาทได้ไหม\" หรือ \"ใช้วันละ X อยู่ได้ถึงวันไหน\" ได้ปกตินะ เหมียวคิดเลขเองได้", "The crystal ball is out of power for today 🔮 (daily free AI quota used up). Back at 7 AM Thai time. \"Can I buy X?\" and \"How long will X a day last?\" still work — I calculate those myself.")
-                        } else if e == "offline" {
-                            tr(l, "ตอนนี้ไม่มีเน็ตค่ะ ต่อเน็ตแล้วถามใหม่ได้เลย (คำถามตัวอย่างด้านล่างบางข้อใช้ได้แม้ออฟไลน์)", "You're offline — reconnect and ask again.")
                         } else {
                             tr(l, "ตอนนี้เหมียวติดต่อ AI ไม่ได้ ลองใหม่อีกครั้ง หรือกดคำถามตัวอย่างด้านล่างได้เลย (ใช้ได้แม้ไม่มี AI)", "I can't reach the AI right now. Try again, or tap an example below (those work without AI).")
                         };
@@ -1168,6 +1194,7 @@ pub fn AskPiggy() -> impl IntoView {
     };
 
     let samples = [
+        ("มีงบอาหาร 100 บาท ช่วยจัด 3 มื้อให้พอ 1 วันหน่อย", "Plan three meals for one day on a budget of 100 baht"),
         ("เงินจะพอใช้ถึงวันไหน?", "How long will my money last?"),
         ("ถ้าใช้วันละ 150 จะอยู่ได้ถึงวันไหน?", "If I spend 150 a day, how long will it last?"),
         ("ถ้าซื้อของ 1,500 บาทวันนี้ จะพอไหม?", "Can I afford a 1,500 baht buy today?"),
@@ -1189,6 +1216,8 @@ pub fn AskPiggy() -> impl IntoView {
     let menu = RwSignal::new(false);
     let bg = RwSignal::new(crate::chatbg::load());
     let bg_open = RwSignal::new(false);
+    let friends_open = RwSignal::new(false);
+    let composer = NodeRef::<leptos::html::Textarea>::new();
     // เลื่อนขึ้นไปอ่านข้อความเก่า → ไม่ดึงลงล่างเอง และโชว์ปุ่ม "ข้อความใหม่ ↓"
     let away = RwSignal::new(false);
     let to_bottom = move |smooth: bool| {
@@ -1207,7 +1236,7 @@ pub fn AskPiggy() -> impl IntoView {
     let status = Memo::new(move |_| {
         let l = st.lang.get();
         if let Some(w) = chat.typing.get() {
-            return (true, match l { Lang::Th => format!("{} กำลังพิมพ์…", w.name(l)), Lang::En => format!("{} is typing…", w.name(l)) });
+            return (true, match l { Lang::Th => format!("{} กำลังพิมพ์…", w.display_name(st, l)), Lang::En => format!("{} is typing…", w.display_name(st, l)) });
         }
         if chat.busy.get() {
             return (true, tr(l, "ทีมกำลังคิด…", "The team is thinking…").to_string());
@@ -1216,9 +1245,12 @@ pub fn AskPiggy() -> impl IntoView {
     });
     let nickname = StoredValue::new(st.profile.with_untracked(|p| p.as_ref().and_then(|p| p.nickname.clone()).map(|n| n.trim().to_string()).filter(|n| !n.is_empty())));
     // การ์ดคำถามแนะนำตอนยังไม่ได้คุย (4 ข้อแรก) + ไอคอน
-    let starters = [("🔮", 0usize), ("🛍️", 2), ("✍️", 3), ("☕", 6)];
+    let starters = [("🛒", 0usize), ("🔮", 1), ("🛍️", 3), ("✍️", 4)];
     view! {
-        <section class="ask-piggy chat" aria-label=move || tr(st.lang.get(), "คุยกับแม่หมอเหมียว", "Chat with Madam Meow")
+        <section class="ask-piggy chat" aria-label=move || {
+            let l = st.lang.get();
+            format!("{}{}", tr(l, "คุยกับ", "Chat with "), Who::Cat.display_name(st, l))
+        }
             class:dragging={move || drag.get() > 0.0}
             style=move || format!("--drag:{:.0}px", drag.get())>
             <crate::chatbg::ChatBg kind=bg/>
@@ -1239,7 +1271,7 @@ pub fn AskPiggy() -> impl IntoView {
                 </button>
                 <span class="chat-ava">{move || sticker(Who::Cat, st.lang.get(), 44)}<i class="chat-online" aria-hidden="true"></i></span>
                 <div class="chat-title">
-                    <b class="hand">{move || tr(st.lang.get(), "แม่หมอเหมียว", "Madam Meow")}</b>
+                    <b class="hand">{move || Who::Cat.display_name(st, st.lang.get())}</b>
                     {move || {
                         let (busy, text) = status.get();
                         view! { <small class="chat-status" class:busy=busy>{text}{busy.then(|| view! { <i class="work-dots"><b></b><b></b><b></b></i> })}</small> }
@@ -1262,6 +1294,9 @@ pub fn AskPiggy() -> impl IntoView {
                             <button type="button" role="menuitem" on:click=move |_| { menu.set(false); bg_open.set(true); }>
                                 <span aria-hidden="true">"🎨"</span>{move || tr(st.lang.get(), "เปลี่ยนพื้นหลัง", "Change background")}
                                 <small class="chat-menu-sub">{move || crate::chatbg::name(bg.get(), st.lang.get())}</small>
+                            </button>
+                            <button type="button" role="menuitem" on:click=move |_| { menu.set(false); friends_open.set(true); }>
+                                <span aria-hidden="true">"✏️"</span>{move || tr(st.lang.get(), "ตั้งชื่อเพื่อน", "Name your friends")}
                             </button>
                             <button type="button" role="menuitem" on:click=move |_| { menu.set(false); close(); }>
                                 <span aria-hidden="true">"👋"</span>{move || tr(st.lang.get(), "ปิดแชต", "Close chat")}
@@ -1323,6 +1358,20 @@ pub fn AskPiggy() -> impl IntoView {
             </Show>
             </div>
             <div class="chat-dock">
+            <div class="chat-shortcuts" aria-label=move || tr(st.lang.get(), "ทางลัดแชต", "Chat shortcuts")>
+                <button type="button" disabled=move || chat.busy.get() || input.with(|q| !q.trim().is_empty()) || photos.with(|p| !p.is_empty()) on:click=move |_| {
+                    let (th, en) = samples[0];
+                    input.set(tr(st.lang.get_untracked(), th, en).into());
+                    if let Some(field) = composer.get_untracked() { let _ = field.focus(); }
+                }>{move || tr(st.lang.get(), "🛒 จัดมื้อประหยัด", "🛒 Plan cheap meals")}</button>
+                <button type="button" disabled=move || chat.busy.get() on:click=move |_| {
+                    input.update(|q| {
+                        if !q.is_empty() && !q.ends_with(char::is_whitespace) { q.push(' '); }
+                        q.push('@');
+                    });
+                    if let Some(field) = composer.get_untracked() { let _ = field.focus(); }
+                }>{move || tr(st.lang.get(), "@ เรียกเพื่อน", "@ Pick a friend")}</button>
+            </div>
             <Show when=move || chat.msgs.with(|m| !m.is_empty()) && input.with(|t| t.is_empty()) && photos.with(|p| p.is_empty())>
                 <div class="chat-chips">{samples.into_iter().map(|(th, en)| view! {
                     <button disabled=move || chat.busy.get() on:click=move |_| submit(tr(st.lang.get_untracked(), th, en).into())>{move || tr(st.lang.get(), th, en)}</button>
@@ -1359,21 +1408,24 @@ pub fn AskPiggy() -> impl IntoView {
             // พิมพ์ @ → เลือกตัวละครที่จะคุยด้วย
             {move || mention_q.get().map(|q| {
                 let l = st.lang.get();
-                let list: Vec<Who> = crate::cast::TEAM.into_iter().filter(|w| q.is_empty() || w.aliases().iter().any(|a| a.to_lowercase().starts_with(&q))).collect();
+                let list: Vec<Who> = crate::cast::TEAM.into_iter().filter(|w| q.is_empty()
+                    || w.display_name(st, l).to_lowercase().starts_with(&q)
+                    || w.aliases().iter().any(|a| a.to_lowercase().starts_with(&q))).collect();
                 (!list.is_empty()).then(|| view! {
                     <div class="mention-pop" role="listbox" aria-label=tr(l, "เลือกตัวละคร", "Pick a character")>
                         {list.into_iter().map(|w| view! {
                             <button type="button" role="option" on:click=move |_| {
-                                let name = w.name(st.lang.get_untracked());
+                                let name = w.display_name(st, st.lang.get_untracked());
                                 input.update(|t| {
                                     if let Some(at) = t.rfind('@') {
                                         t.truncate(at);
                                     }
                                     t.push_str(&format!("@{name} "));
                                 });
+                                if let Some(field) = composer.get_untracked() { let _ = field.focus(); }
                             }>
                                 {sticker(w, l, 30)}
-                                <span><b>{w.name(l)}</b><small>{w.role(l)}</small></span>
+                                <span><b>{w.display_name(st, l)}</b><small>{w.role(l)}</small></span>
                             </button>
                         }).collect_view()}
                     </div>
@@ -1384,7 +1436,7 @@ pub fn AskPiggy() -> impl IntoView {
                     <input type="file" accept="image/*" multiple hidden on:change=pick_photo/>
                     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>
                 </label>
-                <textarea rows="1" maxlength="300" enterkeyhint="send"
+                <textarea rows="1" maxlength="300" enterkeyhint="send" node_ref=composer
                     aria-label=move || tr(st.lang.get(), "พิมพ์คำถาม", "Type a question")
                     prop:value=move || input.get()
                     on:input=move |ev| input.set(event_target_value(&ev))
@@ -1399,6 +1451,94 @@ pub fn AskPiggy() -> impl IntoView {
             </div>
             <Show when=move || bg_open.get()>
                 <crate::chatbg::BgPicker lang=Signal::derive(move || st.lang.get()) current=bg open=bg_open/>
+            </Show>
+            <Show when=move || friends_open.get()>
+                <FriendNames open=friends_open/>
+            </Show>
+        </section>
+    }
+}
+
+#[component]
+fn FriendNames(open: RwSignal<bool>) -> impl IntoView {
+    use piggy_core::discipline::{valid_buddy_name, MAX_BUDDY_NAME};
+    let st = use_app();
+    let selected = RwSignal::new(Who::Cat);
+    let draft = RwSignal::new(None::<String>);
+    let field_value = move || draft.get().or_else(|| selected.get().custom_name(st)).unwrap_or_default();
+    let close = move || if !st.preferences_saving.get_untracked() { open.set(false); };
+    let save = move |name: Option<String>| {
+        let who = selected.get_untracked();
+        let l = st.lang.get_untracked();
+        if let Some(name) = &name {
+            if !valid_buddy_name(name) {
+                st.notify(tr(l, "ใช้ชื่อ 1–24 ตัวอักษร และเว้นเครื่องหมาย @ ไว้เรียกเพื่อน", "Use 1–24 characters and leave out @"));
+                return;
+            }
+            let lower = name.to_lowercase();
+            if crate::cast::TEAM.into_iter().any(|w| w != who && (
+                w.custom_name(st).is_some_and(|name| name.to_lowercase() == lower)
+                    || [w.name(Lang::Th), w.name(Lang::En)].into_iter().chain(w.aliases().iter().copied()).any(|a| a.to_lowercase() == lower)
+            )) {
+                st.notify(tr(l, "ชื่อนี้มีเพื่อนใช้อยู่แล้ว", "A friend already uses that name"));
+                return;
+            }
+        }
+        spawn_local(async move {
+            match st.save_preferences(move |d| {
+                if let Some(name) = name {
+                    d.buddy_names.insert(who.key().into(), name);
+                } else {
+                    d.buddy_names.remove(who.key());
+                }
+            }).await {
+                Ok(()) => {
+                    draft.try_set(None);
+                    st.notify(tr(l, "บันทึกชื่อเพื่อนแล้ว", "Friend name saved"));
+                }
+                Err(e) => st.notify(e),
+            }
+        });
+    };
+    view! {
+        <div class="bg-scrim" on:click=move |_| close()></div>
+        <section class="bg-sheet friend-sheet" role="dialog" aria-modal="true" aria-labelledby="friend-sheet-title"
+            on:keydown=move |e| { if e.key() == "Escape" { e.stop_propagation(); close(); } }>
+            <div class="bg-sheet-head">
+                <b id="friend-sheet-title" class="hand">{move || tr(st.lang.get(), "ตั้งชื่อเพื่อน", "Name your friends")}</b>
+                <button type="button" class="bg-done" disabled=move || st.preferences_saving.get() on:click=move |_| close()>
+                    {move || tr(st.lang.get(), "เสร็จ", "Done")}
+                </button>
+            </div>
+            <div class="friend-grid">
+                {crate::cast::TEAM.into_iter().map(|who| view! {
+                    <button type="button" class="friend-tile" class:on=move || selected.get() == who
+                        disabled=move || st.preferences_saving.get() aria-pressed=move || (selected.get() == who).to_string()
+                        on:click=move |_| { draft.set(None); selected.set(who); }>
+                        <span aria-hidden="true">{move || sticker(who, st.lang.get(), 38)}</span>
+                        <b>{move || who.display_name(st, st.lang.get())}</b>
+                    </button>
+                }).collect_view()}
+            </div>
+            <form class="friend-form" on:submit=move |e| {
+                e.prevent_default();
+                let name = field_value().trim().to_string();
+                save((!name.is_empty()).then_some(name));
+            }>
+                <label>
+                    <span>{move || format!("{} · {}", tr(st.lang.get(), "ชื่อเพื่อน", "Friend name"), selected.get().role(st.lang.get()))}</span>
+                    <input type="text" maxlength=MAX_BUDDY_NAME inputmode="text" autocomplete="off"
+                        disabled=move || st.preferences_saving.get() placeholder=move || selected.get().name(st.lang.get())
+                        prop:value=field_value on:input=move |e| draft.set(Some(event_target_value(&e)))/>
+                </label>
+                <button type="submit" class="btn primary" disabled=move || st.preferences_saving.get()>
+                    {move || tr(st.lang.get(), "บันทึกชื่อ", "Save name")}
+                </button>
+            </form>
+            <Show when=move || selected.get().custom_name(st).is_some()>
+                <button type="button" class="link small" disabled=move || st.preferences_saving.get() on:click=move |_| save(None)>
+                    {move || tr(st.lang.get(), "ใช้ชื่อเดิม", "Restore default name")}
+                </button>
             </Show>
         </section>
     }

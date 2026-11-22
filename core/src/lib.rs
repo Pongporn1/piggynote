@@ -2,6 +2,7 @@
 //! เขียนครั้งเดียว ใช้ได้ทั้งสองฝั่ง และเทสต์ได้ด้วย `cargo test -p piggy-core`
 
 pub mod ask;
+pub mod meals;
 pub mod highlight;
 pub mod brain;
 pub mod budget;

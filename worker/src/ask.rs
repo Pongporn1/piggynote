@@ -248,6 +248,11 @@ pub async fn chat(mut req: Request, ctx: RouteContext<()>) -> Result<Response> {
         bytes.extend_from_slice(&chunk);
     }
     let c: Chat = match serde_json::from_slice(&bytes) { Ok(v) => v, Err(_) => return error(400, "invalid message") };
+    // Food planning uses public retailer data only, before reading the user's ledger.
+    if c.image.is_none() && c.images.is_empty() && piggy_core::meals::is_request(&c.question) {
+        let who = c.speaker.as_deref().filter(|k| CAST.iter().any(|(id, _, _)| id == k)).unwrap_or("cat");
+        return crate::meals::answer(&c.question, c.lang != "en", who).await;
+    }
     // ดึงข้อมูลทั้งแอปสดๆ (RLS = เห็นแค่ของผู้ใช้คนนี้)
     let data = crate::context::gather(&supa, &token).await;
     answer(c, data, ctx.env.ai("AI")?).await

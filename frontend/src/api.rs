@@ -761,6 +761,8 @@ pub async fn interpret_question(st: AppState, question: &str) -> Result<piggy_co
 #[derive(serde::Deserialize)]
 pub struct ChatReply {
     #[serde(default)]
+    pub sources: Vec<piggy_core::meals::Source>,
+    #[serde(default)]
     pub reply: String,
     #[serde(default)]
     pub mood: Option<String>,

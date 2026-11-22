@@ -81,7 +81,7 @@ pub fn owner(a: &Action) -> crate::cast::Who {
     use crate::cast::Who;
     match a {
         Action::AddTx { .. } | Action::EditLastTx { .. } | Action::DeleteLastTx | Action::EditTx { .. } | Action::DeleteTx { .. } => Who::Rabbit,
-        Action::SetDailyBudget { .. } | Action::SetCategoryLimit { .. } | Action::NoSpend { .. } => Who::Shiba,
+        Action::SetDailyBudget { .. } | Action::SetMonthlyBudget { .. } | Action::SetCategoryLimit { .. } | Action::NoSpend { .. } => Who::Shiba,
         Action::SetGoalDate { .. } | Action::SetMonthlyIncome { .. } => Who::Cat,
         Action::AddRecurring { .. } | Action::DeleteRecurring { .. } | Action::AddPlanned { .. } | Action::DeletePlanned { .. } => Who::Turtle,
         Action::AddWish { .. } | Action::DecideWish { .. } => Who::Sloth,
@@ -169,6 +169,14 @@ pub async fn run(st: AppState, a: Action, ask_open: Option<crate::cast::AskOpen>
             Ok(tr(l, "ลบแล้ว", "Deleted").into())
         }
         Action::SetDailyBudget { amount } => save_profile(st, |p| p.daily_budget = amount).await.map(|_| done),
+        Action::SetMonthlyBudget { month, amount } => st.save_preferences(move |d| {
+            let month = piggy_core::discipline::month_start(month.unwrap_or(today));
+            if let Some(amount) = amount {
+                d.monthly_budgets.insert(month, amount);
+            } else {
+                d.monthly_budgets.remove(&month);
+            }
+        }).await.map(|_| done),
         Action::SetGoalDate { date } => save_profile(st, |p| p.goal_date = date).await.map(|_| done),
         Action::SetCategoryLimit { category, amount } => save_profile(st, |p| {
             match amount {

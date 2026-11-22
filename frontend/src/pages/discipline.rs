@@ -1,6 +1,7 @@
 //! หน้าวินัยการใช้เงิน: สตรีค + เหรียญ, ชาเลนจ์ประจำสัปดาห์, งบรายหมวด
 
 use super::{cat_name, category_alert_text, parse_money, snapshot, SubHeader};
+use chrono::{Datelike, Months};
 use crate::i18n::{self, money, tr, Lang};
 use crate::icons;
 use crate::sketch;
@@ -88,6 +89,7 @@ pub fn DisciplinePage() -> impl IntoView {
 
     view! {
         <SubHeader th="วินัยการเงิน" en="Money habits" icon="flame" color="#ffb27a" buddy=crate::cast::Who::Shiba/>
+        <MonthlyBudget/>
 
         // ── สตรีค + หมู + เหรียญ ──
         {move || {
@@ -280,5 +282,100 @@ pub fn DisciplinePage() -> impl IntoView {
             </div>
             <button class="btn" on:click=set_limit>{move || tr(st.lang.get(), "ตั้งงบหมวดนี้", "Set budget")}</button>
         </div>
+    }
+}
+
+#[component]
+fn MonthlyBudget() -> impl IntoView {
+    let st = use_app();
+    let selected = RwSignal::new(dis::month_start(st.clock.get_untracked().today));
+    let draft = RwSignal::new(None::<String>);
+    let limit = Memo::new(move |_| st.profile.with(|p| p.as_ref().and_then(|p| p.discipline.monthly_budgets.get(&selected.get()).copied())));
+    let spent = Memo::new(move |_| st.txs.with(|txs| dis::monthly_spent(txs, selected.get(), st.clock.get().today)));
+    let amount_text = move || draft.get().unwrap_or_else(|| limit.get().map(|a| a.to_string()).unwrap_or_default());
+    let shift = move |next: bool| {
+        let current = selected.get_untracked();
+        let next = if next { current.checked_add_months(Months::new(1)) } else { current.checked_sub_months(Months::new(1)) };
+        if let Some(month) = next {
+            draft.set(None);
+            selected.set(month);
+        }
+    };
+    let save = move |amount: Option<f64>| {
+        let month = selected.get_untracked();
+        leptos::task::spawn_local(async move {
+            let result = st.save_preferences(move |d| {
+                if let Some(amount) = amount {
+                    d.monthly_budgets.insert(month, amount);
+                } else {
+                    d.monthly_budgets.remove(&month);
+                }
+            }).await;
+            match result {
+                Ok(()) => {
+                    draft.try_set(None);
+                    st.notify(tr(st.lang.get_untracked(), "อัปเดตงบเดือนนี้แล้ว", "Monthly budget updated"));
+                }
+                Err(e) => st.notify(e),
+            }
+        });
+    };
+
+    view! {
+        <section class="card monthly-budget pop" aria-labelledby="monthly-budget-title">
+            <div class="monthly-budget-heading">
+                <span aria-hidden="true" inner_html=icons::svg("flag", 34, category::MINT)></span>
+                <h3 id="monthly-budget-title" class="hand">{move || tr(st.lang.get(), "งบค่าใช้จ่ายรายเดือน", "Monthly spending budget")}</h3>
+            </div>
+            <div class="monthly-budget-month">
+                <button type="button" class="btn" disabled=move || st.preferences_saving.get() on:click=move |_| shift(false)
+                    aria-label=move || tr(st.lang.get(), "เดือนก่อน", "Previous month")>"‹"</button>
+                <b aria-live="polite">{move || { let d = selected.get(); i18n::month_name(st.lang.get(), d.year(), d.month()) }}</b>
+                <button type="button" class="btn" disabled=move || st.preferences_saving.get() on:click=move |_| shift(true)
+                    aria-label=move || tr(st.lang.get(), "เดือนถัดไป", "Next month")>"›"</button>
+            </div>
+            {move || {
+                let l = st.lang.get();
+                let spent = spent.get();
+                let limit = limit.get();
+                let delta = limit.map(|a| a - spent);
+                let over = delta.is_some_and(|a| a < -0.005);
+                view! {
+                    <div class="monthly-budget-totals" aria-live="polite">
+                        <div><small>{tr(l, "จ่ายไปแล้ว", "Spent")}</small><b>{money(spent)}</b></div>
+                        {delta.map(|left| view! {
+                            <div class:red=over><small>{if over { tr(l, "เกินงบ", "Over budget") } else { tr(l, "เหลือในงบ", "Left in budget") }}</small><b>{money(if over { -left } else { left.max(0.0) })}</b></div>
+                        })}
+                    </div>
+                    {limit.map(|a| view! {
+                        <span class="w100" aria-hidden="true" inner_html=sketch::progress(spent / a, if over { "#f2788f" } else { category::MINT }, "monthly-overall")></span>
+                    })}
+                }
+            }}
+            <form class="monthly-budget-form" on:submit=move |ev| {
+                ev.prevent_default();
+                let l = st.lang.get_untracked();
+                if let Some(a) = parse_money(&amount_text()).filter(|a| dis::valid_monthly_budget(*a)) {
+                    save(Some((a * 100.0).round() / 100.0));
+                } else {
+                    st.notify(tr(l, "กรอกงบตั้งแต่ 0.01 ถึง 10,000,000 บาท", "Enter a budget between ฿0.01 and ฿10,000,000"));
+                }
+            }>
+                <label class="monthly-budget-amount">
+                    <span>{move || tr(st.lang.get(), "งบรวม (บาท)", "Total budget (฿)")}</span>
+                    <input type="number" min="0.01" max="10000000" step="0.01" inputmode="decimal" required
+                        prop:value=amount_text disabled=move || st.preferences_saving.get()
+                        on:input=move |ev| draft.set(Some(event_target_value(&ev)))/>
+                </label>
+                <button type="submit" class="btn primary" disabled=move || st.preferences_saving.get()>
+                    {move || tr(st.lang.get(), "บันทึกงบ", "Save budget")}
+                </button>
+            </form>
+            <Show when=move || limit.get().is_some()>
+                <button type="button" class="link small" disabled=move || st.preferences_saving.get() on:click=move |_| save(None)>
+                    {move || tr(st.lang.get(), "ล้างงบเดือนนี้", "Remove this month’s budget")}
+                </button>
+            </Show>
+        </section>
     }
 }

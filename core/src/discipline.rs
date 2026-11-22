@@ -21,6 +21,10 @@ pub struct Discipline {
     /// งบต่อเดือนแยกหมวด เช่น {"drink": 600}
     #[serde(default)]
     pub category_limits: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub monthly_budgets: BTreeMap<NaiveDate, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub buddy_names: BTreeMap<String, String>,
     #[serde(default)]
     pub goals: Vec<SavingsGoal>,
     #[serde(default)]
@@ -52,6 +56,22 @@ pub struct Discipline {
 
 /// ชั่วโมงที่เลือกให้แจ้งเตือนได้ (6 โมงเช้า – 5 ทุ่ม) — Worker ส่งทุกต้นชั่วโมงตามนี้
 pub const REMIND_HOURS: std::ops::RangeInclusive<u8> = 6..=23;
+pub const MAX_MONTHLY_BUDGET: f64 = 10_000_000.0;
+pub const MAX_BUDDY_NAME: usize = 24;
+const BUDDIES: [&str; 10] = ["pig", "cat", "owl", "shiba", "rabbit", "squirrel", "sloth", "fox", "turtle", "raccoon"];
+
+pub fn month_start(date: NaiveDate) -> NaiveDate {
+    date.with_day(1).expect("day 1 exists in every month")
+}
+
+pub fn valid_monthly_budget(amount: f64) -> bool {
+    (0.01..=MAX_MONTHLY_BUDGET).contains(&amount)
+}
+
+pub fn valid_buddy_name(name: &str) -> bool {
+    name == name.trim() && (1..=MAX_BUDDY_NAME).contains(&name.chars().count())
+        && !name.contains(|c: char| c.is_control() || c == '@')
+}
 
 impl Discipline {
     /// กด/ยกเลิก "วันนี้ไม่ได้ใช้เงิน" แล้วตัดของเก่าเกิน 120 รายการทิ้ง
@@ -183,6 +203,15 @@ pub fn validate(d: &Discipline) -> Result<(), &'static str> {
     }
     if d.category_limits.iter().any(|(c, v)| crate::category::find(Kind::Expense, c).is_none() || !ok_money(*v) || *v == 0.0) {
         return Err("invalid category limit");
+    }
+    if d.monthly_budgets.len() > 120 || d.monthly_budgets.iter().any(|(m, v)| m.day() != 1 || !valid_monthly_budget(*v)) {
+        return Err("invalid monthly budget");
+    }
+    let mut names = std::collections::HashSet::new();
+    if d.buddy_names.iter().any(|(id, name)| {
+        !BUDDIES.contains(&id.as_str()) || !valid_buddy_name(name) || !names.insert(name.to_lowercase())
+    }) {
+        return Err("invalid or duplicate friend name");
     }
     if d.goals.iter().any(|g| !ok_name(&g.name) || !ok_money(g.target) || g.target == 0.0 || !ok_money(g.saved) || g.id.len() > 40) {
         return Err("invalid savings goal");
@@ -322,9 +351,8 @@ pub struct CategoryStatus {
 
 /// เดือนนี้ใช้ไปแต่ละหมวดเท่าไหร่ เทียบกับงบ (เรียงจากหมวดที่น่าห่วงก่อน)
 pub fn category_status(limits: &BTreeMap<String, f64>, txs: &[Tx], today: NaiveDate) -> Vec<CategoryStatus> {
-    let month_start = today.with_day(1).expect("day 1");
     let mut spent: HashMap<&str, f64> = HashMap::new();
-    for t in txs.iter().filter(|t| t.kind == Kind::Expense && t.date >= month_start && t.date <= today) {
+    for t in month_expenses(txs, month_start(today), today) {
         *spent.entry(t.category.as_str()).or_default() += t.amount;
     }
     let mut v: Vec<CategoryStatus> = limits
@@ -337,6 +365,14 @@ pub fn category_status(limits: &BTreeMap<String, f64>, txs: &[Tx], today: NaiveD
         .collect();
     v.sort_by(|a, b| b.level.cmp(&a.level).then((b.spent / b.limit).total_cmp(&(a.spent / a.limit))));
     v
+}
+
+fn month_expenses(txs: &[Tx], month: NaiveDate, today: NaiveDate) -> impl Iterator<Item = &Tx> {
+    txs.iter().filter(move |t| t.kind == Kind::Expense && t.date <= today && month_start(t.date) == month)
+}
+
+pub fn monthly_spent(txs: &[Tx], month: NaiveDate, today: NaiveDate) -> f64 {
+    month_expenses(txs, month_start(month), today).map(|t| t.amount).sum()
 }
 
 /// หลังจดรายจ่าย: หมวดนี้เพิ่งข้ามเส้น 80% หรือ 100% ไหม (คืนระดับใหม่ถ้าข้าม)
@@ -472,6 +508,26 @@ mod tests {
         assert_eq!(mood(10.0, Some(150.0), false, 0), Mood::Happy);
         assert_eq!(mood(100.0, Some(150.0), false, 0), Mood::Okay);
         assert_eq!(mood(0.0, None, false, 0), Mood::Okay);
+    }
+
+    #[test]
+    fn calendar_budgets_and_friend_names_roundtrip_with_existing_profiles() {
+        let mut discipline: Discipline = serde_json::from_str(r#"{"category_limits":{"food":800}}"#).unwrap();
+        assert!(discipline.monthly_budgets.is_empty());
+        assert!(discipline.buddy_names.is_empty());
+        let today = d("2026-11-20");
+        discipline.monthly_budgets.insert(month_start(today), 2500.0);
+        discipline.monthly_budgets.insert(d("2026-12-01"), 3000.0);
+        discipline.buddy_names.insert("cat".into(), "ปลาเส้น".into());
+        let loaded: Discipline = serde_json::from_str(&serde_json::to_string(&discipline).unwrap()).unwrap();
+        assert_eq!(loaded, discipline);
+        assert!(validate(&loaded).is_ok());
+        let txs = [exp("2026-10-31", 900.0, "food"), exp("2026-11-01", 500.0, "food"), exp("2026-11-20", 600.0, "travel"), exp("2026-11-21", 100.0, "food")];
+        assert_eq!(monthly_spent(&txs, today, today), 1100.0);
+        assert_eq!(monthly_spent(&txs, d("2026-10-01"), today), 900.0);
+        assert_eq!(monthly_spent(&txs, d("2026-12-01"), today), 0.0);
+        discipline.buddy_names.insert("owl".into(), "ปลาเส้น".into());
+        assert!(validate(&discipline).is_err());
     }
 
     #[test]

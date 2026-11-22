@@ -6,6 +6,7 @@
 //! Supabase จึงรู้ว่าใครเรียก และ Row Level Security จะกันไม่ให้เห็นข้อมูลคนอื่น
 
 mod ask;
+mod meals;
 mod verify;
 mod context;
 mod write;
