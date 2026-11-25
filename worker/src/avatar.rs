@@ -33,6 +33,10 @@ pub async fn get(req: Request, ctx: RouteContext<()>) -> Result<Response> {
         Ok(t) => t,
         Err(r) => return r,
     };
+    // ต้องยืนยัน token กับ Supabase ก่อนอ่านไฟล์จาก R2 (กันปลอม JWT มาดึงรูปคนอื่น)
+    if !Supa::from_env(&ctx.env)?.verify_user(&token).await? {
+        return error(401, "session expired");
+    }
     let Some(uid) = uid_of(&token) else { return error(401, "bad token") };
     let have = req.url()?.query_pairs().find(|(k, _)| k == "have").map(|(_, v)| v.to_string()).unwrap_or_default();
     let bucket = ctx.env.bucket("AVATARS")?;
@@ -65,7 +69,10 @@ pub async fn put(mut req: Request, ctx: RouteContext<()>) -> Result<Response> {
         return error(401, "session expired");
     }
     let Some(uid) = uid_of(&token) else { return error(401, "bad token") };
-    let Ok(up) = req.json::<Upload>().await else { return error(400, "bad request") };
+    let up = match crate::supa::read_json::<Upload>(&mut req, MAX_BYTES * 4 / 3 + 4096).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let Some(b64) = up.image.strip_prefix(PREFIX) else { return error(400, "image must be a JPEG") };
     if b64.len() > MAX_BYTES * 4 / 3 + 8 {
         return error(413, "image is too large");

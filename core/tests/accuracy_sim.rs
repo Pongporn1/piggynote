@@ -8,7 +8,7 @@ use piggy_core::plan::Projection;
 
 struct R(u64);
 impl R { fn u(&mut self)->f64{ self.0^=self.0<<13; self.0^=self.0>>7; self.0^=self.0<<17; ((self.0>>11) as f64+0.5)/(1u64<<53) as f64 }
-  fn n(&mut self)->f64{ let (a,b)=(self.u(),self.u()); (-2.0*a.ln()).sqrt()*(6.283185307*b).cos() } }
+  fn n(&mut self)->f64{ let (a,b)=(self.u(),self.u()); (-2.0*a.ln()).sqrt()*(std::f64::consts::TAU*b).cos() } }
 
 #[derive(Clone,Copy)] struct Sc { drift: f64, payday: bool, forget: f64, lumps: bool }
 
@@ -39,7 +39,7 @@ fn run(name:&str, sc:Sc){
     let m = brain::think(World{txs:&txs,clock:Clock::end_of(today),balance,recs:&[],loans:&[],planned:&[],about:&about, no_spend:&[], horizon_days:365}).unwrap();
     // truth (no paychecks added to balance: pure burn-down)
     let mut money=balance; let mut d=today; let mut lv=level; let mut k=0;
-    loop { d=d+Duration::days(1); k+=1; if k%30==0 { lv*=(sc.drift*r.n()).exp(); } money-=spend(&mut r,sc,lv,d); if money<0.0 {break} }
+    loop { d+=Duration::days(1); k+=1; if k%30==0 { lv*=(sc.drift*r.n()).exp(); } money-=spend(&mut r,sc,lv,d); if money<0.0 {break} }
     let last=d-Duration::days(1);
     if let Projection::Until{until,..}=m.projection { cerr.push(((until-last).num_days() as f64).abs()); }
     let Some((lo,hi))=m.range else {continue};

@@ -54,13 +54,18 @@ impl Schedule {
                 *s.known_daily.entry(t.date).or_default() += satang(t.amount);
             }
         }
+        let max_rec_target = target.min(today + Duration::days(3650));
         for r in recs.iter().filter(|r| r.active) {
             let mut date = plan::next_pay_date(r, today);
-            while date <= target {
+            while date <= max_rec_target {
                 if !keys.contains(plan::source_key(&r.id, date).as_str()) {
                     *s.events.entry(date).or_default() += signed(r.kind, r.amount);
                 }
-                date = plan::next_pay_date(r, date);
+                let next = plan::next_pay_date(r, date);
+                if next <= date {
+                    break;
+                }
+                date = next;
             }
         }
         // A plan stays pending until explicitly removed or marked paid by the UI.
@@ -92,8 +97,8 @@ impl Schedule {
     pub fn assess(&self, per_day: f64, spent_today: f64) -> Assessment {
         let rate = satang(per_day).max(0);
         let spent = satang(spent_today).max(0);
-        let mut cash = self.balance + self.event(self.today) - (rate - spent).max(0);
-        let mut lowest = 0;
+        let mut cash = self.balance.saturating_add(self.event(self.today)).saturating_sub((rate - spent).max(0));
+        let mut lowest = 0i64;
         let mut first_gap = None;
         let mut check = |day, balance: i64| {
             lowest = lowest.min(balance);
@@ -107,36 +112,44 @@ impl Schedule {
             let empty_days = (day - previous).num_days() - 1;
             if rate > 0 && empty_days > 0 {
                 let covered = (cash.max(0) / rate).min(empty_days);
-                if covered < empty_days { check(previous + Duration::days(covered + 1), cash - rate * (covered + 1)); }
-                cash -= rate * empty_days;
+                if covered < empty_days {
+                    check(previous + Duration::days(covered + 1), cash.saturating_sub(rate.saturating_mul(covered + 1)));
+                }
+                cash = cash.saturating_sub(rate.saturating_mul(empty_days));
                 check(day - Duration::days(1), cash);
             }
-            cash += event - (rate - self.known_daily.get(&day).copied().unwrap_or(0)).max(0);
+            cash = cash.saturating_add(event).saturating_sub((rate - self.known_daily.get(&day).copied().unwrap_or(0)).max(0));
             check(day, cash);
             previous = day;
         }
         let empty_days = (self.target - previous).num_days();
         if rate > 0 && empty_days > 0 {
             let covered = (cash.max(0) / rate).min(empty_days);
-            if covered < empty_days { check(previous + Duration::days(covered + 1), cash - rate * (covered + 1)); }
-            cash -= rate * empty_days;
+            if covered < empty_days {
+                check(previous + Duration::days(covered + 1), cash.saturating_sub(rate.saturating_mul(covered + 1)));
+            }
+            cash = cash.saturating_sub(rate.saturating_mul(empty_days));
             check(self.target, cash);
         }
-        Assessment { shortfall: baht(-lowest), first_gap }
+        Assessment { shortfall: baht(lowest.saturating_neg()), first_gap }
     }
 
     /// Maximum constant daily envelope, including today and the target date.
     /// Binary search checks every prefix, to the nearest satang rounded down.
     pub fn allowance(&self, spent_today: f64) -> GoalPlan {
-        let assets = self.balance.max(0) + satang(spent_today).max(0)
-            + self.events.values().filter(|a| **a > 0).sum::<i64>()
-            + self.known_daily.values().sum::<i64>();
+        let mut assets = self.balance.max(0).saturating_add(satang(spent_today).max(0));
+        for &a in self.events.values().filter(|a| **a > 0) {
+            assets = assets.saturating_add(a);
+        }
+        for &a in self.known_daily.values() {
+            assets = assets.saturating_add(a);
+        }
         let (mut lo, mut hi) = (0_i64, assets.saturating_add(1));
         while lo + 1 < hi {
             let mid = lo + (hi - lo) / 2;
             if self.assess(baht(mid), spent_today).first_gap.is_none() { lo = mid; } else { hi = mid; }
         }
-        GoalPlan { days: self.days(), per_day: baht(lo), left_today: baht(lo - satang(spent_today)) }
+        GoalPlan { days: self.days(), per_day: baht(lo), left_today: baht(lo.saturating_sub(satang(spent_today))) }
     }
 
     pub fn project(&self, per_day: Option<f64>, spent_today: f64) -> plan::Projection {

@@ -196,15 +196,39 @@ fn default_wish_cat() -> String {
 
 /// ตรวจข้อมูลก่อนบันทึก (Worker เรียก) — กันข้อมูลเพี้ยน/ใหญ่เกิน
 pub fn validate(d: &Discipline) -> Result<(), &'static str> {
-    let ok_money = |v: f64| v.is_finite() && v >= 0.0 && v <= 100_000_000.0;
+    let ok_money = |v: f64| v.is_finite() && (0.0..=100_000_000.0).contains(&v);
     let ok_name = |s: &str| (1..=40).contains(&s.trim().chars().count());
+    let ok_date = crate::model::valid_date;
     if d.category_limits.len() > 20 || d.goals.len() > 20 || d.wishlist.len() > 100 || d.history.len() > 200 {
         return Err("too many items");
+    }
+    if d.no_spend.len() > 150 || d.auto_log.len() > 30 || d.auto_no.len() > 100 {
+        return Err("too many items");
+    }
+    if d.no_spend.iter().any(|day| !ok_date(*day)) {
+        return Err("invalid date");
+    }
+    if d.auto_no.iter().any(|k| k.is_empty() || k.chars().count() > 120) {
+        return Err("invalid auto_no");
+    }
+    if d.auto_log.iter().any(|a| {
+        a.key.is_empty()
+            || a.key.chars().count() > 120
+            || a.note.trim().is_empty()
+            || a.note.chars().count() > 80
+            || !ok_money(a.amount)
+            || a.amount < 0.01
+            || a.after >= 1440
+            || crate::category::find(a.kind, &a.category).is_none()
+    }) {
+        return Err("invalid auto_log");
     }
     if d.category_limits.iter().any(|(c, v)| crate::category::find(Kind::Expense, c).is_none() || !ok_money(*v) || *v == 0.0) {
         return Err("invalid category limit");
     }
-    if d.monthly_budgets.len() > 120 || d.monthly_budgets.iter().any(|(m, v)| m.day() != 1 || !valid_monthly_budget(*v)) {
+    if d.monthly_budgets.len() > 120
+        || d.monthly_budgets.iter().any(|(m, v)| m.day() != 1 || !ok_date(*m) || !valid_monthly_budget(*v))
+    {
         return Err("invalid monthly budget");
     }
     let mut names = std::collections::HashSet::new();
@@ -213,14 +237,38 @@ pub fn validate(d: &Discipline) -> Result<(), &'static str> {
     }) {
         return Err("invalid or duplicate friend name");
     }
-    if d.goals.iter().any(|g| !ok_name(&g.name) || !ok_money(g.target) || g.target == 0.0 || !ok_money(g.saved) || g.id.len() > 40) {
+    if d.goals.iter().any(|g| {
+        !ok_name(&g.name)
+            || !ok_money(g.target)
+            || g.target == 0.0
+            || !ok_money(g.saved)
+            || g.id.len() > 40
+            || g.icon.is_empty()
+            || g.icon.len() > 32
+            || !g.icon.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            || g.deadline.is_some_and(|day| !ok_date(day))
+    }) {
         return Err("invalid savings goal");
     }
-    if d.wishlist.iter().any(|w| !ok_name(&w.name) || !ok_money(w.price) || w.id.len() > 40) {
+    if d.wishlist.iter().any(|w| {
+        !ok_name(&w.name)
+            || !ok_money(w.price)
+            || w.id.len() > 40
+            || !w.added_ms.is_finite()
+            || w.added_ms < 0.0
+            || crate::category::find(Kind::Expense, &w.category).is_none()
+    }) {
         return Err("invalid wish");
     }
     if d.planned.len() > 40
-        || d.planned.iter().any(|p| !ok_name(&p.name) || !ok_money(p.amount) || p.amount == 0.0 || p.id.len() > 40 || crate::category::find(Kind::Expense, &p.category).is_none())
+        || d.planned.iter().any(|p| {
+            !ok_name(&p.name)
+                || !ok_money(p.amount)
+                || p.amount == 0.0
+                || p.id.len() > 40
+                || !ok_date(p.date)
+                || crate::category::find(Kind::Expense, &p.category).is_none()
+        })
     {
         return Err("invalid planned expense");
     }
@@ -232,7 +280,11 @@ pub fn validate(d: &Discipline) -> Result<(), &'static str> {
         return Err("invalid about info");
     }
     if let Some(c) = &d.challenge {
-        if !ok_money(c.target) || c.category.as_deref().is_some_and(|x| crate::category::find(Kind::Expense, x).is_none()) {
+        if !ok_date(c.week)
+            || !ok_money(c.target)
+            || (c.kind == ChallengeKind::NoSpendDays && !(1.0..=7.0).contains(&c.target))
+            || c.category.as_deref().is_some_and(|x| crate::category::find(Kind::Expense, x).is_none())
+        {
             return Err("invalid challenge");
         }
     }
@@ -416,7 +468,9 @@ pub fn challenge_progress(c: &Challenge, txs: &[Tx], today: NaiveDate, daily_lim
     match c.kind {
         ChallengeKind::NoSpendDays => {
             let n = complete_days.iter().filter(|d| by_day.get(**d).copied().unwrap_or(0.0) == 0.0).count() as f64;
-            let remaining_possible = days_left as f64;
+            let today_in_week = today >= c.week && today <= end;
+            let today_spent = today_in_week && by_day.get(&today).copied().unwrap_or(0.0) > 0.0;
+            let remaining_possible = (days_left.min(7) - i64::from(today_spent)).max(0) as f64;
             let won = if n >= c.target { Some(true) } else if n + remaining_possible < c.target { Some(false) } else { None };
             Progress { value: n, target: c.target, won, finished, days_left }
         }

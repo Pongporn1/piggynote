@@ -259,15 +259,18 @@ pub fn cat_label(id: &str, th: bool) -> &'static str {
 /// ข้อเท็จจริงของเดือนหนึ่ง (เทียบเดือนก่อน) ให้ AI เล่าเป็นเรื่องราว — ตัวเลขทุกตัวคิดที่นี่ AI ห้ามคิดเอง
 /// None ถ้าเดือนนั้นไม่มีรายการเลย
 pub fn month_facts(txs: &[Tx], y: i32, m: u32, today: NaiveDate, th: bool) -> Option<String> {
+    if !(1..=12).contains(&m) {
+        return None;
+    }
     let cur = report(txs, Span::Month(y, m), today);
-    if cur.count == 0 {
+    if cur.count == 0 || cur.from > today {
         return None;
     }
     let (py, pm) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
     let prev = report(txs, Span::Month(py, pm), today);
     let b = |v: f64| format!("{v:.0}");
     let finished = cur.to < today;
-    let days = (cur.to.min(today) - cur.from).num_days() + 1;
+    let days = ((cur.to.min(today) - cur.from).num_days() + 1).max(1);
     let mut f = vec![
         format!("month={y}-{m:02} ({})", if finished { "complete month" } else { "in progress, so far" }),
         format!("days_counted={days}"),

@@ -45,12 +45,12 @@ pub fn Intro() -> impl IntoView {
 
     if play {
         let _ = LocalStorage::set(KEY, &today);
-        set_timeout(move || if stage.get_untracked() == Stage::Hello { stage.set(Stage::Leaving) }, Duration::from_millis(3300));
-        set_timeout(move || { stage.set(Stage::Hidden); body_class("intro-on", false); }, Duration::from_millis(4000));
+        set_timeout(move || if stage.try_get_untracked() == Some(Stage::Hello) { stage.try_set(Stage::Leaving); }, Duration::from_millis(3300));
+        set_timeout(move || { stage.try_set(Stage::Hidden); body_class("intro-on", false); }, Duration::from_millis(4000));
     }
     let skip = move |_| {
-        stage.set(Stage::Leaving);
-        set_timeout(move || { stage.set(Stage::Hidden); body_class("intro-on", false); }, Duration::from_millis(500));
+        stage.try_set(Stage::Leaving);
+        set_timeout(move || { stage.try_set(Stage::Hidden); body_class("intro-on", false); }, Duration::from_millis(500));
     };
 
     // "สวัสดี บอน!" แยกเป็นตัวอักษร ให้แต่ละตัวโผล่ตามกันเหมือนกำลังเขียน

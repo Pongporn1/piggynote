@@ -65,6 +65,16 @@ self.addEventListener("fetch", (e) => {
   );
 });
 
+function safeUrl(u) {
+  if (typeof u !== "string" || !u.startsWith("/") || u.startsWith("//")) return "/";
+  try {
+    const parsed = new URL(u, self.location.origin);
+    return parsed.origin === self.location.origin ? parsed.pathname + parsed.search + parsed.hash : "/";
+  } catch (_) {
+    return "/";
+  }
+}
+
 self.addEventListener("push", (e) => {
   let d = {};
   try {
@@ -76,14 +86,14 @@ self.addEventListener("push", (e) => {
       icon: "/icons/icon-192.png",
       badge: "/icons/icon-192.png",
       tag: "piggynote",
-      data: { url: d.url || "/" },
+      data: { url: safeUrl(d.url) },
     })
   );
 });
 
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
-  const url = (e.notification.data && e.notification.data.url) || "/";
+  const url = safeUrl(e.notification.data && e.notification.data.url);
   e.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
       for (const w of wins) {

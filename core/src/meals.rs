@@ -234,10 +234,10 @@ pub fn targets(b: u32, th: bool) -> String {
             else { "This budget is very tight; I cannot confirm three ready-to-eat meals. Share local prices or food already available so the plan can be recalculated.".into() };
     }
     let reserve = 1000.min(b / 5);
-    let available = b - reserve;
-    let a = available * 25 / 90;
-    let lunch = available * 30 / 90;
-    let dinner = available - a - lunch;
+    let available = u64::from(b - reserve);
+    let a = (available * 25 / 90) as u32;
+    let lunch = (available * 30 / 90) as u32;
+    let dinner = (available as u32).saturating_sub(a).saturating_sub(lunch);
     if th { format!("แผนเลือกของหน้าร้าน — **ตัวเลขต่อไปนี้เป็นเพดานงบที่ตั้งให้ ไม่ใช่ราคาสินค้าที่ตรวจพบ**:\nเช้า: ขนมปังหรือแซนด์วิชพร้อมกิน รวมไม่เกิน **{}**\nกลางวัน: ข้าวสุก + ไข่ต้มพร้อมกิน รวมไม่เกิน **{}**\nเย็น: ข้าวสุก + ปลากระป๋องเปิดง่าย รวมไม่เกิน **{}**\nกันค่าน้ำ **{}** · รวมเพดาน **{}**\nถ้าราคาที่ชั้นเกินเพดาน อย่าเพิ่งซื้อ ส่งรูปป้ายราคาให้ช่วยจัดใหม่ค่ะ", money(a), money(lunch), money(dinner), money(reserve), money(b)) }
     else { format!("In-store spending targets — these are caps, NOT verified product prices:\nBreakfast: ready-to-eat bread/sandwich, up to {}\nLunch: cooked rice + ready-to-eat boiled egg, up to {}\nDinner: cooked rice + easy-open canned fish, up to {}\nWater reserve {} · total cap {}. If shelf prices exceed these caps, share a price-tag photo to revise the plan.", money(a), money(lunch), money(dinner), money(reserve), money(b)) }
 }

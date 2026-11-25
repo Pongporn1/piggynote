@@ -54,12 +54,15 @@ macro_rules! auth {
     }};
 }
 
-/// อ่าน JSON body ถ้าผิดรูปแบบตอบ 400
+/// อ่าน JSON body แบบจำกัดขนาดก่อน parse (กัน OOM) ถ้าผิดรูปแบบตอบ 400 / เกินขนาดตอบ 413
 macro_rules! body {
-    ($req:expr, $t:ty) => {{
-        match $req.json::<$t>().await {
+    ($req:expr, $t:ty) => {
+        body!($req, $t, 64 * 1024)
+    };
+    ($req:expr, $t:ty, $max:expr) => {{
+        match crate::supa::read_json::<$t>(&mut $req, $max).await {
             Ok(v) => v,
-            Err(_) => return error(400, "invalid JSON"),
+            Err(r) => return r,
         }
     }};
 }
@@ -114,7 +117,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .put_async("/api/profile", |mut req, ctx| async move {
             let (token, s) = auth!(req, ctx);
             let uid = match user_id(&token) { Ok(u) => u, Err(r) => return r };
-            let profile = body!(req, Profile);
+            let profile = body!(req, Profile, 128 * 1024);
             if let Err(e) = model::validate_profile(&profile) {
                 return error(400, e);
             }
@@ -252,7 +255,9 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .post_async("/api/recurring/sync", |mut req, ctx| async move {
             let (token, s) = auth!(req, ctx);
             let uid = match user_id(&token) { Ok(u) => u, Err(r) => return r };
-            let SyncRequest { today } = body!(req, SyncRequest);
+            let SyncRequest { today } = body!(req, SyncRequest, 1024);
+            let server_today = supa::today_bangkok();
+            let today = if (today - server_today).num_days().abs() <= 2 { today } else { server_today };
             let (st, b) = s.rest(Method::Get, &format!("recurring_incomes?select={REC_COLS}&active=eq.true"), &token, None, None).await?;
             if st != 200 {
                 return forward(st, b);
@@ -322,8 +327,8 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             if !is_uuid(&id) {
                 return error(400, "bad id");
             }
-            let u = body!(req, LoanUpdate);
-            if !u.paid.is_finite() || u.paid < 0.0 {
+            let u = body!(req, LoanUpdate, 1024);
+            if !u.paid.is_finite() || u.paid < 0.0 || u.paid > 100_000_000.0 {
                 return error(400, "invalid amount");
             }
             // ฐานข้อมูลเช็กอีกชั้นว่า paid ไม่เกิน amount
@@ -332,9 +337,17 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 .rest(Method::Patch, &format!("loans?id=eq.{id}&select={LOAN_COLS}"), &token, Some(patch.to_string()), Some("return=representation"))
                 .await?;
             if !(200..300).contains(&st) {
-                return if st == 400 { error(400, "repaid more than the loan") } else { forward(st, b) };
+                return if st == 400 && (b.contains("check") || b.contains("paid")) {
+                    error(400, "repaid more than the loan")
+                } else {
+                    forward(st, b)
+                };
             }
-            json_response(200, first_row(&b)?)
+            let row = first_row(&b)?;
+            if row == "null" {
+                return error(404, "not found");
+            }
+            json_response(200, row)
         })
         .delete_async("/api/loans/:id", |req, ctx| async move {
             let (token, s) = auth!(req, ctx);
@@ -355,7 +368,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .get_async("/api/ask/quota", usage::quota)
         // ชุดทดสอบความแม่น — ทำงานเฉพาะเครื่องทดสอบ (EVAL_MODE=1) บนเว็บจริงตอบ 404
         .post_async("/api/eval/chat", ask::eval)
-        // ทดสอบ AI ทุกตัว — เปิดเฉพาะช่วงเวลาที่ตั้ง SELFTEST_UNTIL ตอน deploy (ดู usage::selftest)
+        // ทดสอบ AI ทุกตัว — เปิดเฉพาะช่วงเวลาที่ตั้ง SELFTEST_UNTIL + secret ตอน deploy (ดู usage::selftest)
         .get_async("/api/ai/selftest", usage::selftest)
         .post_async("/api/ai/lines", write::lines)
         .post_async("/api/ai/month", write::month)
@@ -366,9 +379,12 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .get_async("/api/brain", brain::list)
         .post_async("/api/brain/refresh", brain::refresh)
         // ───── แจ้งเตือนบนมือถือ ─────
-        // public key ของแอป (หน้าเว็บใช้ตอนลงทะเบียน) — ถ้ายังไม่ตั้ง service role key จะตอบ 503
-        .get_async("/api/push/key", |_, ctx| async move {
-            let s = Supa::from_env(&ctx.env)?;
+        // public key ของแอป (หน้าเว็บใช้ตอนลงทะเบียน) — ต้องล็อกอินและแคชใน isolate
+        .get_async("/api/push/key", |req, ctx| async move {
+            let (token, s) = auth!(req, ctx);
+            if !s.verify_user(&token).await? {
+                return error(401, "session expired");
+            }
             let Some(service) = cron::secret(&ctx.env, "SUPABASE_SERVICE_ROLE_KEY") else {
                 return error(503, "push not set up");
             };
@@ -378,9 +394,19 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .post_async("/api/push/subscribe", |mut req, ctx| async move {
             let (token, s) = auth!(req, ctx);
             let uid = match user_id(&token) { Ok(u) => u, Err(r) => return r };
-            let sub = body!(req, PushSubIn);
-            if !sub.endpoint.starts_with("https://") || sub.endpoint.len() > 900 || sub.keys.p256dh.len() > 150 || sub.keys.auth.len() > 60 {
+            let sub = body!(req, PushSubIn, 4096);
+            if !push::valid_endpoint(&sub.endpoint) || !push::valid_keys(&sub.keys.p256dh, &sub.keys.auth) {
                 return error(400, "bad subscription");
+            }
+            // จำกัดจำนวนเครื่องต่อผู้ใช้ (สูงสุด 8 เครื่อง กันยิงสแปมตาราง/cron)
+            let (st, existing_body) = s.rest(Method::Get, "push_subscriptions?select=endpoint", &token, None, None).await?;
+            if st != 200 {
+                return forward(st, existing_body);
+            }
+            let existing: Vec<serde_json::Value> = serde_json::from_str(&existing_body).unwrap_or_default();
+            let already = existing.iter().any(|r| r.get("endpoint").and_then(|v| v.as_str()) == Some(sub.endpoint.as_str()));
+            if !already && existing.len() >= 8 {
+                return error(400, "too many devices");
             }
             let row = serde_json::json!({ "endpoint": sub.endpoint, "user_id": uid, "p256dh": sub.keys.p256dh, "auth": sub.keys.auth });
             let (st, b) = s
@@ -393,7 +419,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         })
         .post_async("/api/push/unsubscribe", |mut req, ctx| async move {
             let (token, s) = auth!(req, ctx);
-            let sub = body!(req, PushEndpoint);
+            let sub = body!(req, PushEndpoint, 2048);
             let path = format!("push_subscriptions?endpoint=eq.{}", js_sys::encode_uri_component(&sub.endpoint));
             let (st, b) = s.rest(Method::Delete, &path, &token, None, None).await?;
             if !(200..300).contains(&st) {
@@ -404,12 +430,17 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         // ส่งแจ้งเตือนทดสอบไปทุกเครื่องของตัวเอง (กดหลังเปิดแจ้งเตือน จะได้รู้ว่าใช้ได้จริง)
         .post_async("/api/push/test", |req, ctx| async move {
             let (token, s) = auth!(req, ctx);
+            let uid = match user_id(&token) { Ok(u) => u, Err(r) => return r };
             let Some(service) = cron::secret(&ctx.env, "SUPABASE_SERVICE_ROLE_KEY") else {
                 return error(503, "push not set up");
             };
+            // ดึง subscription ผ่าน Supabase RLS ก่อนเพื่อยืนยันลายเซ็น JWT จริง แล้วค่อยหักโควต้า rate limit
             let (st, b) = s.rest(Method::Get, "push_subscriptions?select=endpoint,p256dh,auth", &token, None, None).await?;
             if st != 200 {
                 return forward(st, b);
+            }
+            if !usage::check_push_test_limit(&uid) {
+                return error(429, "too many requests");
             }
             let subs: Vec<push::Sub> = serde_json::from_str(&b)?;
             let v = push::vapid(&s, &service).await?;
@@ -420,11 +451,12 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 serde_json::json!({ "title": "Notifications are on 🐷", "body": "At 8 pm, if you haven't logged anything, Piggy will remind you.", "url": "/" })
             };
             let mut sent = 0;
-            for sub in &subs {
-                match push::send(&v, sub, &msg).await? {
-                    push::Sent::Ok => sent += 1,
-                    push::Sent::Gone => push::forget(&s, &service, &sub.endpoint).await,
-                    push::Sent::Failed => {}
+            for sub in subs.iter().take(8) {
+                match push::send(&v, sub, &msg).await {
+                    Ok(push::Sent::Ok) => sent += 1,
+                    Ok(push::Sent::Gone) => push::forget(&s, &service, &sub.endpoint).await,
+                    Ok(push::Sent::Failed) => {}
+                    Err(e) => console_error!("push test error: {e}"),
                 }
             }
             json_response(200, serde_json::json!({ "sent": sent }).to_string())

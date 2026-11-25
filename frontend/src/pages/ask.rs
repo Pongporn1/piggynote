@@ -150,16 +150,17 @@ impl Chat {
     }
     fn save(&self) {
         use gloo_storage::{LocalStorage, Storage};
-        let Some(key) = self.key.get_untracked() else { return };
-        let msgs = self.msgs.with_untracked(|m| {
+        let Some(Some(key)) = self.key.try_get_untracked() else { return };
+        let Some(msgs) = self.msgs.try_with_untracked(|m| {
             let from = m.len().saturating_sub(60);
             m[from..].iter().map(|x| Saved {
                 sources: x.sources.clone(), me: x.me, text: x.text.clone(), mood: x.mood.clone(), at: x.at,
                 actions: x.actions.clone(), model: x.model.clone(), had_image: !x.images.is_empty() || x.model == "photo", photo_note: x.photo_note.clone(),
                 who: x.who.clone(), reaction: x.reaction.clone(),
             }).collect::<Vec<_>>()
-        });
-        let _ = LocalStorage::set(&key, &SavedChat { msgs, cards: self.cards.get_untracked() });
+        }) else { return };
+        let Some(cards) = self.cards.try_get_untracked() else { return };
+        let _ = LocalStorage::set(&key, &SavedChat { msgs, cards });
     }
     /// ใส่ "รูปนี้คืออะไร" ให้ข้อความรูปล่าสุดของผู้ใช้
     fn note_photo(&self, note: String) {
@@ -861,7 +862,7 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>) -> impl IntoView {
                     for i in &todo { chat.set_card(key(*i), Card::Working); }
                     spawn_local(async move {
                         for i in todo {
-                            let Some(a) = actions.with_value(|v| v.get(i).cloned()) else { continue };
+                            let Some(Some(a)) = actions.try_with_value(|v| v.get(i).cloned()) else { continue };
                             let r = crate::agent::run(st, a, ask_open).await;
                             chat.set_card(key(i), match r { Ok(msg) => Card::Done(msg), Err(e) => Card::Failed(e) });
                         }
@@ -888,7 +889,7 @@ pub fn AskPiggy() -> impl IntoView {
         let instant = first_paint.get_value();
         first_paint.set_value(false);
         set_timeout(move || {
-            if let Some(el) = thread.get_untracked() {
+            if let Some(el) = thread.try_get_untracked().flatten() {
                 let away = (el.scroll_height() - el.scroll_top() - el.client_height()) > 160;
                 if instant || mine || !away {
                     if instant || calm() {
@@ -928,11 +929,12 @@ pub fn AskPiggy() -> impl IntoView {
         if idle && st.session.with(|s| s.is_some()) {
             spawn_local(async move {
                 if let Ok(q) = api::ai_quota(st).await {
-                    power.set(q.used.filter(|_| q.limit > 0.0).map(|used| crate::orb::Power {
+                    let vb = via_backup.try_get_untracked().flatten();
+                    power.try_set(q.used.filter(|_| q.limit > 0.0).map(|used| crate::orb::Power {
                         used,
                         limit: q.limit,
                         backup: q.backup,
-                        main_ok: match via_backup.get_untracked() {
+                        main_ok: match vb {
                             // เพิ่งได้คำตอบจากตัวสำรอง (ภายใน 30 นาที) = ลูกหลักใช้ไม่ได้อยู่ (แม้ตัวเลขจะยังไม่เต็ม)
                             Some((true, at)) if js_sys::Date::now() - at < 30.0 * 60_000.0 => Some(false),
                             _ => q.main.as_deref().and_then(|m| match m {

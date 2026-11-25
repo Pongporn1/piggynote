@@ -46,6 +46,14 @@ fn set_backoff(v: (f64, u32)) {
     }
 }
 
+/// ล้างคำพูดประจำวันและเวลาพักในหน่วยความจำ + localStorage (ใช้ตอนออกจากระบบ / สลับบัญชี / ล้างข้อมูล)
+pub fn clear() {
+    LocalStorage::delete(KEY);
+    set_backoff((0.0, 0));
+    LINES.with(|s| s.set(Saved::default()));
+    WANT.with(|w| w.set(String::new()));
+}
+
 const BACKOFF_FIRST_MS: f64 = 15.0 * 60_000.0;
 const BACKOFF_MAX_MS: f64 = 120.0 * 60_000.0;
 

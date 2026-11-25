@@ -39,7 +39,7 @@ fn weekend(d: NaiveDate) -> bool {
 
 /// ระยะห่างของเวลาสองเวลาในวัน (นาที, วนรอบเที่ยงคืน)
 fn gap(a: u32, b: u32) -> u32 {
-    let d = a.abs_diff(b);
+    let d = (a % 1440).abs_diff(b % 1440);
     d.min(1440 - d)
 }
 

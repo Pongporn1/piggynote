@@ -1256,10 +1256,19 @@ pub fn report_target(txs: &[Tx], today: NaiveDate) -> Option<(NaiveDate, NaiveDa
 
 /// สร้างสรุปของสัปดาห์ที่เริ่ม `week_start` โดยใช้ข้อมูลถึง `through`
 pub fn week_report(txs: &[Tx], week_start: NaiveDate, through: NaiveDate, daily_budget: Option<f64>, recs: &[Recurring], tz_offset_min: i32) -> Option<WeekReport> {
+    if week_start > through {
+        return None;
+    }
     let s = series(txs, through)?;
     let days = ((through - week_start).num_days() + 1).max(1) as usize;
     let in_week = |t: &&Tx| t.date >= week_start && t.date <= through;
-    let day_spend = |d: NaiveDate| -> f64 { if d < s.start { 0.0 } else { s.days[(d - s.start).num_days() as usize] } };
+    let day_spend = |d: NaiveDate| -> f64 {
+        if d < s.start {
+            0.0
+        } else {
+            s.days.get((d - s.start).num_days() as usize).copied().unwrap_or(0.0)
+        }
+    };
     let daily: Vec<f64> = (0..days).map(|i| day_spend(week_start + Duration::days(i as i64))).collect();
     let spent: f64 = daily.iter().sum();
 

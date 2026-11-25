@@ -85,13 +85,73 @@ fn log_object(v: &serde_json::Value) {
     }
 }
 
-pub async fn collect(mut req: Request, _ctx: RouteContext<()>) -> Result<Response> {
-    let body = req.text().await.unwrap_or_default();
-    if body.len() > MAX_BODY {
-        return Response::empty().map(|r| r.with_status(413));
+fn allowed_origin(req_host: Option<&str>, origin: Option<&str>, sec_fetch_site: Option<&str>) -> bool {
+    if let Some(site) = sec_fetch_site {
+        if site != "same-origin" {
+            return false;
+        }
     }
-    if let Ok(r) = serde_json::from_str::<Rum>(&body) {
-        log_object(&clean(r));
+    match (req_host, origin) {
+        (Some(host), Some(orig)) => Url::parse(orig).ok().and_then(|u| u.host_str().map(str::to_string)).is_some_and(|h| h.eq_ignore_ascii_case(host)),
+        // ไม่อนุญาตคำขอที่ไม่มี Origin (กันบอท curl ยิงปั่น log quota)
+        _ => false,
+    }
+}
+
+fn has_signal(r: &Rum) -> bool {
+    let page_ok = matches!(r.page.as_str(), "app" | "login" | "other");
+    let has_v = !word(&r.v, 20).is_empty();
+    let has_metric = r.fcp.is_some() || r.lcp.is_some() || r.boot.is_some() || !r.errors.is_empty();
+    page_ok && (has_v || has_metric)
+}
+
+thread_local! {
+    /// จำกัดความถี่ RUM ใน isolate: (นาทีที่, นับรวม, นับต่อ IP) — กันยิงปั่น Workers Logs 200k/วัน
+    static RUM_LIMIT: std::cell::RefCell<(u64, u32, std::collections::HashMap<String, u32>)> =
+        std::cell::RefCell::new((0, 0, std::collections::HashMap::new()));
+}
+
+fn allow_rum_rate(ip: &str, now_ms: u64) -> bool {
+    let minute = now_ms / 60_000;
+    RUM_LIMIT.with(|cell| {
+        let mut st = cell.borrow_mut();
+        if st.0 != minute {
+            st.0 = minute;
+            st.1 = 0;
+            st.2.clear();
+        }
+        if st.1 >= 120 {
+            return false;
+        }
+        let count = st.2.entry(ip.chars().take(64).collect()).or_insert(0);
+        if *count >= 10 {
+            return false;
+        }
+        *count += 1;
+        st.1 += 1;
+        true
+    })
+}
+
+pub async fn collect(mut req: Request, _ctx: RouteContext<()>) -> Result<Response> {
+    let req_host = req.url().ok().and_then(|u| u.host_str().map(str::to_string));
+    let origin = req.headers().get("Origin").ok().flatten();
+    let site = req.headers().get("Sec-Fetch-Site").ok().flatten();
+    if !allowed_origin(req_host.as_deref(), origin.as_deref(), site.as_deref()) {
+        return Response::empty().map(|r| r.with_status(204));
+    }
+    let ip = req.headers().get("CF-Connecting-IP").ok().flatten().unwrap_or_default();
+    if !allow_rum_rate(&ip, Date::now().as_millis()) {
+        return Response::empty().map(|r| r.with_status(204));
+    }
+    let bytes = match crate::supa::read_bytes(&mut req, MAX_BODY).await {
+        Ok(b) => b,
+        Err(_) => return Response::empty().map(|r| r.with_status(413)),
+    };
+    if let Ok(r) = serde_json::from_slice::<Rum>(&bytes) {
+        if has_signal(&r) {
+            log_object(&clean(r));
+        }
     }
     // ตอบว่าง ๆ เสมอ (ไม่บอกว่าข้อมูลผิดตรงไหน)
     Response::empty().map(|r| r.with_status(204))
@@ -100,6 +160,26 @@ pub async fn collect(mut req: Request, _ctx: RouteContext<()>) -> Result<Respons
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rum_origin_signal_and_rate_guards() {
+        assert!(allowed_origin(Some("piggynote.app"), Some("https://piggynote.app"), Some("same-origin")));
+        assert!(!allowed_origin(Some("piggynote.app"), Some("https://evil.com"), Some("same-origin")));
+        assert!(!allowed_origin(Some("piggynote.app"), Some("https://piggynote.app"), Some("cross-site")));
+        assert!(!allowed_origin(Some("piggynote.app"), None, None));
+
+        assert!(!has_signal(&Rum::default()));
+        assert!(has_signal(&Rum { page: "app".into(), v: "abcd1234".into(), ..Default::default() }));
+        assert!(!has_signal(&Rum { page: "invalid".into(), v: "abcd1234".into(), ..Default::default() }));
+
+        let ip = "203.0.113.9";
+        for _ in 0..10 {
+            assert!(allow_rum_rate(ip, 600_000));
+        }
+        assert!(!allow_rum_rate(ip, 600_000));
+        // Next minute resets cleanly
+        assert!(allow_rum_rate(ip, 660_000));
+    }
 
     #[test]
     fn cleans_untrusted_input() {

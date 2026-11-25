@@ -69,17 +69,18 @@ pub fn Film() -> impl IntoView {
     // รอบการเล่น — กันตัวจับเวลาของรอบเก่ามาปิดหนังรอบใหม่
     let round = StoredValue::new(0u32);
     let finish = move || {
-        mode.set(Mode::Done);
+        mode.try_set(Mode::Done);
         if let Some(s) = storage() {
             let _ = s.set_item(SEEN_KEY, "1");
         }
     };
     let schedule = move || {
-        let my = round.get_value() + 1;
-        round.set_value(my);
+        let Some(cur) = round.try_get_value() else { return };
+        let my = cur + 1;
+        round.try_set_value(my);
         set_timeout(
             move || {
-                if round.get_value() == my && mode.get_untracked() == Mode::Play {
+                if round.try_get_value() == Some(my) && mode.try_get_untracked() == Some(Mode::Play) {
                     finish();
                 }
             },
@@ -90,12 +91,13 @@ pub fn Film() -> impl IntoView {
         schedule();
     }
     let replay = move |_| {
-        round.update_value(|r| *r += 1);
-        mode.set(Mode::Done);
+        round.try_update_value(|r| *r += 1);
+        mode.try_set(Mode::Done);
         // ถอดคลาส play ออกก่อน 1 เฟรม แล้วใส่กลับ → แอนิเมชันเริ่มนับใหม่จากวินาทีที่ 0
         request_animation_frame(move || {
-            mode.set(Mode::Play);
-            schedule();
+            if mode.try_set(Mode::Play).is_some() {
+                schedule();
+            }
         });
     };
     let skip = move |_| {

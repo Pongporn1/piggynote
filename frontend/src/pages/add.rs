@@ -48,14 +48,14 @@ pub fn AddPage() -> impl IntoView {
         let mut a = amount.get_untracked().replace(',', "").parse::<f64>().unwrap_or(0.0);
         // ไม่ได้ใส่จำนวนเงิน แต่พิมพ์ในโน้ต ("กาแฟ 45") → ใช้จากโน้ต
         let mut note_text = note.get_untracked().trim().to_string();
-        if a <= 0.0 {
+        if !(a.is_finite() && a > 0.0) {
             if let [(name, v)] = piggy_core::quick::split_items(&note_text).as_slice() {
                 a = *v;
                 note_text = name.clone();
             }
         }
-        if a <= 0.0 {
-            st.notify(tr(l, "ใส่จำนวนเงินก่อนนะ", "Please enter an amount"));
+        if !(a.is_finite() && a > 0.0 && a <= 10_000_000.0) {
+            st.notify(tr(l, "ใส่จำนวนเงินที่ถูกต้อง (ไม่เกิน 10,000,000)", "Please enter a valid amount (max 10,000,000)"));
             return;
         }
         let Ok(d) = NaiveDate::parse_from_str(&date.get_untracked(), "%Y-%m-%d") else {

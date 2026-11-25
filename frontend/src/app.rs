@@ -11,7 +11,7 @@ use crate::pages::{
 use crate::state::{use_app, AppState, Modal, Phase, Tab};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use piggy_core::{category, Kind, NewTx};
+use piggy_core::{category, Kind};
 use wasm_bindgen::prelude::*;
 
 #[component]
@@ -34,11 +34,17 @@ pub fn App() -> impl IntoView {
                 return;
             }
         };
-        st.config.set(Some(cfg));
+        st.config.set(Some(cfg.clone()));
 
-        // เพิ่งกลับมาจากหน้า Google? หรือเคยล็อกอินไว้แล้ว?
-        let session = match api::take_session_from_url() {
+        // เพิ่งกลับมาจากหน้า Google (PKCE)? หรือเคยล็อกอินไว้แล้ว?
+        let session = match api::take_session_from_url(&cfg).await {
             Some(s) => {
+                // ถ้าเปลี่ยนบัญชีหรือไม่มี session เดิม → ล้างแคชส่วนตัวในเครื่องก่อนเสมอ (กันข้อมูลข้ามบัญชี)
+                let prev_sub = api::load_session().and_then(|old| piggy_core::jwt::claims(&old.access_token)).map(|c| c.sub);
+                let new_sub = piggy_core::jwt::claims(&s.access_token).map(|c| c.sub);
+                if prev_sub != new_sub {
+                    api::clear_local();
+                }
                 api::save_session(&s);
                 Some(s)
             }
@@ -60,7 +66,7 @@ pub fn App() -> impl IntoView {
         } else {
             st.phase.set(Phase::Loading);
         }
-        // ลิงก์ด่วน เช่น /?add=food&amt=50 → อ่านก่อน (แล้วลบออกจากแถบที่อยู่)
+        // ลิงก์ด่วน เช่น /?add=food&amt=50 → เปิดหน้าจดพร้อมเติมค่าให้กดยืนยัน (ไม่บันทึกอัตโนมัติจาก GET เพื่อกัน CSRF)
         let quick = quick_link();
         if let Some(QuickLink::Open(p)) = &quick {
             st.prefill.set(p.clone());
@@ -69,10 +75,6 @@ pub fn App() -> impl IntoView {
             st.tab.set(t);
         }
         api::reload(st).await;
-        // จดทันทีหลังโหลดเสร็จ (ไม่งั้นข้อมูลที่โหลดมาทีหลังจะทับรายการใหม่)
-        if let Some(QuickLink::Save(tx)) = quick {
-            quick_save(st, tx).await;
-        }
     });
 
     // เน็ตกลับมา / กลับเข้ามาที่แอปอีกครั้ง → ส่งรายการที่ค้าง + ดึงข้อมูลล่าสุด
@@ -363,11 +365,15 @@ fn ModalHost() -> impl IntoView {
                             spawn_local(async move {
                                 match api::wipe_all(st).await {
                                     Ok(_) => {
+                                        let _ = crate::bridge::push_disable().await;
+                                        api::clear_user_data_keep_session();
+                                        st.avatar.set(None);
+                                        st.weeks.set(Vec::new());
+                                        st.pending.set(0);
                                         st.profile.set(None);
                                         st.txs.set(Vec::new());
                                         st.recurring.set(Vec::new());
                                         st.loans.set(Vec::new());
-                                        st.persist_cache();
                                         st.modal.set(None);
                                         st.tab.set(Tab::Home);
                                         st.notify(tr(st.lang.get_untracked(), "ล้างข้อมูลแล้ว", "All data deleted"));
@@ -394,13 +400,12 @@ fn ModalHost() -> impl IntoView {
 // ───────────────────────── ลิงก์ด่วน ─────────────────────────
 //
 // ใช้กับ "คำสั่งลัด" ของ iPhone หรือบุ๊กมาร์ก:
-//   /?add=drink&amt=45&note=ชาไข่มุก → จดเลย ไม่ต้องกดอะไรอีก
+//   /?add=drink&amt=45&note=ชาไข่มุก → เปิดหน้าจดพร้อมเติมค่าให้ กดบันทึกทีเดียว (ไม่บันทึกอัตโนมัติจาก GET เพื่อกัน CSRF)
 //   /?add=food                       → เปิดหน้าจด เลือกหมวดอาหารไว้ให้
 //   /?tab=add | stats | history      → เปิดหน้านั้น
 //   &kind=income                     → เป็นรายรับ (ค่าปกติคือรายจ่าย)
 
 enum QuickLink {
-    Save(NewTx),
     Open(Option<crate::state::Prefill>),
     Tab(Tab),
 }
@@ -415,7 +420,7 @@ fn quick_link() -> Option<QuickLink> {
         let v = js_sys::decode_uri_component(&v.replace('+', " ")).ok().and_then(|v| v.as_string()).unwrap_or_default();
         get.insert(k.to_string(), v);
     }
-    // ลบ ?... ออก จะได้ไม่จดซ้ำตอนกดรีเฟรช
+    // ลบ ?... ออก จะได้ไม่เปิดซ้ำตอนกดรีเฟรช
     if let Ok(h) = win.history() {
         let _ = h.replace_state_with_url(&JsValue::NULL, "", Some("/"));
     }
@@ -424,43 +429,13 @@ fn quick_link() -> Option<QuickLink> {
         let category = category::find(kind, cat).map(|c| c.id).unwrap_or(category::list(kind)[0].id).to_string();
         let amount = get.get("amt").and_then(|a| a.replace(',', "").parse::<f64>().ok()).filter(|a| a.is_finite() && *a > 0.0 && *a <= 10_000_000.0);
         let note = get.get("note").map(|n| n.trim().chars().take(80).collect::<String>()).filter(|n| !n.is_empty());
-        return Some(match amount {
-            Some(amount) => QuickLink::Save(NewTx { kind, amount, category, note, date: crate::i18n::today() }),
-            None => QuickLink::Open(Some(crate::state::Prefill { kind, category, amount: None, note, date: None })),
-        });
+        return Some(QuickLink::Open(Some(crate::state::Prefill { kind, category, amount, note, date: None })));
     }
     match get.get("tab").map(String::as_str) {
         Some("add") => Some(QuickLink::Open(None)),
         Some("stats") => Some(QuickLink::Tab(Tab::Stats)),
         Some("history") => Some(QuickLink::Tab(Tab::History)),
         _ => None,
-    }
-}
-
-async fn quick_save(st: AppState, tx: NewTx) {
-    if st.phase.get_untracked() != Phase::Ready {
-        return;
-    }
-    let l = st.lang.get_untracked();
-    let what = format!(
-        "{} {}",
-        pages::cat_name(l, category::find_or_other(tx.kind, &tx.category)),
-        crate::i18n::money(tx.amount)
-    );
-    match api::add_tx_or_queue(st, &tx).await {
-        Ok((saved, queued)) => {
-            st.txs.update(|v| {
-                v.insert(0, saved);
-                v.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
-            });
-            st.persist_cache();
-            st.notify(if queued {
-                format!("{} {what} {}", tr(l, "เก็บไว้ในเครื่อง:", "Saved offline:"), tr(l, "(ส่งให้เมื่อมีเน็ต)", "(will sync later)"))
-            } else {
-                format!("{} {what}", tr(l, "จดแล้ว:", "Saved:"))
-            });
-        }
-        Err(e) => st.notify(e),
     }
 }
 

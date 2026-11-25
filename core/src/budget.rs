@@ -86,10 +86,10 @@ pub enum Forecast {
 
 /// ถ้าใช้วันละ `per_day` เงิน `balance` จะอยู่ได้อีกกี่วัน
 pub fn forecast(balance: f64, per_day: Option<f64>, today: NaiveDate) -> Forecast {
-    if balance <= 0.0 {
+    if !balance.is_finite() || balance <= 0.0 {
         return Forecast::Broke;
     }
-    let Some(per_day) = per_day else {
+    let Some(per_day) = per_day.filter(|p| p.is_finite()) else {
         return Forecast::NeedData;
     };
     if per_day < 1.0 {
@@ -311,7 +311,7 @@ fn month_bounds(year: i32, month: u32) -> Option<(NaiveDate, NaiveDate)> {
 
 /// เดือนก่อนหน้า (ม.ค. → ธ.ค. ปีก่อน)
 pub fn prev_month(year: i32, month: u32) -> (i32, u32) {
-    if month == 1 { (year - 1, 12) } else { (year, month - 1) }
+    if month <= 1 { (year.saturating_sub(1), 12) } else { (year, month.min(12) - 1) }
 }
 
 /// สรุปเดือนหนึ่ง — คืน None ถ้าเดือนนั้นไม่มีรายการเลย
@@ -372,8 +372,10 @@ pub fn month_summary(txs: &[Tx], year: i32, month: u32, today: NaiveDate) -> Opt
 pub fn to_csv(txs: &[Tx], cat_name: impl Fn(Kind, &str) -> String) -> String {
     fn cell(s: &str) -> String {
         // ครอบด้วย "" ถ้ามีจุลภาค เครื่องหมายคำพูด หรือขึ้นบรรทัดใหม่
-        // และกันสูตร Excel (ขึ้นต้นด้วย = + - @) ไม่ให้ทำงานเอง
-        let s = if s.starts_with(['=', '+', '-', '@']) { format!("'{s}") } else { s.to_string() };
+        // และกันสูตร Excel (ขึ้นต้นด้วย = + - @ \t \r หรือช่องว่างนำหน้าสูตร) ไม่ให้ทำงานเอง
+        let trimmed = s.trim_start();
+        let risky = s.starts_with(['=', '+', '-', '@', '\t', '\r']) || trimmed.starts_with(['=', '+', '-', '@']);
+        let s = if risky { format!("'{s}") } else { s.to_string() };
         if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
     }
     let mut rows: Vec<&Tx> = txs.iter().collect();

@@ -11,19 +11,27 @@ use std::collections::HashMap;
 
 /// จำนวนวันในเดือน (กุมภา 28/29, เมษา 30 ...)
 pub fn days_in_month(year: i32, month: u32) -> u32 {
-    let (ny, nm) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
-    let first_next = NaiveDate::from_ymd_opt(ny, nm, 1).expect("valid");
-    (first_next - Duration::days(1)).day()
+    let m = month.clamp(1, 12);
+    let (ny, nm) = if m == 12 { (year.saturating_add(1), 1) } else { (year, m + 1) };
+    match NaiveDate::from_ymd_opt(ny, nm, 1) {
+        Some(first_next) => (first_next - Duration::days(1)).day(),
+        None => match m {
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        },
+    }
 }
 
 /// วันที่เงินเข้าในเดือนนั้น เช่น day=31 ในเดือน พ.ย. → 30 พ.ย.
 pub fn pay_date(year: i32, month: u32, day: u32) -> NaiveDate {
-    let d = day.min(days_in_month(year, month));
-    NaiveDate::from_ymd_opt(year, month, d).expect("valid")
+    let m = month.clamp(1, 12);
+    let d = day.clamp(1, days_in_month(year, m));
+    NaiveDate::from_ymd_opt(year, m, d).unwrap_or(NaiveDate::MAX)
 }
 
 fn next_month(y: i32, m: u32) -> (i32, u32) {
-    if m == 12 { (y + 1, 1) } else { (y, m + 1) }
+    if m >= 12 { (y.saturating_add(1), 1) } else { (y, m + 1) }
 }
 
 /// รหัสกันลงซ้ำ: รายการประจำหนึ่งรายการ ลงได้เดือนละครั้งเท่านั้น
@@ -222,12 +230,16 @@ pub fn parse_receipt_json(text: &str) -> Option<crate::model::ReceiptGuess> {
         _ => None,
     }
     .filter(|t: &f64| t.is_finite() && *t > 0.0 && *t < 10_000_000.0);
-    let date = v
-        .get("date")
-        .and_then(|d| d.as_str())
-        .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
-        // ใบเสร็จไทยบางใบเป็นปี พ.ศ. → แปลงเป็น ค.ศ.
-        .map(|d| if d.year() > 2400 { d.with_year(d.year() - 543).unwrap_or(d) } else { d });
+    let date = v.get("date").and_then(|d| d.as_str()).and_then(|s| {
+        let mut parts = s.trim().split('-');
+        let (y, m, d) = (parts.next()?.parse::<i32>().ok()?, parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
+        if parts.next().is_some() {
+            return None;
+        }
+        // ใบเสร็จไทยบางใบเป็นปี พ.ศ. → แปลงเป็น ค.ศ. ก่อนตรวจปฏิทิน (ไม่งั้น 29 ก.พ. ปีอธิกสุรทินจะเพี้ยน)
+        let y = if y > 2400 { y - 543 } else { y };
+        NaiveDate::from_ymd_opt(y, m, d).filter(|dt| crate::model::valid_date(*dt))
+    });
     let category = v
         .get("category")
         .and_then(|c| c.as_str())

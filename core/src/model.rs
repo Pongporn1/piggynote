@@ -1,8 +1,13 @@
 //! โครงสร้างข้อมูลหลัก ใช้ร่วมกันทั้งหน้าเว็บและ Worker
 //! (หน้าตาตรงกับตารางใน supabase/schema.sql)
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
+
+/// ช่วงวันที่ที่ยอมรับได้ (กัน DoS ลูปหลายล้านวันหรือปีสุดขั้วจากข้อมูลผิดปกติ)
+pub fn valid_date(d: NaiveDate) -> bool {
+    (2000..=2100).contains(&d.year())
+}
 
 /// ประเภทรายการ: รายจ่าย หรือ รายรับ
 /// `rename_all = "lowercase"` ทำให้ใน JSON เป็น "expense" / "income"
@@ -66,7 +71,7 @@ pub struct Profile {
     #[serde(default)]
     pub nickname: Option<String>,
     /// "th" หรือ "en"
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
     /// ส่งอีเมลเตือนนัดคืนเงินไหม (ไม่ระบุ = ส่ง)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,6 +89,9 @@ pub fn validate_new_tx(tx: &NewTx) -> Result<(), &'static str> {
     if tx.amount > 10_000_000.0 {
         return Err("amount is too large");
     }
+    if !valid_date(tx.date) {
+        return Err("invalid date");
+    }
     if crate::category::find(tx.kind, &tx.category).is_none() {
         return Err("unknown category");
     }
@@ -99,6 +107,9 @@ pub fn validate_new_tx(tx: &NewTx) -> Result<(), &'static str> {
 pub fn validate_profile(p: &Profile) -> Result<(), &'static str> {
     if !p.start_balance.is_finite() || p.start_balance.abs() > 1_000_000_000.0 {
         return Err("invalid balance");
+    }
+    if p.goal_date.is_some_and(|d| !valid_date(d)) {
+        return Err("invalid goal date");
     }
     if let Some(b) = p.daily_budget {
         if !b.is_finite() || b <= 0.0 || b > 10_000_000.0 {
@@ -165,6 +176,9 @@ pub fn validate_recurring(r: &NewRecurring) -> Result<(), &'static str> {
     if !(1..=31).contains(&r.day) {
         return Err("day must be 1-31");
     }
+    if !valid_date(r.start_date) {
+        return Err("invalid start date");
+    }
     let n = r.name.trim().chars().count();
     if n == 0 || n > 40 {
         return Err("name must be 1-40 characters");
@@ -226,6 +240,9 @@ pub struct NewLoan {
 pub fn validate_loan(l: &NewLoan) -> Result<(), &'static str> {
     if !l.amount.is_finite() || l.amount <= 0.0 || l.amount > 100_000_000.0 {
         return Err("invalid amount");
+    }
+    if !valid_date(l.date) || l.due_date.is_some_and(|d| !valid_date(d)) {
+        return Err("invalid date");
     }
     let n = l.person.trim().chars().count();
     if n == 0 || n > 40 {

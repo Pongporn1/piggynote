@@ -23,11 +23,29 @@ pub const FREE_NEURONS: f64 = 10_000.0;
 /// เผื่อไว้ 10% เพราะยอดเป็นค่าประมาณ — ถ้าปล่อยให้เกิน 10,000 Cloudflare เคยบล็อกต่อเกือบทั้งวันถัดไป
 pub const SOFT_CAP: f64 = 9_000.0;
 
+/// โควตาเรียก AI ต่อคน (กันบัญชีเดียวเผาโควตาทั้งระบบหรือถล่ม backup API)
+const USER_AI_PER_MIN: u32 = 15;
+const USER_AI_PER_DAY: u32 = 150;
+const USER_PUSH_TEST_PER_MIN: u32 = 5;
+const MAX_TRACKED_USERS: usize = 4096;
+
+#[derive(Default, Clone, Copy)]
+struct UserQuota {
+    minute: u64,
+    min_calls: u32,
+    day: u64,
+    day_calls: u32,
+}
+
 thread_local! {
-    /// Neurons ที่ใช้แล้วแต่ยังไม่ได้บันทึกลงฐานข้อมูล (worker ทำงานเธรดเดียว)
-    static PENDING: Cell<f64> = const { Cell::new(0.0) };
-    /// เจอ 4006 (โควตาหมด) ระหว่างคำขอนี้
-    static FULL: Cell<bool> = const { Cell::new(false) };
+    /// Neurons ที่ใช้แล้วแต่ยังไม่ได้บันทึกลงฐานข้อมูล: (วัน UTC, neurons) — กันยอดเมื่อวานปนวันใหม่ตอนข้ามเที่ยงคืน UTC
+    static PENDING: RefCell<Option<(String, f64)>> = const { RefCell::new(None) };
+    /// เจอ 3036 (โควตาหมดจริง) ระหว่างคำขอนี้: เก็บวัน UTC ที่เต็ม
+    static FULL: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// จำกัดความถี่การเรียก AI ต่อผู้ใช้ (นับรวมทั้ง Workers AI และตัวสำรอง)
+    static USER_AI_LIMIT: RefCell<std::collections::HashMap<String, UserQuota>> = RefCell::new(std::collections::HashMap::new());
+    /// จำกัดความถี่ /api/push/test ต่อผู้ใช้
+    static USER_PUSH_LIMIT: RefCell<std::collections::HashMap<String, (u64, u32)>> = RefCell::new(std::collections::HashMap::new());
     /// ลูกแก้วสำรองที่ตั้ง key ไว้ (เรียงตามลำดับที่จะลอง) — ตั้งจาก `init` ทุกคำขอ
     static BACKUPS: RefCell<Vec<(&'static Backup, String)>> = const { RefCell::new(Vec::new()) };
     /// Workers AI แจ้งว่าโควตาหมดเมื่อไหร่ (ms) → ข้ามไปใช้ตัวสำรองตรงๆ 30 นาที ไม่ต้องเสียเวลาโดนปฏิเสธซ้ำ
@@ -41,6 +59,88 @@ thread_local! {
     static PROBE: Cell<Option<(f64, bool)>> = const { Cell::new(None) };
     /// ตัวสำรองที่เพิ่งโดนจำกัด (429) → พักไว้ถึงเวลานี้ (ms) แล้วค่อยลองใหม่
     static COOL_UNTIL: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn check_user_limit_at(uid: &str, now_ms: u64) -> bool {
+    let minute = now_ms / 60_000;
+    let day = now_ms / 86_400_000;
+    USER_AI_LIMIT.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if map.len() >= MAX_TRACKED_USERS && !map.contains_key(uid) {
+            map.retain(|_, q| q.day == day);
+            if map.len() >= MAX_TRACKED_USERS {
+                map.clear();
+            }
+        }
+        let q = map.entry(uid.to_string()).or_default();
+        if q.minute != minute {
+            q.minute = minute;
+            q.min_calls = 0;
+        }
+        if q.day != day {
+            q.day = day;
+            q.day_calls = 0;
+        }
+        if q.min_calls >= USER_AI_PER_MIN || q.day_calls >= USER_AI_PER_DAY {
+            return false;
+        }
+        q.min_calls += 1;
+        q.day_calls += 1;
+        true
+    })
+}
+
+/// ตรวจโควต้าเรียก AI รายผู้ใช้ (15 ครั้ง/นาที และ 150 ครั้ง/วัน UTC)
+pub fn check_user_limit(uid: &str) -> bool {
+    check_user_limit_at(uid, Date::now().as_millis())
+}
+
+fn check_push_test_limit_at(uid: &str, now_ms: u64) -> bool {
+    let minute = now_ms / 60_000;
+    USER_PUSH_LIMIT.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if map.len() >= MAX_TRACKED_USERS && !map.contains_key(uid) {
+            map.retain(|_, (m, _)| *m == minute);
+            if map.len() >= MAX_TRACKED_USERS {
+                map.clear();
+            }
+        }
+        let entry = map.entry(uid.to_string()).or_insert((minute, 0));
+        if entry.0 != minute {
+            *entry = (minute, 0);
+        }
+        if entry.1 >= USER_PUSH_TEST_PER_MIN {
+            return false;
+        }
+        entry.1 += 1;
+        true
+    })
+}
+
+/// ตรวจความถี่การกดทดสอบแจ้งเตือนรายผู้ใช้ (สูงสุด 5 ครั้ง/นาที)
+pub fn check_push_test_limit(uid: &str) -> bool {
+    check_push_test_limit_at(uid, Date::now().as_millis())
+}
+
+fn add_pending(day: &str, delta: f64) {
+    if !(delta.is_finite() && delta > 0.0) {
+        return;
+    }
+    PENDING.with(|p| {
+        let mut cur = p.borrow_mut();
+        match cur.as_mut() {
+            Some((d, n)) if d == day => *n += delta,
+            Some((d, _)) if d.as_str() > day => {}
+            _ => *cur = Some((day.to_string(), delta)),
+        }
+    });
+}
+
+fn pending_for(day: &str) -> f64 {
+    PENDING.with(|p| match p.borrow().as_ref() {
+        Some((d, n)) if d == day => *n,
+        _ => 0.0,
+    })
 }
 
 /// ลูกแก้วสำรองหนึ่งเจ้า: ทุกเจ้าใช้ทางเข้าแบบ OpenAI-compatible (/chat/completions) เหมือนกัน
@@ -136,11 +236,11 @@ async fn used_today() -> Option<f64> {
             }
             let rows: Vec<Value> = serde_json::from_str(&body).ok()?;
             let n = rows.first().and_then(|r| r.get("neurons")).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0.0);
-            USED_CACHE.with(|c| *c.borrow_mut() = Some((today, now, n)));
+            USED_CACHE.with(|c| *c.borrow_mut() = Some((today.clone(), now, n)));
             n
         }
     };
-    Some(stored + PENDING.with(Cell::get))
+    Some(stored + pending_for(&today))
 }
 
 /// มีลูกแก้วสำรองพร้อมใช้อย่างน้อยหนึ่งเจ้าไหม
@@ -194,7 +294,7 @@ pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<
     let r: Result<Value> = ai.run(model, input.clone()).await;
     match &r {
         Ok(v) => {
-            PENDING.with(|p| p.set(p.get() + neurons(model, v)));
+            add_pending(&today_utc(), neurons(model, v));
             return r;
         }
         // 4006 / 3036 = ใช้โควตาฟรีรายวันหมดแล้ว (Cloudflare ใช้ทั้งสองรหัส)
@@ -203,7 +303,8 @@ pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<
             // 4006 ไม่มีในเอกสาร และวันที่ 17 พ.ย. เกิดทั้งที่ใช้ไป 0 แล้วหายเองกลางวัน (น่าจะเป็นเหตุขัดข้องฝั่ง Cloudflare)
             // → แค่พักไว้ 30 นาที ไม่ตั้งยอดเต็ม ไม่งั้นเพดาน 9,000 จะส่งทุกคำขอไปตัวสำรองยาวทั้งวัน
             if is_hard_quota(&e.to_string()) {
-                FULL.with(|f| f.set(true));
+                let day = today_utc();
+                FULL.with(|f| *f.borrow_mut() = Some(day));
             }
             CF_EMPTY_AT.with(|c| c.set(Some(Date::now().as_millis() as f64)));
         }
@@ -435,15 +536,30 @@ fn today_utc() -> String {
 
 /// บันทึกยอดที่ค้างไว้ลงฐานข้อมูล — เรียกท้ายทุกคำขอ (ไม่มีอะไรค้าง = ไม่ทำอะไร, ล้มเหลว = ไม่ทำให้คำตอบพัง)
 pub async fn flush(env: &Env) {
-    let n = PENDING.with(|p| p.replace(0.0));
-    let full = FULL.with(|f| f.replace(false));
+    let pending = PENDING.with(|p| p.borrow_mut().take());
+    let full_day = FULL.with(|f| f.borrow_mut().take());
+    let (day, n, full) = match (pending, full_day) {
+        (Some((d, n)), Some(fd)) if d == fd => (d, n, true),
+        (Some((d, n)), Some(fd)) => {
+            if fd > d {
+                FULL.with(|f| *f.borrow_mut() = Some(fd));
+                (d, n, false)
+            } else {
+                PENDING.with(|p| *p.borrow_mut() = Some((d, n)));
+                (fd, 0.0, true)
+            }
+        }
+        (Some((d, n)), None) => (d, n, false),
+        (None, Some(fd)) => (fd, 0.0, true),
+        (None, None) => return,
+    };
     if n <= 0.0 && !full {
         return;
     }
     let Some(service) = crate::cron::secret(env, "SUPABASE_SERVICE_ROLE_KEY") else { return };
     let Ok(s) = Supa::from_env(env) else { return };
     let body = serde_json::json!({
-        "p_day": today_utc(),
+        "p_day": day,
         "p_neurons": (n * 100.0).round() / 100.0,
         "p_floor": if full { FREE_NEURONS } else { 0.0 },
     });
@@ -451,9 +567,14 @@ pub async fn flush(env: &Env) {
     let ok = matches!(s.raw(Method::Post, &url, &service, &service, Some(body.to_string()), None).await, Ok((st, _)) if (200..300).contains(&st));
     if !ok {
         // เขียนไม่สำเร็จ (เช่น ยังไม่ได้รัน 006_ai_usage.sql) → คืนยอดไว้ลองใหม่คำขอหน้า
-        PENDING.with(|p| p.set(p.get() + n));
+        add_pending(&day, n);
         if full {
-            FULL.with(|f| f.set(true));
+            FULL.with(|f| {
+                let mut cur = f.borrow_mut();
+                if cur.is_none() {
+                    *cur = Some(day);
+                }
+            });
         }
         console_error!("ai usage not saved");
     }
@@ -528,14 +649,26 @@ async fn main_alive(ai: &Ai) -> bool {
 /// รูปทดสอบ 96×64: ครึ่งซ้ายสีแดง ครึ่งขวาสีน้ำเงิน
 const TEST_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAcUlEQVR42u3QQREAIBADsQMhFYNwlCAGG31kFexkvWSaOrlVP3sECBAgQIAAAQIkQIAAAQIECBAgAQIECBAgQIAAAUIACBAgQIAAAQIkQIAAAQIECBAgAQIECBAgQIAACRAgQIAAAQIECJAAAQIEqK4PexUCtiIP0q8AAAAASUVORK5CYII=";
 
+fn selftest_allowed(until: Option<&str>, now_ms: f64, secret: Option<&str>, provided: Option<&str>) -> bool {
+    let open = until.and_then(|v| v.parse::<f64>().ok()).is_some_and(|u| u.is_finite() && now_ms < u);
+    let authed = match (secret.map(str::trim).filter(|s| !s.is_empty()), provided) {
+        (Some(s), Some(p)) => crate::supa::constant_time_eq(s, p),
+        _ => false,
+    };
+    open && authed
+}
+
 /// GET /api/ai/selftest — ลองเรียก AI ทุกตัว (ข้อความ + รูป) แล้วรายงานผล
 /// เปิดใช้ได้เฉพาะช่วงที่ตั้งตัวแปร SELFTEST_UNTIL (เวลา ms) ไว้ตอน deploy และยังไม่ถึงเวลานั้น
-/// นอกช่วงนั้นตอบ 404 เหมือนไม่มีเส้นทางนี้ (กันคนอื่นเรียกมาเปลืองโควตา)
+/// พร้อมต้องแนบหัว X-Admin-Secret ให้ตรงกับ secret SELFTEST_SECRET (หรือ ADMIN_SECRET)
+/// นอกเงื่อนไขตอบ 404 เหมือนไม่มีเส้นทางนี้ (กันคนอื่นเรียกมาเปลืองโควตา)
 /// ผลลัพธ์มีแค่สถานะ เวลา และคำตอบสั้นๆ จากคำถามทดสอบตายตัว — ไม่มีข้อมูลผู้ใช้และไม่มี key
-pub async fn selftest(_req: Request, ctx: RouteContext<()>) -> Result<Response> {
+pub async fn selftest(req: Request, ctx: RouteContext<()>) -> Result<Response> {
     let now = Date::now().as_millis() as f64;
-    let open = ctx.env.var("SELFTEST_UNTIL").ok().and_then(|v| v.to_string().parse::<f64>().ok()).is_some_and(|until| now < until);
-    if !open {
+    let until = ctx.env.var("SELFTEST_UNTIL").ok().map(|v| v.to_string());
+    let secret = crate::cron::secret(&ctx.env, "SELFTEST_SECRET").or_else(|| crate::cron::secret(&ctx.env, "ADMIN_SECRET"));
+    let provided = req.headers().get("X-Admin-Secret").ok().flatten();
+    if !selftest_allowed(until.as_deref(), now, secret.as_deref(), provided.as_deref()) {
         return error(404, "not found");
     }
     let text_q = serde_json::json!({"messages": [{"role": "user", "content": "ตอบสั้นๆ เป็นภาษาไทยคำเดียว: 2+3 เท่ากับเท่าไร"}], "max_tokens": 60, "temperature": 0.0});
@@ -653,5 +786,49 @@ mod tests {
     fn missing_or_bad_usage_is_zero() {
         assert_eq!(neurons("x", &serde_json::json!({"response": "hi"})), 0.0);
         assert_eq!(neurons("x", &serde_json::json!({"usage": {"prompt_tokens": -5, "completion_tokens": "abc"}})), 0.0);
+    }
+
+    #[test]
+    fn enforces_per_user_ai_and_push_test_limits() {
+        let base_ms: u64 = 1_800_000_000_000;
+        let uid = "rate-limit-test-user-a";
+        for _ in 0..USER_AI_PER_MIN {
+            assert!(check_user_limit_at(uid, base_ms));
+        }
+        assert!(!check_user_limit_at(uid, base_ms));
+        // Next minute resets per-minute counter
+        assert!(check_user_limit_at(uid, base_ms + 60_000));
+        // Different user is unaffected
+        assert!(check_user_limit_at("rate-limit-test-user-b", base_ms));
+
+        let puid = "push-limit-test-user";
+        for _ in 0..USER_PUSH_TEST_PER_MIN {
+            assert!(check_push_test_limit_at(puid, base_ms));
+        }
+        assert!(!check_push_test_limit_at(puid, base_ms));
+        assert!(check_push_test_limit_at(puid, base_ms + 60_000));
+    }
+
+    #[test]
+    fn pending_is_scoped_by_utc_day() {
+        PENDING.with(|p| *p.borrow_mut() = None);
+        add_pending("2026-11-24", 12.5);
+        add_pending("2026-11-24", 7.5);
+        assert!((pending_for("2026-11-24") - 20.0).abs() < 1e-9);
+        assert_eq!(pending_for("2026-11-25"), 0.0);
+        // Rolling to a newer day replaces older pending; an older failed flush cannot clobber the newer day
+        add_pending("2026-11-25", 5.0);
+        add_pending("2026-11-24", 99.0);
+        assert!((pending_for("2026-11-25") - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn selftest_requires_both_window_and_secret() {
+        assert!(selftest_allowed(Some("2000"), 1000.0, Some("s3cr3t"), Some("s3cr3t")));
+        assert!(!selftest_allowed(Some("2000"), 1000.0, None, Some("s3cr3t")));
+        assert!(!selftest_allowed(Some("2000"), 1000.0, Some("s3cr3t"), None));
+        assert!(!selftest_allowed(Some("2000"), 1000.0, Some("s3cr3t"), Some("wrong")));
+        assert!(!selftest_allowed(Some("500"), 1000.0, Some("s3cr3t"), Some("s3cr3t")));
+        assert!(!selftest_allowed(None, 1000.0, Some("s3cr3t"), Some("s3cr3t")));
     }
 }

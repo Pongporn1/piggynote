@@ -41,13 +41,19 @@ impl Supa {
         Ok((status, text))
     }
 
-    /// ตรวจกับ Supabase ว่า token ยังใช้ได้จริง (ไม่ใช่แค่อ่าน JWT) — ใช้กับงานที่เปลือง เช่น AI
-    pub async fn verify_user(&self, token: &str) -> Result<bool> {
-        let (status, _) = self.raw(Method::Get, &format!("{}/auth/v1/user", self.url), &self.anon, token, None, None).await?;
+    /// ตรวจกับ Supabase ว่า token ยังใช้ได้จริง แล้วคืน user_id ที่ยืนยันแล้ว (None = หมดอายุ/ถูกเพิกถอน)
+    pub async fn verify_user_id(&self, token: &str) -> Result<Option<String>> {
+        let (status, body) = self.raw(Method::Get, &format!("{}/auth/v1/user", self.url), &self.anon, token, None, None).await?;
         match status {
-            200 => Ok(true),
+            200 => {
+                let id = serde_json::from_str::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("id")?.as_str().map(str::to_string))
+                    .or_else(|| piggy_core::jwt::claims(token).map(|c| c.sub));
+                Ok(id.filter(|s| !s.trim().is_empty()))
+            }
             // token หมดอายุ / การล็อกอินถูกปิดไปแล้ว → แอปจะต่ออายุ token หรือพาไปล็อกอินใหม่
-            401 | 403 => Ok(false),
+            401 | 403 => Ok(None),
             // Supabase ล่มหรือจำกัดความถี่ชั่วคราว: อย่าตอบ 401 (แอปจะคิดว่าต้องล็อกอินใหม่) → ตอบ 500 แทน
             _ => {
                 console_error!("auth check {status}");
@@ -55,13 +61,20 @@ impl Supa {
             }
         }
     }
+
+    /// ตรวจกับ Supabase ว่า token ยังใช้ได้จริง (ไม่ใช่แค่อ่าน JWT) — ใช้กับงานที่เปลือง เช่น AI
+    pub async fn verify_user(&self, token: &str) -> Result<bool> {
+        Ok(self.verify_user_id(token).await?.is_some())
+    }
 }
 
-/// ตอบกลับเป็น JSON และห้าม cache (ข้อมูลส่วนตัว)
+/// ตอบกลับเป็น JSON และห้าม cache (ข้อมูลส่วนตัว) + หัวข้อป้องกันความปลอดภัย
 pub fn json_response(status: u16, body: String) -> Result<Response> {
     let mut r = Response::ok(body)?.with_status(status);
     r.headers_mut().set("Content-Type", "application/json; charset=utf-8")?;
     r.headers_mut().set("Cache-Control", "no-store")?;
+    r.headers_mut().set("X-Content-Type-Options", "nosniff")?;
+    r.headers_mut().set("X-Frame-Options", "DENY")?;
     Ok(r)
 }
 
@@ -76,6 +89,71 @@ pub fn bearer(req: &Request) -> std::result::Result<String, Result<Response>> {
         Some(t) if !t.is_empty() => Ok(t.to_string()),
         _ => Err(error(401, "not signed in")),
     }
+}
+
+/// อ่าน body แบบจำกัดขนาดตั้งแต่ตอนสตรีม (กัน OOM จาก payload ใหญ่เกิน)
+pub async fn read_bytes(req: &mut Request, max: usize) -> std::result::Result<Vec<u8>, Result<Response>> {
+    use futures_util::StreamExt;
+    let mut bytes = Vec::new();
+    let mut stream = req.stream().map_err(Err)?;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(Err)?;
+        if bytes.len().saturating_add(chunk.len()) > max {
+            return Err(error(413, "payload too large"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// อ่าน JSON body แบบจำกัดขนาดก่อน parse
+pub async fn read_json<T: serde::de::DeserializeOwned>(req: &mut Request, max: usize) -> std::result::Result<T, Result<Response>> {
+    let bytes = read_bytes(req, max).await?;
+    serde_json::from_slice(&bytes).map_err(|_| error(400, "invalid JSON"))
+}
+
+/// ตรวจ data URL ของรูปอย่างเข้มงวด: รับเฉพาะ JPEG/PNG/WebP + ตรวจ magic bytes จริง (กัน SVG/HTML/ไฟล์ปลอม)
+pub fn valid_image_data_url(data_url: &str, max_len: usize) -> bool {
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
+    if data_url.len() > max_len {
+        return false;
+    }
+    let (kind, b64) = if let Some(rest) = data_url.strip_prefix("data:image/jpeg;base64,") {
+        ("jpeg", rest)
+    } else if let Some(rest) = data_url.strip_prefix("data:image/png;base64,") {
+        ("png", rest)
+    } else if let Some(rest) = data_url.strip_prefix("data:image/webp;base64,") {
+        ("webp", rest)
+    } else {
+        return false;
+    };
+    if b64.is_empty() {
+        return false;
+    }
+    let Ok(bytes) = B64.decode(b64) else { return false };
+    if bytes.len() < 16 || bytes.len() > max_len {
+        return false;
+    }
+    match kind {
+        "jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "png" => bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        "webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+/// เทียบความลับแบบ constant-time (กัน timing side-channel)
+pub fn constant_time_eq(a: &str, b: &str) -> bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    if ab.len() != bb.len() || ab.is_empty() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// ส่งต่อผลจาก Supabase: สำเร็จส่ง body เดิม, ผิดพลาดส่งข้อความสั้น (401 = token หมดอายุ)
@@ -99,4 +177,40 @@ pub fn first_row(body: &str) -> Result<String> {
 pub fn today_bangkok() -> chrono::NaiveDate {
     let ms = Date::now().as_millis() as i64 + 7 * 3600 * 1000;
     chrono::DateTime::from_timestamp_millis(ms).map(|d| d.date_naive()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
+
+    #[test]
+    fn validates_image_data_urls_strictly() {
+        let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        jpg.extend_from_slice(&[0u8; 32]);
+        assert!(valid_image_data_url(&format!("data:image/jpeg;base64,{}", B64.encode(&jpg)), 10_000));
+
+        let mut png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&[0u8; 32]);
+        assert!(valid_image_data_url(&format!("data:image/png;base64,{}", B64.encode(&png)), 10_000));
+
+        let mut webp = b"RIFF\x24\x00\x00\x00WEBP".to_vec();
+        webp.extend_from_slice(&[0u8; 32]);
+        assert!(valid_image_data_url(&format!("data:image/webp;base64,{}", B64.encode(&webp)), 10_000));
+
+        // Reject SVG, spoofed MIME, bad base64, and oversized payloads
+        assert!(!valid_image_data_url(&format!("data:image/svg+xml;base64,{}", B64.encode(b"<svg onload=alert(1)>")), 10_000));
+        assert!(!valid_image_data_url(&format!("data:image/jpeg;base64,{}", B64.encode(b"<svg onload=alert(1)>")), 10_000));
+        assert!(!valid_image_data_url("data:image/jpeg;base64,!!!not-base64!!!", 10_000));
+        assert!(!valid_image_data_url(&format!("data:image/jpeg;base64,{}", B64.encode(&jpg)), 10));
+    }
+
+    #[test]
+    fn constant_time_compare_works() {
+        assert!(constant_time_eq("secret-123", "secret-123"));
+        assert!(!constant_time_eq("secret-123", "secret-124"));
+        assert!(!constant_time_eq("secret-123", "secret-12"));
+        assert!(!constant_time_eq("", ""));
+    }
 }

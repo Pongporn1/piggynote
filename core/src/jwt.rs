@@ -16,14 +16,29 @@ pub struct Claims {
 }
 
 pub fn claims(token: &str) -> Option<Claims> {
-    let payload = token.split('.').nth(1)?;
-    // บาง library ใส่ '=' ต่อท้าย ตัดทิ้งก่อน decode
-    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let mut parts = token.split('.');
+    let (header, payload, sig) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || header.is_empty() || payload.is_empty() || sig.is_empty() {
+        return None;
+    }
+    // บาง library ใส่ '=' ต่อท้ายได้ไม่เกิน 2 ตัว ตัดทิ้งก่อน decode
+    let trimmed = payload.trim_end_matches('=');
+    if payload.len() - trimmed.len() > 2 {
+        return None;
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(trimmed).ok()?;
     let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let sub = v.get("sub")?.as_str()?.trim().to_string();
+    if sub.is_empty() {
+        return None;
+    }
+    let exp = v.get("exp").and_then(|e| {
+        e.as_i64().or_else(|| e.as_f64().filter(|f| f.is_finite() && *f >= 0.0 && *f <= i64::MAX as f64).map(|f| f.trunc() as i64))
+    });
     Some(Claims {
-        sub: v.get("sub")?.as_str()?.to_string(),
+        sub,
         email: v.get("email").and_then(|e| e.as_str()).map(String::from),
-        exp: v.get("exp").and_then(|e| e.as_i64()),
+        exp,
     })
 }
 
@@ -40,5 +55,22 @@ mod tests {
         assert_eq!(c.email.as_deref(), Some("a@b.co"));
         assert_eq!(c.exp, Some(99));
         assert!(claims("garbage").is_none());
+    }
+
+    #[test]
+    fn rejects_malformed_jwt_shapes() {
+        let payload = URL_SAFE_NO_PAD.encode(br#"{"sub":"abc-123","exp":1700000000.0}"#);
+        // 3 segments required, none empty
+        assert!(claims(&format!("xx.{payload}")).is_none());
+        assert!(claims(&format!("xx.{payload}.sig.extra")).is_none());
+        assert!(claims(&format!(".{payload}.sig")).is_none());
+        assert!(claims(&format!("xx.{payload}.")).is_none());
+        // Excessive '=' padding rejected
+        assert!(claims(&format!("xx.{payload}===.sig")).is_none());
+        // Float exp supported
+        assert_eq!(claims(&format!("xx.{payload}.sig")).unwrap().exp, Some(1_700_000_000));
+        // Empty sub rejected
+        let empty = URL_SAFE_NO_PAD.encode(br#"{"sub":"   "}"#);
+        assert!(claims(&format!("xx.{empty}.sig")).is_none());
     }
 }

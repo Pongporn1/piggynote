@@ -239,7 +239,7 @@ fn PushCard() -> impl IntoView {
     let busy = RwSignal::new(false);
     spawn_local(async move {
         status.set(Some(bridge::push_status().await));
-        key.set(Some(api::push_key().await.unwrap_or_default()));
+        key.set(Some(api::push_key(st).await.unwrap_or_default()));
     });
 
     let enable = move |_| {
@@ -434,8 +434,8 @@ fn QuickLinkCard() -> impl IntoView {
         <details class="card quick-link">
             <summary class="hand">{move || tr(st.lang.get(), "ลิงก์จดด่วน (สำหรับคำสั่งลัด iPhone)", "Quick-add link (for iPhone Shortcuts)")}</summary>
             <p class="muted small">{move || tr(st.lang.get(),
-                "ใส่จำนวนเงิน → เปิดลิงก์แล้วจดให้ทันที | ไม่ใส่ → เปิดหน้าจดพร้อมเลือกหมวดไว้ให้",
-                "With an amount it saves instantly; without, it opens the Add page with the category picked")}</p>
+                "เปิดลิงก์แล้วเติมหมวด (และจำนวนเงินถ้าใส่ไว้) ให้บนหน้าจด พร้อมแตะบันทึกทีเดียว",
+                "Opening the link prefills the Add page (category and optional amount) for one-tap saving")}</p>
             <div class="two-col">
                 <div>
                     <label>{move || tr(st.lang.get(), "หมวด", "Category")}</label>

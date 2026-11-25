@@ -173,15 +173,23 @@ Never invent a ref that is not in ALL_DATA. Expense category IDs: {}. Income cat
     )
 }
 
+fn find_ascii_ci(haystack: &str, needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.as_bytes().windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// ดึง `<actions>[...]</actions>` ออกจากคำตอบ → (ข้อความที่เหลือ, รายการที่อ่านได้)
 /// อ่านทีละชิ้น ชิ้นไหนผิดรูปแบบก็ข้ามไป ไม่ทำให้ทั้งก้อนพัง
 pub fn extract(text: &str) -> (String, Vec<Action>) {
-    let lower = text.to_lowercase();
-    let Some(start) = lower.find("<actions>") else { return (text.trim().to_string(), vec![]) };
-    let body_start = start + "<actions>".len();
-    let end = lower[body_start..].find("</actions>").map(|i| body_start + i);
+    const OPEN: &[u8] = b"<actions>";
+    const CLOSE: &[u8] = b"</actions>";
+    let Some(start) = find_ascii_ci(text, OPEN) else { return (text.trim().to_string(), vec![]) };
+    let body_start = start + OPEN.len();
+    let end = find_ascii_ci(&text[body_start..], CLOSE).map(|i| body_start + i);
     let body = &text[body_start..end.unwrap_or(text.len())];
-    let rest = format!("{}{}", &text[..start], end.map(|e| &text[e + "</actions>".len()..]).unwrap_or(""));
+    let rest = format!("{}{}", &text[..start], end.map(|e| &text[e + CLOSE.len()..]).unwrap_or(""));
     let json = body.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
     let items: Vec<serde_json::Value> = match serde_json::from_str::<serde_json::Value>(json) {
         Ok(serde_json::Value::Array(v)) => v,
@@ -193,10 +201,14 @@ pub fn extract(text: &str) -> (String, Vec<Action>) {
 }
 
 fn money(v: f64) -> Result<f64, &'static str> {
-    if v.is_finite() && v > 0.0 && v <= 10_000_000.0 { Ok((v * 100.0).round() / 100.0) } else { Err("amount") }
+    if !v.is_finite() || v <= 0.0 || v > 10_000_000.0 {
+        return Err("amount");
+    }
+    let rounded = (v * 100.0).round() / 100.0;
+    if rounded >= 0.01 { Ok(rounded) } else { Err("amount") }
 }
 fn name(s: &str) -> Result<String, &'static str> {
-    let t: String = s.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+    let t: String = s.trim().chars().filter(|c| !c.is_control()).take(40).collect();
     if t.is_empty() { Err("name") } else { Ok(t) }
 }
 fn note(s: Option<String>) -> Option<String> {
@@ -205,12 +217,26 @@ fn note(s: Option<String>) -> Option<String> {
 fn cat(kind: Kind, id: &str) -> String {
     category::find_or_other(kind, id.trim()).id.to_string()
 }
+fn edit_cat(kind: Option<Kind>, c: Option<String>) -> Result<Option<String>, &'static str> {
+    let Some(raw) = c.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "null") else {
+        return Ok(None);
+    };
+    let valid = match kind {
+        Some(k) => category::find(k, &raw).is_some(),
+        None => category::find(Kind::Expense, &raw).is_some() || category::find(Kind::Income, &raw).is_some(),
+    };
+    if valid { Ok(Some(raw)) } else { Err("category") }
+}
 fn day_in(d: NaiveDate, today: NaiveDate, past: i64, future: i64) -> Result<NaiveDate, &'static str> {
-    if d >= today - Duration::days(past) && d <= today + Duration::days(future) { Ok(d) } else { Err("date") }
+    if d >= today - Duration::days(past) && d <= today + Duration::days(future) && crate::model::valid_date(d) {
+        Ok(d)
+    } else {
+        Err("date")
+    }
 }
 
 /// ตรวจและจัดรูปให้ปลอดภัย: ยอดต้องเป็นบวกไม่เกิน 10 ล้าน หมวดต้องมีจริง (ไม่งั้น = อื่นๆ)
-/// วันที่ต้องไม่ไกลเกินเหตุ ชื่อสั้นไม่เกิน 60 ตัวอักษร — ไม่ผ่าน = Err (ทิ้งรายการนั้น)
+/// วันที่ต้องไม่ไกลเกินเหตุ ชื่อสั้นไม่เกิน 40 ตัวอักษร — ไม่ผ่าน = Err (ทิ้งรายการนั้น)
 pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
     Ok(match a {
         Action::AddTx { kind, amount, category, note: n, date } => Action::AddTx {
@@ -222,11 +248,12 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
         },
         Action::EditLastTx { amount, category, note: n } => {
             let amount = amount.map(money).transpose()?;
+            let category = edit_cat(None, category)?;
             let n = note(n);
             if amount.is_none() && category.is_none() && n.is_none() {
                 return Err("nothing to change");
             }
-            Action::EditLastTx { amount, category: category.map(|c| c.trim().to_string()), note: n }
+            Action::EditLastTx { amount, category, note: n }
         }
         Action::DeleteLastTx => Action::DeleteLastTx,
         Action::SetDailyBudget { amount } => Action::SetDailyBudget { amount: amount.map(money).transpose()? },
@@ -289,7 +316,7 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
             let target = reference(&target)?;
             let amount = amount.map(money).transpose()?;
             let date = date.map(|d| day_in(d, today, 3660, 0)).transpose()?;
-            let category = category.map(|c| c.trim().to_string()).filter(|c| !c.is_empty() && c != "null");
+            let category = edit_cat(kind, category)?;
             let n = note(n);
             if kind.is_none() && amount.is_none() && category.is_none() && n.is_none() && date.is_none() {
                 return Err("nothing to change");
@@ -361,17 +388,22 @@ impl Action {
 }
 
 fn baht(v: f64) -> String {
-    let whole = v.trunc() as i64;
-    let s = whole.abs().to_string();
+    if !v.is_finite() {
+        return "฿0".into();
+    }
+    let neg = v < 0.0;
+    let cents = (v.abs() * 100.0).round().min(u64::MAX as f64) as u64;
+    let whole = cents / 100;
+    let frac = cents % 100;
+    let s = whole.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
     }
-    let frac = ((v.abs() - v.abs().trunc()) * 100.0).round() as i64;
-    format!("฿{}{}{}", if v < 0.0 { "-" } else { "" }, out, if frac > 0 { format!(".{frac:02}") } else { String::new() })
+    format!("฿{}{}{}", if neg && cents > 0 { "-" } else { "" }, out, if frac > 0 { format!(".{frac:02}") } else { String::new() })
 }
 
 fn date_th(d: NaiveDate) -> String {

@@ -308,6 +308,12 @@ pub fn mark_synced() {
     SYNCED.with(|s| s.set(true));
 }
 
+/// รีเซ็ตสถานะซิงก์ (เรียกตอนออกจากระบบ / สลับบัญชี / ล้างข้อมูล)
+pub fn reset() {
+    SYNCED.with(|s| s.set(false));
+    RUNNING.with(|r| r.set(false));
+}
+
 /// จดของประจำที่ผู้ใช้อนุญาตไว้ ถ้าถึงเวลาแล้ววันนี้ยังไม่ได้จด (เรียกทุกนาทีจากนาฬิกาแอป)
 pub fn run_autos(st: AppState) {
     if !SYNCED.with(|s| s.get()) || RUNNING.with(|r| r.get()) {

@@ -88,8 +88,8 @@ pub fn ScanPage() -> impl IntoView {
                     st.notify(tr(st.lang.get_untracked(), "เปิดรูปนี้ไม่ได้", "Couldn't open an image"));
                     continue;
                 };
-                let key = next_key.get_value();
-                next_key.set_value(key + 1);
+                let Some(key) = next_key.try_get_value() else { return };
+                next_key.try_set_value(key + 1);
                 let it = Item {
                     key,
                     thumb,
@@ -100,32 +100,36 @@ pub fn ScanPage() -> impl IntoView {
                     date: RwSignal::new(today.clone()),
                     include: RwSignal::new(true),
                 };
-                items.update(|v| v.push(it.clone()));
+                if items.try_update(|v| v.push(it.clone())).is_none() {
+                    return;
+                }
                 queue.push((it, full));
             }
             for (it, full) in queue {
-                it.status.set(Status::Reading);
+                if it.status.try_set(Status::Reading).is_none() {
+                    return;
+                }
                 match api::scan_receipt(st, full).await {
                     Ok(g) => {
-                        if let Some(m) = g.merchant { it.merchant.set(m); }
-                        if let Some(t) = g.total { it.amount.set(format!("{t}")); }
-                        if let Some(c) = g.category { it.category.set(c); }
-                        if let Some(d) = g.date { it.date.set(d.format("%Y-%m-%d").to_string()); }
-                        it.include.set(g.total.is_some());
-                        it.status.set(if g.total.is_some() { Status::Done } else { Status::Failed });
+                        if let Some(m) = g.merchant { it.merchant.try_set(m); }
+                        if let Some(t) = g.total { it.amount.try_set(format!("{t}")); }
+                        if let Some(c) = g.category { it.category.try_set(c); }
+                        if let Some(d) = g.date { it.date.try_set(d.format("%Y-%m-%d").to_string()); }
+                        it.include.try_set(g.total.is_some());
+                        it.status.try_set(if g.total.is_some() { Status::Done } else { Status::Failed });
                     }
                     Err(e) => {
-                        it.status.set(Status::Failed);
+                        it.status.try_set(Status::Failed);
                         st.notify(e);
                     }
                 }
                 // `full` (รูปขนาดใหญ่) หมดขอบเขตตรงนี้ → ถูกลบออกจากหน่วยความจำ
             }
-            busy.set(false);
+            busy.try_set(false);
         });
     };
 
-    let clear = move || items.set(Vec::new());
+    let clear = move || { items.try_set(Vec::new()); };
 
     let save_all = move |_| {
         let l = st.lang.get_untracked();
@@ -134,42 +138,60 @@ pub fn ScanPage() -> impl IntoView {
             if !it.include.get_untracked() {
                 continue;
             }
-            let Some(a) = parse_money(&it.amount.get_untracked()).filter(|a| *a > 0.0) else { continue };
+            let Some(a) = parse_money(&it.amount.get_untracked()).filter(|a| a.is_finite() && *a > 0.0 && *a <= 10_000_000.0) else { continue };
             let date = NaiveDate::parse_from_str(&it.date.get_untracked(), "%Y-%m-%d").unwrap_or_else(|_| i18n::today());
             let note: String = it.merchant.get_untracked().trim().chars().take(80).collect();
-            txs.push(NewTx { kind: Kind::Expense, amount: a, category: it.category.get_untracked(), note: Some(note).filter(|n| !n.is_empty()), date });
+            txs.push((it.key, NewTx { kind: Kind::Expense, amount: a, category: it.category.get_untracked(), note: Some(note).filter(|n| !n.is_empty()), date }));
         }
         if txs.is_empty() {
             st.notify(tr(l, "ยังไม่มีใบไหนที่มียอดเงิน", "No receipts with an amount yet"));
             return;
         }
+        let total_to_save = txs.len();
         let was_over = super::snapshot(st).over_today();
         saving.set(true);
         spawn_local(async move {
-            let mut ok = 0;
-            for tx in txs {
+            let mut saved_keys = Vec::new();
+            let mut failed = 0usize;
+            for (k, tx) in txs {
                 match api::add_tx(st, &tx).await {
                     Ok(saved) => {
                         st.txs.update(|v| {
                             v.push(saved);
                             v.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
                         });
-                        ok += 1;
+                        saved_keys.push(k);
                     }
-                    Err(e) => st.notify(e),
+                    Err(e) => {
+                        failed += 1;
+                        st.notify(e);
+                    }
                 }
             }
-            st.persist_cache();
-            saving.set(false);
-            clear(); // ล้างรูปย่อทั้งหมดทิ้ง
-            st.tab.set(Tab::Home);
-            let snap = super::snapshot(st);
-            if snap.over_today() && !was_over {
-                st.modal.set(Some(Modal::Overspend(snap.advice)));
-            } else {
+            let ok = saved_keys.len();
+            if ok > 0 {
+                st.persist_cache();
+            }
+            saving.try_set(false);
+            if failed == 0 && ok == total_to_save {
+                clear(); // บันทึกครบแล้ว → ล้างรูปย่อทั้งหมดทิ้ง
+                st.tab.set(Tab::Home);
+                let snap = super::snapshot(st);
+                if snap.over_today() && !was_over {
+                    st.modal.set(Some(Modal::Overspend(snap.advice)));
+                } else {
+                    let msg = match st.lang.get_untracked() {
+                        i18n::Lang::Th => format!("จดจากใบเสร็จแล้ว {ok} รายการ · ลบรูปทิ้งแล้ว"),
+                        i18n::Lang::En => format!("Saved {ok} receipts · photos discarded"),
+                    };
+                    st.notify(msg);
+                }
+            } else if ok > 0 {
+                // ลบเฉพาะใบที่บันทึกสำเร็จ เก็บใบที่ล้มเหลวไว้ให้ผู้ใช้ลองใหม่ได้
+                items.try_update(|v| v.retain(|it| !saved_keys.contains(&it.key)));
                 let msg = match st.lang.get_untracked() {
-                    i18n::Lang::Th => format!("จดจากใบเสร็จแล้ว {ok} รายการ · ลบรูปทิ้งแล้ว"),
-                    i18n::Lang::En => format!("Saved {ok} receipts · photos discarded"),
+                    i18n::Lang::Th => format!("บันทึกได้ {ok} รายการ · ค้าง {failed} รายการที่ส่งไม่สำเร็จ ลองกดบันทึกอีกครั้ง"),
+                    i18n::Lang::En => format!("Saved {ok} receipts · {failed} failed — please retry"),
                 };
                 st.notify(msg);
             }

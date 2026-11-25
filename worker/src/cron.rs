@@ -38,9 +38,23 @@ pub fn secret(env: &Env, name: &str) -> Option<String> {
 
 pub async fn run(env: &Env) -> Result<()> {
     // ปลุกฐานข้อมูลวันละครั้ง: Supabase แบบฟรีจะพักโปรเจกต์ที่ไม่มีใครเรียกนานๆ
-    // (ใช้ anon key อ่านตารางเปล่าๆ — RLS คืนผลว่าง ไม่เห็นข้อมูลใคร)
+    // ส่งเฉพาะ apikey (ไม่ส่ง sb_publishable_* เป็น Authorization: Bearer ซึ่ง PostgREST ตอบ 401)
     if let Ok(s) = Supa::from_env(env) {
-        let _ = s.rest(Method::Get, "profiles?select=user_id&limit=1", &s.anon, None, None).await;
+        let url = format!("{}/rest/v1/profiles?select=user_id&limit=1", s.url);
+        let headers = Headers::new();
+        if headers.set("apikey", &s.anon).is_ok() {
+            let mut init = RequestInit::new();
+            init.with_method(Method::Get).with_headers(headers);
+            if let Ok(req) = Request::new_with_init(&url, &init) {
+                match Fetch::Request(req).send().await {
+                    Ok(r) if !(200..300).contains(&r.status_code()) => {
+                        console_error!("keepalive status {}", r.status_code());
+                    }
+                    Err(e) => console_error!("keepalive error: {e}"),
+                    _ => {}
+                }
+            }
+        }
     }
     let (Some(service), Some(resend), Some(from)) =
         (secret(env, "SUPABASE_SERVICE_ROLE_KEY"), secret(env, "RESEND_API_KEY"), secret(env, "MAIL_FROM"))
@@ -95,9 +109,12 @@ pub async fn run(env: &Env) -> Result<()> {
         }
         let th = p.and_then(|p| p.lang.as_deref()) != Some("en");
         // อีเมลอยู่ในระบบ Auth ไม่ได้อยู่ในตาราง → ใช้ admin API
-        let (st, ubody) = supa
+        let Ok((st, ubody)) = supa
             .raw(Method::Get, &format!("{}/auth/v1/admin/users/{user_id}", supa.url), &service, &service, None, None)
-            .await?;
+            .await
+        else {
+            continue;
+        };
         let email = serde_json::from_str::<serde_json::Value>(&ubody)
             .ok()
             .and_then(|v| v.get("email")?.as_str().map(String::from));
@@ -105,18 +122,22 @@ pub async fn run(env: &Env) -> Result<()> {
 
         let name = p.and_then(|p| p.nickname.clone()).unwrap_or_default();
         let (subject, html) = build_email(th, &name, &loans, today);
-        if send_email(&resend, &from, &email, &subject, &html).await? {
-            let ids: Vec<&str> = loans.iter().map(|l| l.id.as_str()).collect();
-            let _ = supa
-                .raw(
-                    Method::Patch,
-                    &format!("{}/rest/v1/loans?id=in.({})", supa.url, ids.join(",")),
-                    &service,
-                    &service,
-                    Some(serde_json::json!({ "reminded_on": today }).to_string()),
-                    None,
-                )
-                .await?;
+        match send_email(&resend, &from, &email, &subject, &html).await {
+            Ok(true) => {
+                let ids: Vec<&str> = loans.iter().map(|l| l.id.as_str()).collect();
+                let _ = supa
+                    .raw(
+                        Method::Patch,
+                        &format!("{}/rest/v1/loans?id=in.({})", supa.url, ids.join(",")),
+                        &service,
+                        &service,
+                        Some(serde_json::json!({ "reminded_on": today }).to_string()),
+                        None,
+                    )
+                    .await;
+            }
+            Ok(false) => {}
+            Err(e) => console_error!("send_email failed for {user_id}: {e}"),
         }
     }
     Ok(())
@@ -284,8 +305,10 @@ pub async fn smart_push(env: &Env) -> Result<()> {
     let v = crate::push::vapid(&supa, &service).await?;
     for sub in subs {
         let Some(msg) = sub.user_id.as_ref().and_then(|u| message.get(u)) else { continue };
-        if crate::push::send(&v, &sub, msg).await? == crate::push::Sent::Gone {
-            crate::push::forget(&supa, &service, &sub.endpoint).await;
+        match crate::push::send(&v, &sub, msg).await {
+            Ok(crate::push::Sent::Gone) => crate::push::forget(&supa, &service, &sub.endpoint).await,
+            Ok(_) => {}
+            Err(e) => console_error!("smart_push send failed: {e}"),
         }
     }
     Ok(())

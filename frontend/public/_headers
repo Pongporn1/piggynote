@@ -1,4 +1,13 @@
 # Cloudflare Workers static assets: custom response headers
+# หัวข้อป้องกันความปลอดภัยสำหรับทุกหน้า/ไฟล์ (CSP, Clickjacking, MIME sniffing, HSTS)
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co https://fonts.googleapis.com https://fonts.gstatic.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: geolocation=(), microphone=(), payment=(), usb=()
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+
 # ไฟล์ที่ชื่อมี hash (Trunk ใส่ให้ทุก build) ไม่มีวันเปลี่ยนเนื้อหา → ให้เบราว์เซอร์เก็บได้ 1 ปีโดยไม่ต้องถามเซิร์ฟเวอร์อีก
 # ห้ามใส่ index.html และ sw.js ตรงนี้ (ต้องเช็กของใหม่ทุกครั้ง ไม่งั้นผู้ใช้ไม่ได้เวอร์ชันใหม่)
 /piggy-frontend-*

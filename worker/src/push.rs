@@ -49,12 +49,59 @@ fn raw_public(pk: &PublicKey) -> Vec<u8> {
     pk.to_encoded_point(false).as_bytes().to_vec()
 }
 
+/// ตรวจว่า endpoint เป็นผู้ให้บริการ Web Push จริงเท่านั้น (กัน SSRF ไปปลายทางอื่นหรือเครือข่ายภายใน)
+pub fn valid_endpoint(endpoint: &str) -> bool {
+    if endpoint.len() > 900 || !endpoint.starts_with("https://") {
+        return false;
+    }
+    let Ok(url) = Url::parse(endpoint) else { return false };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else { return false };
+    let host = host.to_ascii_lowercase();
+    // ห้าม IP literal หรือ hostname แปลกๆ
+    if host.parse::<std::net::IpAddr>().is_ok() || host.starts_with('[') || host.ends_with('.') {
+        return false;
+    }
+    const EXACT: &[&str] = &[
+        "fcm.googleapis.com",
+        "android.googleapis.com",
+        "updates.push.services.mozilla.com",
+        "web.push.apple.com",
+        "push.api.opera.com",
+    ];
+    const SUFFIXES: &[&str] = &[
+        ".push.apple.com",
+        ".push.services.mozilla.com",
+        ".notify.windows.com",
+        ".push.samsungosp.com",
+    ];
+    EXACT.contains(&host.as_str()) || SUFFIXES.iter().any(|s| host.ends_with(s) && host.len() > s.len())
+}
+
+/// ตรวจว่ากุญแจ p256dh (จุด P-256) และ auth (16 ไบต์) ถูกต้องจริงก่อนบันทึก
+pub fn valid_keys(p256dh: &str, auth: &str) -> bool {
+    if p256dh.len() > 150 || auth.len() > 60 {
+        return false;
+    }
+    let Ok(pub_bytes) = B64.decode(p256dh.trim_end_matches('=')) else { return false };
+    let Ok(auth_bytes) = B64.decode(auth.trim_end_matches('=')) else { return false };
+    auth_bytes.len() == 16 && PublicKey::from_sec1_bytes(&pub_bytes).is_ok()
+}
+
 // ───────────────────────── กุญแจ VAPID ─────────────────────────
 
+#[derive(Clone)]
 pub struct Vapid {
     key: SigningKey,
     /// public key แบบ base64url — หน้าเว็บต้องใช้ตอนลงทะเบียน
     pub public_b64: String,
+}
+
+thread_local! {
+    /// แคชกุญแจ VAPID ใน isolate (สร้างครั้งเดียวไม่เปลี่ยน — ลดการยิง service role ไป Supabase ซ้ำๆ)
+    static VAPID_CACHE: std::cell::RefCell<Option<Vapid>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Vapid {
@@ -67,7 +114,7 @@ impl Vapid {
     fn header(&self, endpoint: &str, now_s: u64) -> Option<String> {
         let aud = Url::parse(endpoint).ok()?.origin().ascii_serialization();
         let head = B64.encode(br#"{"typ":"JWT","alg":"ES256"}"#);
-        let claims = serde_json::json!({ "aud": aud, "exp": now_s + 12 * 3600, "sub": "mailto:piggynote@example.com" });
+        let claims = serde_json::json!({ "aud": aud, "exp": now_s + 12 * 3600, "sub": "mailto:noreply@piggynote.app" });
         let body = B64.encode(claims.to_string());
         let signing_input = format!("{head}.{body}");
         // ES256 = ECDSA P-256 + SHA-256; ลายเซ็นแบบ r||s 64 ไบต์ (ไม่ใช่ DER)
@@ -79,6 +126,9 @@ impl Vapid {
 /// อ่านกุญแจจากตาราง app_keys — ถ้ายังไม่มี สร้างใหม่แล้วบันทึก
 /// (ถ้าสองคำขอสร้างพร้อมกัน ใช้ ignore-duplicates แล้วอ่านซ้ำ → ทุกคนได้กุญแจตัวเดียวกัน)
 pub async fn vapid(supa: &Supa, service: &str) -> Result<Vapid> {
+    if let Some(cached) = VAPID_CACHE.with(|c| c.borrow().clone()) {
+        return Ok(cached);
+    }
     let url = format!("{}/rest/v1/app_keys?select=value&name=eq.vapid_private", supa.url);
     for _ in 0..2 {
         let (st, body) = supa.raw(Method::Get, &url, service, service, None, None).await?;
@@ -89,7 +139,9 @@ pub async fn vapid(supa: &Supa, service: &str) -> Result<Vapid> {
         if let Some(v) = rows.first().and_then(|r| r.get("value")?.as_str().map(String::from)) {
             let bytes = B64.decode(v).map_err(|e| Error::RustError(e.to_string()))?;
             let sk = SecretKey::from_slice(&bytes).map_err(|e| Error::RustError(e.to_string()))?;
-            return Ok(Vapid::from_secret(&sk));
+            let vapid = Vapid::from_secret(&sk);
+            VAPID_CACHE.with(|c| *c.borrow_mut() = Some(vapid.clone()));
+            return Ok(vapid);
         }
         let fresh = B64.encode(random_secret().to_bytes());
         supa.raw(
@@ -158,9 +210,12 @@ pub enum Sent {
     Failed,
 }
 
-/// ส่งข้อความ JSON {title, body, url} ไปยังเครื่องหนึ่ง
+/// ส่งข้อความ JSON {title, body, url} ไปยังเครื่องหนึ่ง (มี timeout 8 วินาที และไม่บัฟเฟอร์ body ไม่จำกัด)
 pub async fn send(v: &Vapid, sub: &Sub, payload: &serde_json::Value) -> Result<Sent> {
-    let now_s = (Date::now().as_millis() / 1000) as u64;
+    if !valid_endpoint(&sub.endpoint) {
+        return Ok(Sent::Gone);
+    }
+    let now_s = Date::now().as_millis() / 1000;
     let (Some(auth), Some(body)) =
         (v.header(&sub.endpoint, now_s), encrypt(payload.to_string().as_bytes(), &sub.p256dh, &sub.auth))
     else {
@@ -177,12 +232,25 @@ pub async fn send(v: &Vapid, sub: &Sub, payload: &serde_json::Value) -> Result<S
         .with_headers(headers)
         .with_body(Some(js_sys::Uint8Array::from(body.as_slice()).into()));
     let req = Request::new_with_init(&sub.endpoint, &init)?;
-    let mut resp = Fetch::Request(req).send().await?;
+    let fetch = Fetch::Request(req);
+    let send = Box::pin(fetch.send());
+    let limit = Box::pin(Delay::from(std::time::Duration::from_secs(8)));
+    let resp = match futures_util::future::select(send, limit).await {
+        futures_util::future::Either::Left((Ok(r), _)) => r,
+        futures_util::future::Either::Left((Err(e), _)) => {
+            console_error!("push network error: {e}");
+            return Ok(Sent::Failed);
+        }
+        futures_util::future::Either::Right(_) => {
+            console_error!("push timeout");
+            return Ok(Sent::Failed);
+        }
+    };
     Ok(match resp.status_code() {
         200..=299 => Sent::Ok,
         404 | 410 => Sent::Gone,
         s => {
-            console_error!("push {s}: {}", resp.text().await.unwrap_or_default());
+            console_error!("push status {s}");
             Sent::Failed
         }
     })
@@ -197,7 +265,7 @@ pub async fn forget(supa: &Supa, service: &str, endpoint: &str) {
 fn items(th: bool, missing: &[piggy_core::routine::Habit]) -> String {
     missing
         .iter()
-        .map(|h| if th { format!("{} ฿{}", h.note, h.amount.round()) } else { format!("{} ฿{}", h.note, h.amount.round()) })
+        .map(|h| format!("{} ฿{}", h.note, h.amount.round()))
         .collect::<Vec<_>>()
         .join(if th { " กับ " } else { " and " })
 }
@@ -284,5 +352,33 @@ mod tests {
         let sig = Signature::from_slice(&B64.decode(parts[2]).unwrap()).unwrap();
         v.key.verifying_key().verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig).unwrap();
         assert!(h.ends_with(&v.public_b64));
+    }
+
+    #[test]
+    fn endpoint_allowlist_blocks_ssrf() {
+        assert!(valid_endpoint("https://fcm.googleapis.com/fcm/send/abc"));
+        assert!(valid_endpoint("https://web.push.apple.com/QABCD"));
+        assert!(valid_endpoint("https://updates.push.services.mozilla.com/wpush/v2/abc"));
+        assert!(valid_endpoint("https://sg2p.notify.windows.com/w/?token=xyz"));
+
+        // Block arbitrary hosts, HTTP, IPs, credentials, custom ports, subdomain spoofing
+        assert!(!valid_endpoint("http://fcm.googleapis.com/fcm/send/abc"));
+        assert!(!valid_endpoint("https://evil.example.com/hook"));
+        assert!(!valid_endpoint("https://169.254.169.254/latest/meta-data"));
+        assert!(!valid_endpoint("https://127.0.0.1/admin"));
+        assert!(!valid_endpoint("https://fcm.googleapis.com.evil.com/x"));
+        assert!(!valid_endpoint("https://user@fcm.googleapis.com/x"));
+        assert!(!valid_endpoint("https://fcm.googleapis.com:8443/x"));
+        assert!(!valid_endpoint("https://notify.windows.com/x"));
+    }
+
+    #[test]
+    fn validates_push_crypto_keys() {
+        let ua = random_secret();
+        let pub_b64 = B64.encode(raw_public(&ua.public_key()));
+        let auth_b64 = B64.encode([9u8; 16]);
+        assert!(valid_keys(&pub_b64, &auth_b64));
+        assert!(!valid_keys("not-a-key", &auth_b64));
+        assert!(!valid_keys(&pub_b64, &B64.encode([9u8; 8])));
     }
 }

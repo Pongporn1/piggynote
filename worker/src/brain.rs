@@ -199,9 +199,12 @@ pub async fn refresh(mut req: Request, ctx: RouteContext<()>) -> Result<Response
     let Some(uid) = jwt::claims(&token).map(|c| c.sub).filter(|s| piggy_core::is_uuid(s)) else {
         return error(401, "bad token");
     };
+    if !crate::usage::check_user_limit(&uid) {
+        return error(429, "too many requests");
+    }
     let server_today = today_bangkok();
     // เชื่อวันที่จากเครื่องผู้ใช้เฉพาะเมื่อห่างจากเวลาเซิร์ฟเวอร์ไม่เกิน 1 วัน
-    let today = match req.json::<RefreshRequest>().await {
+    let today = match crate::supa::read_json::<RefreshRequest>(&mut req, 1024).await {
         Ok(b) if (b.today - server_today).num_days().abs() <= 1 => b.today,
         _ => server_today,
     };
@@ -266,8 +269,10 @@ pub async fn weekly_all(env: &Env) -> Result<()> {
         } else {
             serde_json::json!({ "title": "Your weekly Piggy Brain recap is ready 🐷", "body": "See where last week went and what to watch this week.", "url": "/?tab=stats" })
         };
-        if crate::push::send(&v, &sub, &msg).await? == crate::push::Sent::Gone {
-            crate::push::forget(&supa, &service, &sub.endpoint).await;
+        match crate::push::send(&v, &sub, &msg).await {
+            Ok(crate::push::Sent::Gone) => crate::push::forget(&supa, &service, &sub.endpoint).await,
+            Err(e) => console_error!("brain weekly push error: {e}"),
+            _ => {}
         }
     }
     Ok(())

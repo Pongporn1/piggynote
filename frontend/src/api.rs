@@ -1,18 +1,22 @@
-//! คุยกับ Worker (/api/*) และ Supabase Auth (ล็อกอิน Google)
+//! คุยกับ Worker (/api/*) และ Supabase Auth (ล็อกอิน Google แบบ PKCE)
 //!
-//! ขั้นตอนล็อกอิน:
-//! 1. กดปุ่ม → ไปที่ {SUPABASE}/auth/v1/authorize?provider=google
-//! 2. Google ถามบัญชี → Supabase ส่งกลับมาที่หน้าเว็บเรา พร้อม #access_token=...&refresh_token=...
-//! 3. เราเก็บ token ไว้ใน localStorage แล้วแนบไปกับทุกคำขอ API
+//! ขั้นตอนล็อกอิน (OAuth 2.0 Authorization Code + PKCE S256):
+//! 1. กดปุ่ม → สร้าง code_verifier (เก็บชั่วคราวใน sessionStorage) + code_challenge (SHA-256)
+//!    แล้วไปที่ {SUPABASE}/auth/v1/authorize?provider=google&code_challenge=...&code_challenge_method=s256
+//! 2. Google ถามบัญชี → Supabase ส่งกลับมาที่หน้าเว็บเรา พร้อม ?code=...
+//! 3. นำ code + code_verifier ไปแลก token ที่ /auth/v1/token?grant_type=pkce (กัน Login CSRF / Session Fixation)
 //! 4. access_token หมดอายุทุก ~1 ชม. → ใช้ refresh_token ขอใหม่อัตโนมัติ
 
 use crate::state::{AppState, Phase};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use gloo_net::http::{Request, RequestBuilder};
-use gloo_storage::{LocalStorage, Storage};
+use gloo_storage::{LocalStorage, SessionStorage, Storage};
 use leptos::prelude::*;
 use piggy_core::model::{LoanUpdate, ReceiptGuess};
 use piggy_core::{Loan, NewLoan, NewRecurring, NewTx, Profile, Recurring, Tx};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 const SESSION_KEY: &str = "piggynote.session";
 const CACHE_KEY: &str = "piggynote.cache";
@@ -22,6 +26,15 @@ const BRAIN_KEY: &str = "piggynote.brain";
 const AVATAR_KEY: &str = "piggynote.avatar";
 /// สัปดาห์ที่ขอให้เซิร์ฟเวอร์สรุปล่าสุด + เวลาที่ขอ (กันขอซ้ำทุกครั้งที่เปิดแอปตอน AI ล่ม)
 const BRAIN_ASKED_KEY: &str = "piggynote.brain_asked";
+/// PKCE verifier ชั่วคราวสำหรับรอบล็อกอินปัจจุบัน (เก็บใน sessionStorage, ใช้ครั้งเดียวแล้วลบ, หมดอายุใน 10 นาที)
+const PKCE_KEY: &str = "piggynote.pkce";
+const PKCE_TTL_MS: f64 = 10.0 * 60_000.0;
+
+#[derive(Deserialize, Serialize)]
+struct PkceState {
+    verifier: String,
+    expires_at: f64,
+}
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Config {
@@ -53,6 +66,50 @@ fn now_ms() -> f64 {
     js_sys::Date::now()
 }
 
+/// คำนวณ PKCE S256 code_challenge = BASE64URL(SHA256(verifier)) ตาม RFC 7636
+fn pkce_challenge(verifier: &str) -> String {
+    let digest = Sha256::digest(verifier.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest)
+}
+
+/// สร้างคู่ (code_verifier, code_challenge) แบบสุ่ม 256-bit
+fn pkce_pair() -> Option<(String, String)> {
+    let mut raw = [0u8; 32];
+    getrandom::getrandom(&mut raw).ok()?;
+    let verifier = URL_SAFE_NO_PAD.encode(raw);
+    let challenge = pkce_challenge(&verifier);
+    Some((verifier, challenge))
+}
+
+/// ดึงพารามิเตอร์ ?code=... จาก query string หลังกลับจาก OAuth
+fn extract_query_code(search: &str) -> Option<String> {
+    let q = search.strip_prefix('?')?;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "code" && !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// คีย์การตั้งค่าหน้าตาแอปที่ไม่มีข้อมูลส่วนตัว (อนุญาตให้คงไว้หลังออกจากระบบ/สลับบัญชี)
+fn is_ui_pref_key(k: &str) -> bool {
+    matches!(
+        k,
+        "piggynote.theme"
+            | "piggynote.lang"
+            | "piggynote.font"
+            | "piggynote.font_en"
+            | "piggynote.config"
+            | "piggynote.film_seen"
+            | "piggynote.sky"
+            | "piggynote.chat_bg"
+            | "piggynote.hide"
+    )
+}
+
 /// โหลดค่า Supabase จาก Worker — ถ้าไม่มีเน็ต ใช้ค่าที่จำไว้ครั้งก่อน (เปิดแอปออฟไลน์ได้)
 pub async fn load_config() -> Result<Config, String> {
     let fresh = async {
@@ -71,38 +128,63 @@ pub async fn load_config() -> Result<Config, String> {
     }
 }
 
-/// ลิงก์ไปหน้าเลือกบัญชี Google (ผ่าน Supabase)
+/// ลิงก์ไปหน้าเลือกบัญชี Google (ผ่าน Supabase แบบ PKCE S256)
 pub fn login_url(cfg: &Config) -> String {
     let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
     let back = js_sys::encode_uri_component(&format!("{origin}/"));
-    format!("{}/auth/v1/authorize?provider=google&redirect_to={back}", cfg.supabase_url)
+    if let Some((verifier, challenge)) = pkce_pair() {
+        let _ = SessionStorage::set(PKCE_KEY, &PkceState { verifier, expires_at: now_ms() + PKCE_TTL_MS });
+        format!(
+            "{}/auth/v1/authorize?provider=google&redirect_to={back}&code_challenge={challenge}&code_challenge_method=s256",
+            cfg.supabase_url
+        )
+    } else {
+        format!("{}/auth/v1/authorize?provider=google&redirect_to={back}", cfg.supabase_url)
+    }
 }
 
-/// หลังล็อกอิน Supabase ส่ง token มาใน URL หลังเครื่องหมาย # — อ่านแล้วลบออกจาก URL
-pub fn take_session_from_url() -> Option<Session> {
+/// หลังล็อกอิน Google/Supabase ส่ง ?code=... กลับมา → แลกเป็น token ด้วย PKCE verifier ใน sessionStorage
+/// ปฏิเสธ #access_token=... จาก URL fragment (กัน Login CSRF / Session Fixation) และล้างแถบที่อยู่ทันที
+pub async fn take_session_from_url(cfg: &Config) -> Option<Session> {
     let win = web_sys::window()?;
-    let hash = win.location().hash().ok()?;
-    let hash = hash.strip_prefix('#')?;
-    let mut access = None;
-    let mut refresh = None;
-    let mut expires_in = 3600.0;
-    for pair in hash.split('&') {
-        let (k, v) = pair.split_once('=')?;
-        let v = js_sys::decode_uri_component(v).ok()?.as_string()?;
-        match k {
-            "access_token" => access = Some(v),
-            "refresh_token" => refresh = Some(v),
-            "expires_in" => expires_in = v.parse().unwrap_or(3600.0),
-            _ => {}
+    // ปฏิเสธและล้าง fragment เก่าที่มี token ทันที (ไม่รับ Implicit Grant จาก URL)
+    if let Ok(hash) = win.location().hash() {
+        if hash.contains("access_token=") || hash.contains("refresh_token=") {
+            if let Ok(h) = win.history() {
+                let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some("/"));
+            }
+            return None;
         }
     }
-    let access_token = access?;
-    // ลบ token ออกจากแถบที่อยู่ จะได้ไม่ติดไปตอนแชร์ลิงก์
+    let search = win.location().search().ok()?;
+    let raw_code = extract_query_code(&search)?;
+    let code = js_sys::decode_uri_component(&raw_code).ok()?.as_string()?;
+    // ลบ ?code=... ออกจากแถบที่อยู่ทันที ไม่ให้ติดประวัติหรือยิงซ้ำเมื่อรีเฟรช
     if let Ok(h) = win.history() {
         let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some("/"));
     }
-    let email = piggy_core::jwt::claims(&access_token).and_then(|c| c.email);
-    Some(Session { access_token, refresh_token: refresh?, expires_at: now_ms() + expires_in * 1000.0, email })
+    let pkce: Option<PkceState> = SessionStorage::get(PKCE_KEY).ok();
+    SessionStorage::delete(PKCE_KEY);
+    let pkce = pkce.filter(|p| now_ms() <= p.expires_at && !p.verifier.is_empty())?;
+    let url = format!("{}/auth/v1/token?grant_type=pkce", cfg.supabase_url);
+    let r = Request::post(&url)
+        .header("apikey", &cfg.supabase_anon_key)
+        .json(&serde_json::json!({ "auth_code": code, "code_verifier": pkce.verifier }))
+        .ok()?
+        .send()
+        .await
+        .ok()?;
+    if !r.ok() {
+        return None;
+    }
+    let t: TokenResponse = r.json().await.ok()?;
+    let email = piggy_core::jwt::claims(&t.access_token).and_then(|c| c.email);
+    Some(Session {
+        access_token: t.access_token,
+        refresh_token: t.refresh_token,
+        expires_at: now_ms() + t.expires_in * 1000.0,
+        email,
+    })
 }
 
 pub fn load_session() -> Option<Session> {
@@ -111,19 +193,36 @@ pub fn load_session() -> Option<Session> {
 pub fn save_session(s: &Session) {
     let _ = LocalStorage::set(SESSION_KEY, s);
 }
-pub fn clear_local() {
-    LocalStorage::delete(SESSION_KEY);
-    LocalStorage::delete(CACHE_KEY);
-    LocalStorage::delete(QUEUE_KEY);
-    LocalStorage::delete(BRAIN_KEY);
-    LocalStorage::delete(AVATAR_KEY);
-    // ประวัติแชตกับแม่หมอเหมียว (เก็บแยกตามบัญชี) — ลบออกจากเครื่องเมื่อออกจากระบบ
+
+fn clear_user_data(keep_session: bool) {
     let raw = LocalStorage::raw();
-    let keys: Vec<String> = (0..raw.length().unwrap_or(0)).filter_map(|i| raw.key(i).ok().flatten()).filter(|k| k.starts_with("piggynote.chat.")).collect();
+    let keys: Vec<String> = (0..raw.length().unwrap_or(0))
+        .filter_map(|i| raw.key(i).ok().flatten())
+        .filter(|k| k.starts_with("piggynote.") && !is_ui_pref_key(k) && !(keep_session && k == SESSION_KEY))
+        .collect();
     for k in keys {
         LocalStorage::delete(&k);
     }
+    if !keep_session {
+        SessionStorage::delete(PKCE_KEY);
+        SESSION_GEN.with(|g| g.set(g.get().wrapping_add(1)));
+        PUSH_KEY.with(|c| *c.borrow_mut() = None);
+    }
+    BRAIN_ASKED.with(|a| a.set(None));
+    crate::lines::clear();
+    crate::smart::reset();
 }
+
+/// ล้างข้อมูลส่วนตัวทั้งหมดในเครื่อง (ใช้ตอนออกจากระบบ / สลับบัญชี) คงไว้เฉพาะการตั้งค่าหน้าตาแอป
+pub fn clear_local() {
+    clear_user_data(false);
+}
+
+/// ล้างแคชข้อมูลส่วนตัวทั้งหมดแต่คง session ไว้ (ใช้หลังผู้ใช้กด "ลบข้อมูลทั้งหมด")
+pub fn clear_user_data_keep_session() {
+    clear_user_data(true);
+}
+
 pub fn load_cache() -> Option<Cache> {
     LocalStorage::get(CACHE_KEY).ok()
 }
@@ -166,6 +265,8 @@ async fn refresh(cfg: &Config, s: &Session) -> Result<Session, String> {
 }
 
 thread_local! {
+    /// เลขรุ่นของ session — เพิ่มขึ้นทุกครั้งที่ออกจากระบบ/ล้างเครื่อง กันคำขอ refresh/reload ที่ค้างอยู่คืนชีพ session เก่า
+    static SESSION_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// กำลังต่ออายุ token อยู่ไหม (กันสองคำขอต่ออายุพร้อมกันด้วย refresh_token ตัวเดียวกัน
     /// ซึ่ง Supabase อาจมองว่าถูกขโมยแล้วตัดการล็อกอินทิ้ง)
     static REFRESHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -185,11 +286,15 @@ async fn sleep_ms(ms: i32) {
 /// ต่ออายุ token แบบ "ทีละคำขอ": ถ้ามีคนกำลังต่ออยู่ รอแล้วใช้ผลของเขา
 /// ถ้าต่อไม่สำเร็จ แต่ session ในเครื่องถูกอัปเดตไปแล้ว (อีกคำขอต่อให้แล้ว) ก็ใช้ตัวนั้น
 async fn refresh_once(st: AppState, cfg: &Config, used: &Session) -> Result<Session, String> {
+    let gen = SESSION_GEN.with(std::cell::Cell::get);
     for _ in 0..50 {
         if !REFRESHING.with(|r| r.get()) {
             break;
         }
         sleep_ms(100).await;
+    }
+    if SESSION_GEN.with(std::cell::Cell::get) != gen || st.phase.get_untracked() == Phase::LoggedOut {
+        return Err("not signed in".into());
     }
     if let Some(cur) = load_session().filter(|c| c.refresh_token != used.refresh_token) {
         st.session.set(Some(cur.clone()));
@@ -198,6 +303,9 @@ async fn refresh_once(st: AppState, cfg: &Config, used: &Session) -> Result<Sess
     REFRESHING.with(|r| r.set(true));
     let result = refresh(cfg, used).await;
     REFRESHING.with(|r| r.set(false));
+    if SESSION_GEN.with(std::cell::Cell::get) != gen || st.phase.get_untracked() == Phase::LoggedOut {
+        return Err("not signed in".into());
+    }
     match result {
         Ok(s) => {
             save_session(&s);
@@ -227,6 +335,7 @@ pub async fn logout(st: AppState) {
     st.session.set(None);
     st.avatar.set(None);
     st.weeks.set(Vec::new());
+    st.pending.set(0);
     st.profile.set(None);
     st.txs.set(Vec::new());
     st.recurring.set(Vec::new());
@@ -405,6 +514,21 @@ pub async fn add_tx_or_queue(st: AppState, tx: &NewTx) -> Result<(Tx, bool), Str
     Ok((local, true))
 }
 
+/// แยกความผิดพลาดชั่วคราว (ต้องเก็บรายการไว้ในคิวลองส่งใหม่) ออกจากข้อมูลผิดถาวร (400)
+fn should_retry_queue_err(err: &str) -> bool {
+    let e = err.trim().to_ascii_lowercase();
+    if matches!(
+        e.as_str(),
+        "offline" | "busy" | "session expired" | "not signed in" | "no config" | "too many requests" | "database error"
+    ) {
+        return true;
+    }
+    if let Some(code) = e.strip_prefix("http ").and_then(|s| s.parse::<u16>().ok()) {
+        return code == 429 || code >= 500;
+    }
+    false
+}
+
 /// ส่งรายการที่รออยู่ขึ้นเซิร์ฟเวอร์ คืนจำนวนที่ส่งสำเร็จ
 pub async fn flush_queue(st: AppState) -> usize {
     let mut sent = 0;
@@ -419,8 +543,8 @@ pub async fn flush_queue(st: AppState) -> usize {
             date: local.date,
         };
         let result = add_tx(st, &new).await;
-        if result.as_ref().is_err_and(|e| e == "offline") {
-            break; // ยังไม่มีเน็ต ไว้ลองใหม่
+        if result.as_ref().is_err_and(|e| should_retry_queue_err(e)) {
+            break; // ปัญหาชั่วคราว (เน็ตหลุด/เซิร์ฟเวอร์ยุ่ง/เซสชันหมด) → เก็บไว้ในคิวลองส่งใหม่
         }
         // อ่านคิวใหม่อีกรอบ (ระหว่างรอ ผู้ใช้อาจลบรายการนี้ทิ้งไปแล้ว)
         let mut q = load_queue();
@@ -435,7 +559,7 @@ pub async fn flush_queue(st: AppState) -> usize {
                 });
                 sent += 1;
             }
-            // เซิร์ฟเวอร์ไม่รับ (เช่นข้อมูลผิด) → ทิ้ง แล้วบอกผู้ใช้
+            // เซิร์ฟเวอร์ปฏิเสธถาวร (เช่นข้อมูลไม่ผ่านการตรวจ 400) → ทิ้ง แล้วบอกผู้ใช้
             Err(e) => {
                 st.txs.update(|v| v.retain(|t| t.id != local.id));
                 st.notify(e);
@@ -452,7 +576,7 @@ pub async fn flush_queue(st: AppState) -> usize {
 // ───────────────────────── แจ้งเตือนบนมือถือ ─────────────────────────
 
 /// public key ของแอปสำหรับลงทะเบียนแจ้งเตือน (None = ฝั่งเซิร์ฟเวอร์ยังไม่ได้ตั้งค่า)
-pub async fn push_key() -> Option<String> {
+pub async fn push_key(st: AppState) -> Option<String> {
     #[derive(Deserialize)]
     struct K {
         key: String,
@@ -462,10 +586,18 @@ pub async fn push_key() -> Option<String> {
     if let Some(k) = PUSH_KEY.with(|c| c.borrow().clone()) {
         return k;
     }
-    let r = Request::get("/api/push/key").send().await.ok()?;
-    let key = if r.ok() { r.json::<K>().await.ok().map(|k| k.key) } else { None };
-    PUSH_KEY.with(|c| *c.borrow_mut() = Some(key.clone()));
-    key
+    match call::<K>(st, M::Get, "/api/push/key", None).await {
+        Ok(k) => {
+            PUSH_KEY.with(|c| *c.borrow_mut() = Some(Some(k.key.clone())));
+            Some(k.key)
+        }
+        Err(e) => {
+            if e.to_ascii_lowercase().contains("not set up") {
+                PUSH_KEY.with(|c| *c.borrow_mut() = Some(None));
+            }
+            None
+        }
+    }
 }
 
 thread_local! {
@@ -688,6 +820,7 @@ pub async fn reload(st: AppState) {
 }
 
 async fn reload_inner(st: AppState) {
+    let gen = SESSION_GEN.with(std::cell::Cell::get);
     let flushed = flush_queue(st).await;
     let added = sync_recurring(st).await.unwrap_or(0);
     let p = fetch_profile(st).await;
@@ -696,8 +829,8 @@ async fn reload_inner(st: AppState) {
     let l = fetch_loans(st).await;
     match (p, t, r, l) {
         (Ok(p), Ok(mut t), Ok(r), Ok(l)) => {
-            // ระหว่างรอ ผู้ใช้กดออกจากระบบไปแล้ว → ทิ้งผล (ไม่งั้นข้อมูลเก่าจะกลับมาเต็มจอ)
-            if st.session.get_untracked().is_none() {
+            // ระหว่างรอ ผู้ใช้กดออกจากระบบ/สลับบัญชีไปแล้ว → ทิ้งผล (ไม่งั้นข้อมูลเก่าจะกลับมาเต็มจอ)
+            if SESSION_GEN.with(std::cell::Cell::get) != gen || st.session.get_untracked().is_none() {
                 return;
             }
             // รายการที่ยังส่งไม่ได้ ยังต้องโชว์อยู่ (ไม่งั้นจะหายไปจากจอ)
@@ -739,7 +872,7 @@ async fn reload_inner(st: AppState) {
             }
         }
         (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => {
-            if st.phase.get_untracked() == Phase::LoggedOut {
+            if SESSION_GEN.with(std::cell::Cell::get) != gen || st.phase.get_untracked() == Phase::LoggedOut {
                 return;
             }
             if st.phase.get_untracked() == Phase::Ready {
@@ -834,4 +967,71 @@ pub async fn ai_month(st: AppState, lang: &str, facts: &str) -> Result<String, S
     struct R { story: String }
     let r: R = call(st, M::Post, "/api/ai/month", to_json(&serde_json::json!({ "lang": lang, "facts": facts }))?).await?;
     Ok(r.story)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pkce_s256_matches_rfc7636_test_vector() {
+        // RFC 7636 Appendix B
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        assert_eq!(pkce_challenge(verifier), expected);
+    }
+
+    #[test]
+    fn pkce_pair_generates_unique_url_safe_verifiers() {
+        let (v1, c1) = pkce_pair().unwrap();
+        let (v2, c2) = pkce_pair().unwrap();
+        assert_eq!(v1.len(), 43);
+        assert_eq!(c1.len(), 43);
+        assert_ne!(v1, v2);
+        assert_ne!(c1, c2);
+        assert_eq!(pkce_challenge(&v1), c1);
+        assert!(!v1.contains(['+', '/', '=']));
+    }
+
+    #[test]
+    fn extract_query_code_parses_pkce_callback() {
+        assert_eq!(extract_query_code("?code=abc-123").as_deref(), Some("abc-123"));
+        assert_eq!(extract_query_code("?foo=1&code=xyz&bar=2").as_deref(), Some("xyz"));
+        assert_eq!(extract_query_code("?code="), None);
+        assert_eq!(extract_query_code("?add=food&amt=50"), None);
+        assert_eq!(extract_query_code(""), None);
+    }
+
+    #[test]
+    fn queue_retry_preserves_entries_on_transient_errors() {
+        for err in ["offline", "busy", "session expired", "not signed in", "too many requests", "database error", "HTTP 500", "HTTP 503", "HTTP 429"] {
+            assert!(should_retry_queue_err(err), "should retry: {err}");
+        }
+        for err in ["amount must be > 0", "invalid category", "HTTP 400", "HTTP 422"] {
+            assert!(!should_retry_queue_err(err), "should not retry: {err}");
+        }
+    }
+
+    #[test]
+    fn ui_pref_allowlist_protects_user_data_keys() {
+        assert!(is_ui_pref_key("piggynote.theme"));
+        assert!(is_ui_pref_key("piggynote.lang"));
+        assert!(is_ui_pref_key("piggynote.config"));
+        for sensitive in [
+            "piggynote.session",
+            "piggynote.cache",
+            "piggynote.queue",
+            "piggynote.avatar",
+            "piggynote.brain",
+            "piggynote.brain_asked",
+            "piggynote.chat.user-1",
+            "piggynote.lines",
+            "piggynote.fclog",
+            "piggynote.coachlog",
+            "piggynote.stories",
+            "piggynote.auto_done",
+        ] {
+            assert!(!is_ui_pref_key(sensitive), "must be cleared: {sensitive}");
+        }
+    }
 }

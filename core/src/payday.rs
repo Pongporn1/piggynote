@@ -60,12 +60,20 @@ pub fn plan(income: f64, schedule: &Schedule, bills: Vec<Bill>, goals: &[Savings
     let mut save = None;
     if let Some(g) = open.first() {
         // ไม่เกิน 10% ของที่เข้า ไม่เกินที่เป้าขาด ปัดลงเป็นหลักสิบ
-        let mut amount = round_down((income * 0.10).min(g.target - g.saved), 10.0);
-        // หยอดแล้วงบต่อวันต้องยังไม่ต่ำกว่าที่ใช้ปกติ (ลดทีละ ฿10 จนพอ)
+        let cap = if income.is_finite() && income > 0.0 && g.target.is_finite() && g.saved.is_finite() {
+            round_down((income * 0.10).min((g.target - g.saved).max(0.0)), 10.0)
+        } else {
+            0.0
+        };
+        // หยอดแล้วงบต่อวันต้องยังไม่ต่ำกว่าที่ใช้ปกติ (คำนวณแบบ O(1) กันลูปค้าง)
         let days = schedule.days().max(1) as f64;
-        while amount >= 10.0 && pace.is_some_and(|p| base - amount / days < p) {
-            amount -= 10.0;
-        }
+        let amount = match pace.filter(|p| p.is_finite()) {
+            Some(p) => {
+                let headroom = ((base - p) * days).max(0.0);
+                cap.min(round_down(headroom + 1e-9, 10.0))
+            }
+            None => cap,
+        };
         if amount >= 10.0 {
             save = Some((g.id.clone(), g.name.clone(), amount));
         }

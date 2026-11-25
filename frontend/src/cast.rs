@@ -363,17 +363,17 @@ fn ChatScreen(closing: RwSignal<bool>, on_scrim: impl Fn() + Copy + 'static) -> 
         opts.set_passive(false);
         let (s_cb, m_cb) = (StoredValue::new_local(on_start), StoredValue::new_local(on_move));
         request_animation_frame(move || {
-            if let Some(node) = screen.get_untracked() {
+            if let Some(node) = screen.try_get_untracked().flatten() {
                 let t: &web_sys::EventTarget = node.as_ref();
-                s_cb.with_value(|cb| { let _ = t.add_event_listener_with_callback("touchstart", cb.as_ref().unchecked_ref()); });
-                m_cb.with_value(|cb| { let _ = t.add_event_listener_with_callback_and_add_event_listener_options("touchmove", cb.as_ref().unchecked_ref(), &opts); });
+                s_cb.try_with_value(|cb| { let _ = t.add_event_listener_with_callback("touchstart", cb.as_ref().unchecked_ref()); });
+                m_cb.try_with_value(|cb| { let _ = t.add_event_listener_with_callback_and_add_event_listener_options("touchmove", cb.as_ref().unchecked_ref(), &opts); });
             }
         });
         on_cleanup(move || {
-            if let Some(node) = screen.get_untracked() {
+            if let Some(node) = screen.try_get_untracked().flatten() {
                 let t: &web_sys::EventTarget = node.as_ref();
-                s_cb.with_value(|cb| { let _ = t.remove_event_listener_with_callback("touchstart", cb.as_ref().unchecked_ref()); });
-                m_cb.with_value(|cb| { let _ = t.remove_event_listener_with_callback("touchmove", cb.as_ref().unchecked_ref()); });
+                s_cb.try_with_value(|cb| { let _ = t.remove_event_listener_with_callback("touchstart", cb.as_ref().unchecked_ref()); });
+                m_cb.try_with_value(|cb| { let _ = t.remove_event_listener_with_callback("touchmove", cb.as_ref().unchecked_ref()); });
             }
         });
     }
@@ -383,7 +383,7 @@ fn ChatScreen(closing: RwSignal<bool>, on_scrim: impl Fn() + Copy + 'static) -> 
             let vv = vv.clone();
             move || {
                 let num = |k: &str| js_sys::Reflect::get(&vv, &k.into()).ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
-                if let Some(el) = screen.get_untracked() {
+                if let Some(el) = screen.try_get_untracked().flatten() {
                     let _ = el.set_attribute("style", &format!("--vvh:{:.0}px;--vvt:{:.0}px", num("height"), num("offsetTop")));
                 }
             }
@@ -397,7 +397,7 @@ fn ChatScreen(closing: RwSignal<bool>, on_scrim: impl Fn() + Copy + 'static) -> 
         request_animation_frame(move || fit());
         let cb = StoredValue::new_local(cb);
         on_cleanup(move || {
-            cb.with_value(|cb| {
+            cb.try_with_value(|cb| {
                 let _ = target.remove_event_listener_with_callback("resize", cb.as_ref().unchecked_ref());
                 let _ = target.remove_event_listener_with_callback("scroll", cb.as_ref().unchecked_ref());
             });
