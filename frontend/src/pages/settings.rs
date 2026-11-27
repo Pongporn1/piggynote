@@ -212,6 +212,7 @@ pub fn SettingsPage() -> impl IntoView {
 
         <AboutCard/>
         <AutoLogCard/>
+        <PayeeMemoryCard/>
         <PushCard/>
         <QuickLinkCard/>
 
@@ -405,6 +406,61 @@ fn AutoLogCard() -> impl IntoView {
             <div class="card">
                 <h3 class="hand">{tr(l, "น้องต่ายจดให้เอง", "Auto-logged regulars")}</h3>
                 <p class="muted small">{tr(l, "จดให้ทุกวันหลังเวลาที่คุณมักซื้อ วันไหนไม่ได้ซื้อ แตะลบที่หน้าแรกได้", "Logged daily after your usual time — remove it on the home screen on days you skip")}</p>
+                <ul class="miss-list">{rows}</ul>
+            </div>
+        }.into_any()
+    }
+}
+
+/// การ์ด "จำชื่อจากสลิป": ผู้รับที่โอนซ้ำและแอปจำชื่อที่ผู้ใช้ชอบตั้งไว้ (โชว์เฉพาะตอนมี) — กดลืมได้ทีละชื่อ
+#[component]
+fn PayeeMemoryCard() -> impl IntoView {
+    let st = use_app();
+    move || {
+        let l = st.lang.get();
+        let links = st.profile.with(|p| p.as_ref().map(|p| p.discipline.payees.clone()).unwrap_or_default());
+        if links.is_empty() {
+            return ().into_any();
+        }
+        let items = st.txs.with(|txs| {
+            let entries = txs.iter().map(|t| piggy_core::payee::Entry {
+                id: &t.id,
+                income: t.kind == piggy_core::Kind::Income,
+                note: t.note.as_deref().unwrap_or(""),
+                category: &t.category,
+                date: t.date,
+            });
+            piggy_core::payee::summary(&links, entries)
+        });
+        if items.is_empty() {
+            return ().into_any();
+        }
+        let rows = items.into_iter().map(|m| {
+            let label = match l {
+                i18n::Lang::Th => format!("{} → {} ({} ครั้ง)", m.raw, m.note, m.times),
+                i18n::Lang::En => format!("{} → {} ({}×)", m.raw, m.note, m.times),
+            };
+            let key = m.key;
+            let forget = move |_| {
+                let k = key.clone();
+                crate::smart::save_profile_change(
+                    st,
+                    move |p| piggy_core::payee::forget(&mut p.discipline.payees, &k),
+                    "ลืมชื่อนี้แล้ว",
+                    "Forgotten",
+                );
+            };
+            view! {
+                <li class="miss-row">
+                    <span class="miss-name">{label}</span>
+                    <button class="link small" on:click=forget>{tr(l, "ลืม", "Forget")}</button>
+                </li>
+            }
+        }).collect_view();
+        view! {
+            <div class="card">
+                <h3 class="hand">{tr(l, "จำชื่อผู้รับจากสลิป", "Remembered slip payees")}</h3>
+                <p class="muted small">{tr(l, "เวลาสแกนหรือส่งสลิปโอนให้ที่เดิม แอปจะเติมชื่อที่คุณใช้บ่อยที่สุดให้อัตโนมัติ (แก้ชื่อในประวัติก็อัปเดตตามเอง)", "When you scan or send a slip to the same payee, the app fills in your most-used name automatically (editing a note in History updates it too)")}</p>
                 <ul class="miss-list">{rows}</ul>
             </div>
         }.into_any()

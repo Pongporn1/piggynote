@@ -911,6 +911,15 @@ pub struct ChatReply {
     /// ฟองของแต่ละตัวละคร (ตัวหลักก่อน แล้วแขกรับเชิญ / ทีมในสภากระปุก)
     #[serde(default)]
     pub turns: Vec<ChatTurn>,
+    /// ผู้รับบนสลิปที่อ่านได้ (ยอด + ชื่อ) — ผูกกับรายการที่กดจด เพื่อจำชื่อที่ชอบตั้งให้ผู้รับเดิม
+    #[serde(default)]
+    pub slips: Vec<SlipPayee>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug, PartialEq)]
+pub struct SlipPayee {
+    pub amount: f64,
+    pub payee: String,
 }
 
 #[derive(serde::Deserialize)]

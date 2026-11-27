@@ -32,6 +32,10 @@ struct Item {
     thumb: String,
     status: RwSignal<Status>,
     merchant: RwSignal<String>,
+    /// ชื่อผู้รับ/ร้านต้นฉบับที่อ่านได้จากสลิป (ไว้ผูกความจำ แม้ผู้ใช้จะแก้ชื่อในช่องด้านบน)
+    raw_payee: RwSignal<Option<String>>,
+    /// เติมชื่ออัตโนมัติจากสลิปเดิม (เก็บชื่อเดิมบนสลิปไว้แสดงเป็นป้ายบอก)
+    remembered: RwSignal<Option<String>>,
     amount: RwSignal<String>,
     category: RwSignal<String>,
     date: RwSignal<String>,
@@ -95,6 +99,8 @@ pub fn ScanPage() -> impl IntoView {
                     thumb,
                     status: RwSignal::new(Status::Waiting),
                     merchant: RwSignal::new(String::new()),
+                    raw_payee: RwSignal::new(None),
+                    remembered: RwSignal::new(None),
                     amount: RwSignal::new(String::new()),
                     category: RwSignal::new("food".into()),
                     date: RwSignal::new(today.clone()),
@@ -111,9 +117,24 @@ pub fn ScanPage() -> impl IntoView {
                 }
                 match api::scan_receipt(st, full).await {
                     Ok(g) => {
-                        if let Some(m) = g.merchant { it.merchant.try_set(m); }
+                        let mut used_mem = false;
+                        if let Some(raw) = g.merchant {
+                            it.raw_payee.try_set(Some(raw.clone()));
+                            if let Some(pick) = crate::smart::pick_payee(st, &raw, false) {
+                                it.merchant.try_set(pick.note);
+                                if category::find(Kind::Expense, &pick.category).is_some() {
+                                    it.category.try_set(pick.category);
+                                }
+                                it.remembered.try_set(Some(raw));
+                                used_mem = true;
+                            } else {
+                                it.merchant.try_set(raw);
+                            }
+                        }
                         if let Some(t) = g.total { it.amount.try_set(format!("{t}")); }
-                        if let Some(c) = g.category { it.category.try_set(c); }
+                        if !used_mem {
+                            if let Some(c) = g.category { it.category.try_set(c); }
+                        }
                         if let Some(d) = g.date { it.date.try_set(d.format("%Y-%m-%d").to_string()); }
                         it.include.try_set(g.total.is_some());
                         it.status.try_set(if g.total.is_some() { Status::Done } else { Status::Failed });
@@ -141,7 +162,8 @@ pub fn ScanPage() -> impl IntoView {
             let Some(a) = parse_money(&it.amount.get_untracked()).filter(|a| a.is_finite() && *a > 0.0 && *a <= 10_000_000.0) else { continue };
             let date = NaiveDate::parse_from_str(&it.date.get_untracked(), "%Y-%m-%d").unwrap_or_else(|_| i18n::today());
             let note: String = it.merchant.get_untracked().trim().chars().take(80).collect();
-            txs.push((it.key, NewTx { kind: Kind::Expense, amount: a, category: it.category.get_untracked(), note: Some(note).filter(|n| !n.is_empty()), date }));
+            let raw_payee = it.raw_payee.get_untracked();
+            txs.push((it.key, raw_payee, NewTx { kind: Kind::Expense, amount: a, category: it.category.get_untracked(), note: Some(note).filter(|n| !n.is_empty()), date }));
         }
         if txs.is_empty() {
             st.notify(tr(l, "ยังไม่มีใบไหนที่มียอดเงิน", "No receipts with an amount yet"));
@@ -152,10 +174,14 @@ pub fn ScanPage() -> impl IntoView {
         saving.set(true);
         spawn_local(async move {
             let mut saved_keys = Vec::new();
+            let mut remembered_pairs = Vec::new();
             let mut failed = 0usize;
-            for (k, tx) in txs {
+            for (k, raw_payee, tx) in txs {
                 match api::add_tx(st, &tx).await {
                     Ok(saved) => {
+                        if let Some(payee) = raw_payee {
+                            remembered_pairs.push((payee, saved.id.clone()));
+                        }
                         st.txs.update(|v| {
                             v.push(saved);
                             v.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
@@ -171,6 +197,7 @@ pub fn ScanPage() -> impl IntoView {
             let ok = saved_keys.len();
             if ok > 0 {
                 st.persist_cache();
+                crate::smart::remember_payees(st, remembered_pairs).await;
             }
             saving.try_set(false);
             if failed == 0 && ok == total_to_save {
@@ -208,14 +235,14 @@ pub fn ScanPage() -> impl IntoView {
     };
 
     view! {
-        <SubHeader th="สแกนใบเสร็จ" en="Scan receipts" icon="camera" color=BLUE buddy=crate::cast::Who::Raccoon/>
+        <SubHeader th="สแกนสลิป / ใบเสร็จ" en="Scan slips & receipts" icon="camera" color=BLUE buddy=crate::cast::Who::Raccoon/>
         <label class="card drop pop" style="--i:0">
             <input type="file" accept="image/*" multiple class="hidden-input" on:change=on_files/>
             <span class="bob" inner_html=icons::svg("camera", 64, BLUE)></span>
-            <b class="hand">{move || tr(st.lang.get(), "แตะเพื่อถ่ายรูปหรือเลือกใบเสร็จ", "Tap to snap or pick receipts")}</b>
+            <b class="hand">{move || tr(st.lang.get(), "แตะเพื่อถ่ายรูปหรือเลือกสลิป / ใบเสร็จ", "Tap to snap or pick slips & receipts")}</b>
             <small class="muted">{move || tr(st.lang.get(),
-                "เลือกได้ทีละหลายใบ (สูงสุด 20) AI จะอ่านร้าน ยอดเงิน และหมวดให้ รูปจะไม่ถูกเก็บไว้",
-                "Pick up to 20 at once. AI reads the shop, total and category. Photos are never stored")}</small>
+                "เลือกได้ทีละหลายใบ (สูงสุด 20) AI อ่านร้าน ยอดเงิน และจำชื่อที่คุณชอบตั้งให้สลิปโอนซ้ำให้อัตโนมัติ · รูปไม่ถูกเก็บไว้",
+                "Pick up to 20 at once. AI reads the shop, total and remembers your usual names for repeat payees · photos are never stored")}</small>
         </label>
 
         <Show when=move || items.with(|v| !v.is_empty())>
@@ -245,7 +272,7 @@ pub fn ScanPage() -> impl IntoView {
 #[component]
 fn ReceiptCard(it: Item) -> impl IntoView {
     let st = use_app();
-    let Item { thumb, status, merchant, amount, category: cat, date, include, .. } = it;
+    let Item { thumb, status, merchant, remembered, amount, category: cat, date, include, .. } = it;
     view! {
         <div class="card receipt pop" class:off=move || !include.get()>
             <div class="receipt-top">
@@ -254,10 +281,17 @@ fn ReceiptCard(it: Item) -> impl IntoView {
                     {move || match status.get() {
                         Status::Waiting => view! { <span class="chip">{tr(st.lang.get(), "รอคิว", "Queued")}</span> }.into_any(),
                         Status::Reading => view! { <span class="chip reading">{tr(st.lang.get(), "AI กำลังอ่าน...", "AI reading...")}</span> }.into_any(),
-                        Status::Done => view! { <span class="chip ok">{tr(st.lang.get(), "อ่านแล้ว ✓", "Read ✓")}</span> }.into_any(),
+                        Status::Done => match remembered.get() {
+                            Some(raw) => view! {
+                                <span class="chip ok" title=raw>
+                                    {tr(st.lang.get(), "✨ จำชื่อจากสลิปเดิม ✓", "✨ Remembered payee ✓")}
+                                </span>
+                            }.into_any(),
+                            None => view! { <span class="chip ok">{tr(st.lang.get(), "อ่านแล้ว ✓", "Read ✓")}</span> }.into_any(),
+                        },
                         Status::Failed => view! { <span class="chip warn">{tr(st.lang.get(), "อ่านยอดไม่ได้ ใส่เองได้", "Couldn't read — type it")}</span> }.into_any(),
                     }}
-                    <input type="text" maxlength="60" placeholder=move || tr(st.lang.get(), "ร้าน / โน้ต", "Shop / note")
+                    <input type="text" maxlength="80" placeholder=move || tr(st.lang.get(), "ร้าน / โน้ต", "Shop / note")
                         prop:value=move || merchant.get() on:input=move |e| merchant.set(event_target_value(&e))/>
                     <div class="money-input"><span>"฿"</span>
                         <input type="number" inputmode="decimal" placeholder="0"

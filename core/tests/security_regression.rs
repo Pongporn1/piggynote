@@ -102,6 +102,18 @@ fn model_and_discipline_validators_reject_dos_dates_and_unbounded_fields() {
         ..Default::default()
     };
     assert!(discipline::validate(&dis).is_err());
+
+    let dis = Discipline {
+        payees: vec![piggy_core::payee::PayeeLink { p: "abc".into(), id: "t1".into(), raw: "ABC".into() }; piggy_core::payee::MAX_LINKS + 1],
+        ..Default::default()
+    };
+    assert!(discipline::validate(&dis).is_err());
+
+    let dis = Discipline {
+        payees: vec![piggy_core::payee::PayeeLink { p: "abc".into(), id: "t1\n".into(), raw: "ABC".into() }],
+        ..Default::default()
+    };
+    assert!(discipline::validate(&dis).is_err());
 }
 
 #[test]

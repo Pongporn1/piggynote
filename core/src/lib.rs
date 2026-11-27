@@ -17,6 +17,7 @@ pub mod guess;
 pub mod lookup;
 pub mod model;
 pub mod payday;
+pub mod payee;
 pub mod plan;
 pub mod quick;
 pub mod routine;

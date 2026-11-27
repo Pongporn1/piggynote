@@ -132,7 +132,7 @@ fn sort_txs(v: &mut [Tx]) {
 }
 
 /// ทำงานหนึ่งชิ้น — คืนข้อความสั้นๆ ไว้โชว์บนการ์ดเมื่อสำเร็จ
-pub async fn run(st: AppState, a: Action, ask_open: Option<crate::cast::AskOpen>) -> Result<String, String> {
+pub async fn run(st: AppState, a: Action, ask_open: Option<crate::cast::AskOpen>, slip_payee: Option<String>) -> Result<String, String> {
     let l = st.lang.get_untracked();
     let today = st.clock.get_untracked().today;
     let done = tr(l, "เรียบร้อย", "Done").to_string();
@@ -140,11 +140,17 @@ pub async fn run(st: AppState, a: Action, ask_open: Option<crate::cast::AskOpen>
         Action::AddTx { kind, amount, category, note, date } => {
             let tx = NewTx { kind, amount, category, note, date: date.unwrap_or(today) };
             let (saved, queued) = api::add_tx_or_queue(st, &tx).await?;
+            let saved_id = saved.id.clone();
             st.txs.update(|v| {
                 v.insert(0, saved);
                 sort_txs(v);
             });
             st.persist_cache();
+            if !queued {
+                if let Some(payee) = slip_payee {
+                    crate::smart::remember_payees(st, vec![(payee, saved_id)]).await;
+                }
+            }
             Ok(if queued { tr(l, "เก็บไว้ในเครื่องก่อน จะส่งเมื่อมีเน็ต", "Saved offline, will sync").into() } else { tr(l, "จดแล้ว", "Recorded").into() })
         }
         Action::EditLastTx { amount, category, note } => {

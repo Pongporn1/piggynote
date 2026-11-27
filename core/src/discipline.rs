@@ -52,6 +52,9 @@ pub struct Discipline {
     /// ชั่วโมงที่อยากให้แจ้งเตือนให้จด (เวลาไทย, REMIND_HOURS) — ไม่ตั้ง = ให้แอปเรียนรู้จากเวลาที่มักจดเอง
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remind_hour: Option<u8>,
+    /// ผู้รับเงินบนสลิป ↔ รายการที่จดจากสลิปนั้น — ใช้เติมชื่อที่ผู้ใช้ชอบตั้งให้ผู้รับเดิม (ดู payee.rs)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payees: Vec<crate::payee::PayeeLink>,
 }
 
 /// ชั่วโมงที่เลือกให้แจ้งเตือนได้ (6 โมงเช้า – 5 ทุ่ม) — Worker ส่งทุกต้นชั่วโมงตามนี้
@@ -205,6 +208,7 @@ pub fn validate(d: &Discipline) -> Result<(), &'static str> {
     if d.no_spend.len() > 150 || d.auto_log.len() > 30 || d.auto_no.len() > 100 {
         return Err("too many items");
     }
+    crate::payee::validate(&d.payees)?;
     if d.no_spend.iter().any(|day| !ok_date(*day)) {
         return Err("invalid date");
     }

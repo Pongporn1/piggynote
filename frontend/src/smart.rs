@@ -519,3 +519,46 @@ fn today_helper(st: AppState, l: Lang, clock: &piggy_core::brain::Clock, tick: R
         </div>
     }.into_any())
 }
+
+// ───────────────────────── 6) จำชื่อผู้รับบนสลิป ─────────────────────────
+
+/// หาชื่อ (และหมวด) ที่ผู้ใช้ชอบตั้งให้ผู้รับบนสลิปนี้จากประวัติในโปรไฟล์
+pub fn pick_payee(st: AppState, raw_payee: &str, income: bool) -> Option<piggy_core::payee::Pick> {
+    let links = st.profile.with_untracked(|p| p.as_ref().map(|p| p.discipline.payees.clone()).unwrap_or_default());
+    if links.is_empty() {
+        return None;
+    }
+    st.txs.with_untracked(|txs| {
+        let entries = txs.iter().map(|t| piggy_core::payee::Entry {
+            id: &t.id,
+            income: t.kind == Kind::Income,
+            note: t.note.as_deref().unwrap_or(""),
+            category: &t.category,
+            date: t.date,
+        });
+        piggy_core::payee::pick(&links, raw_payee, income, entries)
+    })
+}
+
+/// ผูก "(ชื่อผู้รับบนสลิป, id รายการที่เพิ่งจด)" เก็บลงโปรไฟล์ — ครั้งหน้าโอนให้ที่เดิมจะได้เติมชื่อให้อัตโนมัติ
+pub async fn remember_payees(st: AppState, pairs: Vec<(String, String)>) {
+    if pairs.is_empty() {
+        return;
+    }
+    let Some(mut p) = st.profile.get_untracked() else { return };
+    let mut changed = false;
+    for (payee, id) in pairs {
+        if piggy_core::payee::remember(&mut p.discipline.payees, &payee, &id) {
+            changed = true;
+        }
+    }
+    if !changed {
+        return;
+    }
+    st.profile.set(Some(p.clone()));
+    st.persist_cache();
+    if let Ok(saved) = api::save_profile(st, &p).await {
+        st.profile.set(Some(saved));
+        st.persist_cache();
+    }
+}

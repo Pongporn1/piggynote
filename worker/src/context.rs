@@ -243,6 +243,11 @@ pub fn ledger(d: &Data, today: NaiveDate, budget: usize) -> String {
         }
         // ส่วนวินัยการเงิน: เป้าออม งบหมวด wishlist ชาเลนจ์ ข้อมูล "เกี่ยวกับฉัน" ฯลฯ
         if let Some(disc) = p.get("discipline").filter(|v| v.is_object() && !v.as_object().map(|o| o.is_empty()).unwrap_or(true)) {
+            // payees = รายการ id ภายในแอป (จำชื่อผู้รับสลิป) — ไม่มีประโยชน์กับ AI และกินที่
+            let mut disc = disc.clone();
+            if let Some(o) = disc.as_object_mut() {
+                o.remove("payees");
+            }
             out.push_str(&format!("HABITS_GOALS_WISHLIST (raw app settings JSON): {}\n", cut(&disc.to_string(), 3500)));
         }
     }
@@ -275,6 +280,11 @@ impl Slip {
     /// เป็นเอกสารการเงินที่ควรเทียบกับสมุดบัญชีไหม
     pub fn is_money_doc(&self) -> bool {
         matches!(self.doc.as_str(), "transfer_slip" | "payment_slip" | "topup_slip" | "receipt") && self.amount.is_some()
+    }
+
+    /// คู่โอนของสลิปนี้: โอนออก/จ่ายเงิน → ผู้รับ (`to`), เงินเข้า → ผู้โอน (`from`)
+    pub fn counterparty(&self) -> Option<&str> {
+        if self.direction == "in" { self.from.as_deref() } else { self.to.as_deref() }
     }
 }
 
@@ -345,6 +355,21 @@ Never guess digits you cannot read: use null."
         None => out.to_string(),
     };
     parse_slip(&raw)
+}
+
+/// ชื่อที่ผู้ใช้มักตั้งให้คู่โอนบนสลิปนี้ (จำจากรายการที่เคยจดจากสลิปของคู่โอนเดิม — ดู piggy_core::payee)
+pub fn payee_pick(profile: &Value, txs: &[Tx], slip: &Slip) -> Option<piggy_core::payee::Pick> {
+    let party = slip.counterparty()?;
+    let links: Vec<piggy_core::payee::PayeeLink> = profile
+        .get("discipline")
+        .and_then(|d| d.get("payees"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    if links.is_empty() {
+        return None;
+    }
+    let entries = txs.iter().map(|t| piggy_core::payee::Entry { id: &t.id, income: t.kind == "income", note: &t.note, category: &t.category, date: t.date });
+    piggy_core::payee::pick(&links, party, slip.direction == "in", entries)
 }
 
 /// ผลการเทียบรูปกับสมุดบัญชี (โค้ดตัดสิน ไม่ใช่ AI)

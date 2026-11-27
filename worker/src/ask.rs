@@ -332,6 +332,11 @@ async fn answer(mut c: Chat, data: crate::context::Data, ai: Ai) -> Result<Respo
     let user_name = data.profile.get("nickname").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let reads = futures_util::future::join_all(images.iter().map(|img| crate::context::read_image(&ai, SCOUT, img, today, &user_name))).await;
     let checks: Vec<Option<crate::context::Check>> = reads.into_iter().map(|r| r.map(|s| crate::context::slip_check(&s, &data.txs, today))).collect();
+    // โอนให้ผู้รับเดิม → ชื่อที่ผู้ใช้มักตั้งให้ (จำจากสลิปก่อนๆ) ใช้เติมการ์ด "จด" แทนชื่อบนสลิป
+    let picks: Vec<Option<piggy_core::payee::Pick>> = checks
+        .iter()
+        .map(|c| c.as_ref().filter(|c| c.slip.is_money_doc()).and_then(|c| crate::context::payee_pick(&data.profile, &data.txs, &c.slip)))
+        .collect();
     let any_read = checks.iter().any(|c| c.is_some());
     // ผลอ่านรูป → ใส่ไว้ใน "ข้อความของผู้ใช้" ตรงๆ (ไม่ซ่อนท้าย system prompt ที่ยาวมาก) โมเดลจะได้ไม่มองข้าม
     let mut photo_block = String::new();
@@ -340,12 +345,27 @@ async fn answer(mut c: Chat, data: crate::context::Data, ai: Ai) -> Result<Respo
         match ch {
             Some(ch) => {
                 photo_block.push_str(&format!("PHOTO {}:\n{}", i + 1, ch.text));
+                if let Some(p) = picks.get(i).and_then(|p| p.as_ref()) {
+                    photo_block.push_str(&format!(
+                        "PAYEE_MEMORY (exact, from the app): the user usually records transfers with \"{}\" as \"{}\" (category {}, {} time(s)). Unless the user asked for a different name in this message, call it \"{}\" in your reply and use note=\"{}\" category={} for its add_tx.\n",
+                        ch.slip.counterparty().unwrap_or("-"), p.note, p.category, p.times, p.note, p.note, p.category
+                    ));
+                }
                 let s = &ch.slip;
                 let mut n = vec![];
                 if !s.summary.is_empty() { n.push(s.summary.clone()); }
                 if let Some(a) = s.amount { n.push(if th { format!("{a} บาท") } else { format!("฿{a}") }); }
                 if let Some(d) = s.date { n.push(d.to_string()); }
-                if let Some(t) = &s.to { n.push(if th { format!("ถึง {t}") } else { format!("to {t}") }); }
+                if let Some(p_name) = s.counterparty() {
+                    let known = picks.get(i).and_then(|p| p.as_ref()).map(|p| format!(" ({})", p.note)).unwrap_or_default();
+                    let label = match (s.direction == "in", th) {
+                        (true, true) => format!("จาก {p_name}{known}"),
+                        (true, false) => format!("from {p_name}{known}"),
+                        (false, true) => format!("ถึง {p_name}{known}"),
+                        (false, false) => format!("to {p_name}{known}"),
+                    };
+                    n.push(label);
+                }
                 n.push(match (ch.found, th) {
                     (crate::context::Found::Recorded, true) => "จดแล้ว".into(),
                     (crate::context::Found::Recorded, false) => "already recorded".into(),
@@ -528,6 +548,7 @@ HARD LIMITS: roast only money behaviour — never appearance, body, family, gend
         let text = clean_prose(&text);
         let mut acts: Vec<piggy_core::agent::Action> = acts.into_iter().filter_map(|a| piggy_core::agent::check(a, today).ok()).collect();
         guard_photo_actions(&mut acts, &checks, today);
+        apply_payee_memory(&mut acts, &checks, &picks, &question, today);
         // จดแล้ว (โค้ดเช็กเจอ) → ไม่เสนอการ์ดจดซ้ำ
         acts.retain(|a| !matches!(a, piggy_core::agent::Action::AddTx { amount, .. } if dup_amounts.iter().any(|d| (d - amount).abs() < 0.01)));
         let mut turns = parse_turns(&text, main);
@@ -581,8 +602,15 @@ HARD LIMITS: roast only money behaviour — never appearance, body, family, gend
     let (mood, reply) = turns.first().map(|t| (t.1, t.2.clone())).unwrap_or(("neutral", String::new()));
     let turns_json: Vec<serde_json::Value> = turns.iter().map(|(w, m, t)| serde_json::json!({"who": w, "mood": m, "text": t})).collect();
     let checked = serde_json::json!({ "unverified_first": first_unknown, "retried": retried, "removed": still });
+    // คู่โอนบนสลิป (ต่อยอดเงิน) — แอปผูกกับรายการที่ผู้ใช้กดจด เพื่อจำชื่อที่ชอบตั้งให้คู่โอนเดิม
+    let slips: Vec<serde_json::Value> = checks
+        .iter()
+        .flatten()
+        .filter(|c| c.slip.is_money_doc())
+        .filter_map(|c| Some(serde_json::json!({ "amount": c.slip.amount?, "payee": c.slip.counterparty()? })))
+        .collect();
     json_response(200, serde_json::to_string(&serde_json::json!({
-        "reply": reply, "mood": mood, "turns": turns_json, "actions": actions, "model": if via_backup { "backup" } else { route }, "model_id": if via_backup { "gemini" } else { used }, "photo": photo_note, "checked": checked
+        "reply": reply, "mood": mood, "turns": turns_json, "actions": actions, "model": if via_backup { "backup" } else { route }, "model_id": if via_backup { "gemini" } else { used }, "photo": photo_note, "checked": checked, "slips": slips
     }))?)
 }
 
@@ -599,7 +627,7 @@ fn guard_photo_actions(actions: &mut Vec<piggy_core::agent::Action>, checks: &[O
             Found::Recorded | Found::Possible => actions.retain(|a| !same(a, x)),
             Found::Missing if !actions.iter().any(|a| same(a, x)) => {
                 let s = &ch.slip;
-                let note = s.to.clone().or_else(|| (!s.summary.is_empty()).then(|| s.summary.clone()));
+                let note = s.counterparty().map(String::from).or_else(|| (!s.summary.is_empty()).then(|| s.summary.clone()));
                 let kind = if ch.kind == "income" { piggy_core::model::Kind::Income } else { piggy_core::model::Kind::Expense };
                 let a = Action::AddTx { kind, amount: x, category: "other".into(), note, date: s.date };
                 if let Ok(a) = piggy_core::agent::check(a, today) {
@@ -610,6 +638,44 @@ fn guard_photo_actions(actions: &mut Vec<piggy_core::agent::Action>, checks: &[O
         }
     }
     actions.truncate(6);
+}
+
+/// โอนให้ผู้รับเดิม → การ์ด "จด" ของรูปนั้นใช้ชื่อ (และหมวด) ที่ผู้ใช้มักตั้งให้ผู้รับนี้ แทนชื่อบนสลิป
+/// (โค้ดเติมเองเสมอ เว้นแต่ผู้ใช้พิมพ์ชื่อใหม่มาเองในข้อความรอบนี้)
+fn apply_payee_memory(
+    actions: &mut [piggy_core::agent::Action],
+    checks: &[Option<crate::context::Check>],
+    picks: &[Option<piggy_core::payee::Pick>],
+    question: &str,
+    today: chrono::NaiveDate,
+) {
+    use piggy_core::agent::Action;
+    let q = question.trim().to_lowercase();
+    for (ch, p) in checks.iter().zip(picks) {
+        let (Some(ch), Some(p)) = (ch, p) else { continue };
+        let Some(x) = ch.slip.amount else { continue };
+        let raw_key = ch.slip.counterparty().map(piggy_core::payee::key).unwrap_or_default();
+        for a in actions.iter_mut() {
+            let Action::AddTx { kind, amount, category, note, date } = a else { continue };
+            if (*amount - x).abs() >= 0.01 {
+                continue;
+            }
+            // ถ้าผู้ใช้พิมพ์ชื่อเองในข้อความรอบนี้ และ AI ใส่ชื่อนั้นมาให้ → เคารพชื่อที่ผู้ใช้ขอ
+            let user_override = !q.is_empty()
+                && note.as_deref().is_some_and(|n| {
+                    let nt = n.trim();
+                    !nt.is_empty() && piggy_core::payee::key(nt) != raw_key && q.contains(&nt.to_lowercase())
+                });
+            if user_override {
+                continue;
+            }
+            let cat = if piggy_core::category::find(*kind, &p.category).is_some() { p.category.clone() } else { category.clone() };
+            let fixed = Action::AddTx { kind: *kind, amount: *amount, category: cat, note: Some(p.note.clone()), date: *date };
+            if let Ok(fixed) = piggy_core::agent::check(fixed, today) {
+                *a = fixed;
+            }
+        }
+    }
 }
 
 /// ตัวอักษรคู่ติดกัน (ไว้วัดว่าสองข้อความคล้ายกันแค่ไหน — ภาษาไทยไม่มีเว้นวรรคให้ตัดคำ)
@@ -864,6 +930,30 @@ mod tests {
         super::guard_photo_actions(&mut acts, &checks, today);
         assert_eq!(acts.len(), 1, "{acts:?}");
         assert!(matches!(&acts[0], Action::AddTx { amount, date, .. } if *amount == 120.0 && *date == Some(d(11, 16))));
+    }
+
+    #[test]
+    fn repeat_payee_card_uses_the_remembered_name() {
+        use crate::context::{payee_pick, slip_check, Slip, Tx};
+        use piggy_core::agent::Action;
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
+        let d = |m, dd| chrono::NaiveDate::from_ymd_opt(2026, m, dd).unwrap();
+        let tx = |id: &str, note: &str, cat: &str, day| Tx { id: id.into(), kind: "expense".into(), amount: 35.0, category: cat.into(), note: note.into(), date: d(11, day), time: String::new() };
+        let txs = vec![tx("t1", "ก๋วยเตี๋ยวหอ4", "food", 10), tx("t2", "ก๋วยเตี๋ยวหอ4", "food", 12)];
+        let profile = serde_json::json!({"discipline": {"payees": [{"p": "วรรณาส", "id": "t1"}, {"p": "วรรณาส", "id": "t2"}]}});
+        let slip = Slip { doc: "transfer_slip".into(), amount: Some(40.0), date: Some(d(11, 16)), direction: "out".into(), to: Some("น.ส. วรรณา ส".into()), ..Default::default() };
+        let checks = vec![Some(slip_check(&slip, &txs, today))];
+        let picks = vec![payee_pick(&profile, &txs, &slip)];
+        let mut acts = vec![];
+        super::guard_photo_actions(&mut acts, &checks, today);
+        super::apply_payee_memory(&mut acts, &checks, &picks, "", today);
+        assert!(matches!(&acts[..], [Action::AddTx { amount, note: Some(n), category, .. }] if *amount == 40.0 && n == "ก๋วยเตี๋ยวหอ4" && category == "food"), "{acts:?}");
+        // ถ้าผู้ใช้พิมพ์ขอชื่ออื่นในข้อความรอบนี้ → เคารพชื่อที่ผู้ใช้ขอ
+        let mut custom = vec![Action::AddTx { kind: piggy_core::model::Kind::Expense, amount: 40.0, category: "drink".into(), note: Some("ชานม".into()), date: Some(d(11, 16)) }];
+        super::apply_payee_memory(&mut custom, &checks, &picks, "รอบนี้ซื้อชานมนะ", today);
+        assert!(matches!(&custom[..], [Action::AddTx { note: Some(n), category, .. }] if n == "ชานม" && category == "drink"), "{custom:?}");
+        // ไม่มีความจำ → ใช้ชื่อบนสลิปเหมือนเดิม
+        assert!(payee_pick(&serde_json::json!({}), &txs, &slip).is_none());
     }
 
     #[test]
