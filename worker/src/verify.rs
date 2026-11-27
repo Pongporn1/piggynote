@@ -6,7 +6,7 @@
 //! 3. ผลบวก/ลบของตัวเลขสรุป (เช่น เงินในมือ − ราคาของ) และหารเป็นรายวัน (÷2..31)
 //!
 //! ตัวเลขเงิน = มี ฿ นำหน้า หรือมี "บาท/baht" ตามหลัง (ไม่ตรวจเลขลอยๆ เช่น "8 ครั้ง")
-//! คลาดได้นิดหน่อยตามการปัดเศษ (±0.51 บาท หรือ ±0.6%)
+//! Accept satang precision; only whole-baht replies may round by half a baht.
 
 use crate::context::Tx;
 use chrono::Datelike;
@@ -44,7 +44,16 @@ pub fn numbers(text: &str) -> Vec<f64> {
 
 /// ตัวเลข "เงิน" ในคำตอบ (หาด้วยตัวไฮไลต์ตัวเลขตัวเดียวกับหน้าแอป)
 pub fn money_mentions(text: &str) -> Vec<f64> {
-    let plain = text.replace("**", "");
+    let mut plain = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}' => {}
+            '\u{00a0}' | '\u{202f}' | '\u{2009}' | '\u{2007}' | '\u{200a}' => plain.push(' '),
+            '\u{2011}' => plain.push('-'),
+            _ => plain.push(c),
+        }
+    }
+    let plain = plain.replace("**", "");
     piggy_core::highlight::split(&plain)
         .into_iter()
         .filter(|(s, m)| *m == piggy_core::highlight::Mark::Fact && (s.contains('฿') || s.contains("บาท") || s.to_lowercase().contains("baht")))
@@ -104,7 +113,8 @@ impl Pool {
 
     /// ตัวเลขนี้มีที่มาไหม
     pub fn has(&self, x: f64) -> bool {
-        let tol = (x.abs() * 0.006).max(0.51);
+        if !x.is_finite() { return false; }
+        let tol = if (x - x.round()).abs() < 0.000001 { 0.500001 } else { 0.005001 };
         let i = self.vals.partition_point(|v| *v < x - tol);
         self.vals.get(i).is_some_and(|v| (v - x).abs() <= tol)
     }
@@ -133,7 +143,7 @@ pub fn drop_sentences(text: &str, bad: &[f64]) -> String {
     if !cur.is_empty() {
         parts.push(cur);
     }
-    let close = |a: f64, b: f64| (a - b).abs() <= (b.abs() * 0.006).max(0.51);
+    let close = |a: f64, b: f64| (a - b).abs() <= 0.005001;
     parts
         .into_iter()
         .filter(|p| !money_mentions(p).iter().any(|x| bad.iter().any(|b| close(*x, *b))))
@@ -148,7 +158,7 @@ mod tests {
     use chrono::NaiveDate;
 
     fn tx(amount: f64, note: &str, date: &str, cat: &str) -> Tx {
-        Tx { id: format!("{note}{date}"), kind: "expense".into(), amount, category: cat.into(), note: note.into(), date: NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap(), time: String::new() }
+        Tx { id: format!("{note}{date}"), kind: "expense".into(), amount, category: cat.into(), note: note.into(), date: NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap(), time: String::new(), source_key: String::new() }
     }
 
     #[test]
@@ -165,9 +175,20 @@ mod tests {
         assert!(p.has(95.0)); // ใช้ไปวันที่ 10
         assert!(p.has(280.0)); // 430 − 150
         assert!(p.has(14.33)); // 430 ÷ 30
-        assert!(p.has(429.6)); // ปัดเศษ
+        assert!(!p.has(429.6)); // do not change satang amounts
         assert!(!p.has(777.0));
         assert_eq!(p.unknown("เดือนนี้ชานม **฿90** และแอบซื้อเพิ่ม ฿777 นะ"), vec![777.0]);
+    }
+
+    #[test]
+    fn rejects_percentage_drift_and_preserves_satang() {
+        let p = Pool::new(&["995.00 650.07 14.333333"], &[], &[]);
+        assert!(!p.has(1000.0));
+        assert!(p.has(650.07));
+        assert!(!p.has(650.08));
+        assert!(p.has(650.0)); // explicit whole-baht rounding
+        assert!(p.has(14.33));
+        assert!(!p.has(f64::NAN));
     }
 
     #[test]
@@ -180,5 +201,12 @@ mod tests {
     fn drops_only_the_bad_sentence() {
         let t = "เดือนนี้ชานม ฿90 ค่ะ แต่ใช้กับเกมไป ฿777 นะ ลองลดลงหน่อย";
         assert_eq!(drop_sentences(t, &[777.0]), "เดือนนี้ชานม ฿90 ค่ะ ลองลดลงหน่อย");
+    }
+
+    #[test]
+    fn catches_unicode_nbsp_and_zwsp_money() {
+        let p = Pool::new(&["spent_today=130"], &[], &[]);
+        assert_eq!(p.unknown("ลดชานมประหยัด ≈ 30\u{202f}บาท ต่อเดือน"), vec![30.0]);
+        assert_eq!(money_mentions("เมื่อวาน 13\u{200b}0\u{202f}บาท และ 1,234\u{00a0}บาท"), vec![130.0, 1234.0]);
     }
 }

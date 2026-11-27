@@ -23,10 +23,10 @@ pub fn StatsPage() -> impl IntoView {
     };
 
     view! {
+        <crate::cast::Buddy who=crate::cast::Who::Owl/>
         // ม้วนคัมภีร์ประจำสัปดาห์ (ออกทุกวันเสาร์) — ดู scroll.rs
         <crate::scroll::WeeklyScroll/>
         <BrainCard/>
-        <crate::cast::Buddy who=crate::cast::Who::Owl/>
         <MonthRecap/>
         <div class="seg">
             {tab(Range::Week, "7 วัน", "7 days")}
@@ -180,21 +180,21 @@ fn MonthRecap() -> impl IntoView {
                 });
                 let fixed = (s.fixed > 0.0).then(|| {
                     let t = match l {
-                        Lang::Th => format!("ในนี้เป็นรายจ่ายประจำ {} · ใช้จ่ายทั่วไปเฉลี่ยวันละ {}", money(s.fixed), money(s.per_day)),
-                        Lang::En => format!("Incl. {} in bills · everyday spending {}/day", money(s.fixed), money(s.per_day)),
+                        Lang::Th => format!("รายจ่ายประจำ {} · ทั่วไป {}/วัน", money(s.fixed), money(s.per_day)),
+                        Lang::En => format!("Bills {} · everyday {}/day", money(s.fixed), money(s.per_day)),
                     };
                     view! { <p class="small muted">{t}</p> }
                 }).unwrap_or_else(|| {
                     let t = match l {
-                        Lang::Th => format!("เฉลี่ยวันละ {}", money(s.per_day)),
-                        Lang::En => format!("{}/day on average", money(s.per_day)),
+                        Lang::Th => format!("เฉลี่ย {}/วัน", money(s.per_day)),
+                        Lang::En => format!("{}/day avg", money(s.per_day)),
                     };
                     view! { <p class="small muted">{t}</p> }
                 });
                 let no_spend = (s.no_spend_days > 0).then(|| {
                     let t = match l {
-                        Lang::Th => format!("ไม่ใช้เงินเลย {} วัน จาก {} วัน", s.no_spend_days, s.days),
-                        Lang::En => format!("{} no-spend days out of {}", s.no_spend_days, s.days),
+                        Lang::Th => format!("ไม่ใช้เงิน {} / {} วัน", s.no_spend_days, s.days),
+                        Lang::En => format!("{} / {} no-spend days", s.no_spend_days, s.days),
                     };
                     view! { <p class="small"><span inner_html=icons::svg("flame", 20, "#ffb27a")></span>{t}</p> }
                 });
@@ -320,44 +320,44 @@ fn insight_line(l: Lang, i: &Insight) -> (&'static str, &'static str, String) {
             Lang::En => format!("You spend about {:.0}% more on {}s", pct, i18n::weekday_full(l, *weekday as usize)),
         }),
         Insight::Payday { pct } => ("coin", "#ffe59a", match l {
-            Lang::Th => format!("3 วันแรกหลังเงินเข้า ใช้มากกว่าปกติ {:.0}% — ลองแบ่งเงินเข้ากระปุกออมก่อนใช้", pct),
-            Lang::En => format!("In the 3 days after payday you spend {:.0}% more — try moving some to savings first", pct),
+            Lang::Th => format!("3 วันหลังเงินเข้า ใช้มากกว่าปกติ {:.0}%", pct),
+            Lang::En => format!("Spending jumps {:.0}% for 3 days after payday", pct),
         }),
         Insight::Trend { category, pct, delta } => {
             let c = cat(category);
             (c.icon, c.color, match (l, *delta > 0.0) {
-                (Lang::Th, true) => format!("{} เพิ่มขึ้น {:.0}% จาก 4 สัปดาห์ก่อน (+{})", cat_name(l, c), pct, money(delta.round())),
-                (Lang::Th, false) => format!("{} ลดลง {:.0}% จาก 4 สัปดาห์ก่อน (ประหยัดได้ {}) เก่งมาก", cat_name(l, c), -pct, money(-delta.round())),
-                (Lang::En, true) => format!("{} is up {:.0}% vs the previous 4 weeks (+{})", cat_name(l, c), pct, money(delta.round())),
-                (Lang::En, false) => format!("{} is down {:.0}% vs the previous 4 weeks ({} saved) — nice", cat_name(l, c), -pct, money(-delta.round())),
+                (Lang::Th, true) => format!("{} +{:.0}% เทียบ 4 สัปดาห์ก่อน (+{})", cat_name(l, c), pct, money(delta.round())),
+                (Lang::Th, false) => format!("{} -{:.0}% เทียบ 4 สัปดาห์ก่อน (ประหยัด {})", cat_name(l, c), -pct, money(-delta.round())),
+                (Lang::En, true) => format!("{} +{:.0}% vs prior 4w (+{})", cat_name(l, c), pct, money(delta.round())),
+                (Lang::En, false) => format!("{} -{:.0}% vs prior 4w (-{})", cat_name(l, c), -pct, money(-delta.round())),
             })
         }
         Insight::Habit { label, category, times, total, yearly, days } => {
             let c = cat(category);
             (c.icon, c.color, match l {
-                Lang::Th => format!("\"{label}\" {times} ครั้งใน {days} วัน รวม {} — ถ้าเป็นแบบนี้ทั้งปีจะราว {}", money(total.round()), money(yearly.round())),
-                Lang::En => format!("\"{label}\" {times} times in {days} days, {} total — about {} a year at this rate", money(total.round()), money(yearly.round())),
+                Lang::Th => format!("\"{label}\" {times} ครั้ง/{days} วัน ({}) ≈ {}/ปี", money(total.round()), money(yearly.round())),
+                Lang::En => format!("\"{label}\" {times}× in {days}d ({}) ≈ {}/yr", money(total.round()), money(yearly.round())),
             })
         }
         Insight::LateNight { pct, times, total } => ("hourglass", "#d9c8f5", match l {
-            Lang::Th => format!("ของไม่จำเป็น {:.0}% ซื้อช่วงดึก (หลัง 3 ทุ่ม) — {times} ครั้ง รวม {} ลองรอถึงเช้าค่อยตัดสินใจ", pct, money(total.round())),
-            Lang::En => format!("{:.0}% of your non-essentials are bought late at night (after 9 pm) — {times} times, {} — try sleeping on it", pct, money(total.round())),
+            Lang::Th => format!("ของไม่จำเป็น {:.0}% ซื้อหลัง 3 ทุ่ม ({times} ครั้ง · {})", pct, money(total.round())),
+            Lang::En => format!("{:.0}% of non-essentials bought after 9 pm ({times}× · {})", pct, money(total.round())),
         }),
         Insight::IncomeRhythm { label, category, amount, every_days, next } => {
             let c = category::find_or_other(Kind::Income, category);
             let name = if label.is_empty() { cat_name(l, c).to_string() } else { label.clone() };
             (c.icon, c.color, match (l, *every_days == 7) {
-                (Lang::Th, true) => format!("\"{name}\" เข้าทุกสัปดาห์ราว {} (ครั้งหน้า {}) — ตั้งเป็นรายรับประจำไว้ สมองจะนับเงินก้อนนี้ล่วงหน้า", money(*amount), i18n::date_short(l, *next)),
-                (Lang::Th, false) => format!("\"{name}\" เข้าทุกเดือนราว {} (ครั้งหน้า {}) — ตั้งเป็นรายรับประจำไว้ สมองจะนับเงินก้อนนี้ล่วงหน้า", money(*amount), i18n::date_short(l, *next)),
-                (Lang::En, true) => format!("\"{name}\" comes in weekly, about {} (next {}) — add it as recurring income so forecasts count it", money(*amount), i18n::date_short(l, *next)),
-                (Lang::En, false) => format!("\"{name}\" comes in monthly, about {} (next {}) — add it as recurring income so forecasts count it", money(*amount), i18n::date_short(l, *next)),
+                (Lang::Th, true) => format!("\"{name}\" ~{}/สัปดาห์ (ถัดไป {}) · ตั้งเป็นรายรับประจำได้", money(*amount), i18n::date_short(l, *next)),
+                (Lang::Th, false) => format!("\"{name}\" ~{}/เดือน (ถัดไป {}) · ตั้งเป็นรายรับประจำได้", money(*amount), i18n::date_short(l, *next)),
+                (Lang::En, true) => format!("\"{name}\" ~{}/wk (next {}) · add as recurring", money(*amount), i18n::date_short(l, *next)),
+                (Lang::En, false) => format!("\"{name}\" ~{}/mo (next {}) · add as recurring", money(*amount), i18n::date_short(l, *next)),
             })
         }
         Insight::Subscription { label, category, amount, day } => {
             let c = cat(category);
             (c.icon, c.color, match l {
-                Lang::Th => format!("\"{label}\" จ่าย {} ทุกเดือนช่วงวันที่ {day} — ตั้งเป็นรายการประจำไว้ สมองจะหักให้ล่วงหน้า", money(*amount)),
-                Lang::En => format!("\"{label}\" is {} every month around day {day} — add it as a recurring bill so forecasts include it", money(*amount)),
+                Lang::Th => format!("\"{label}\" {} ทุกวันที่ {day} · ตั้งเป็นรายการประจำได้", money(*amount)),
+                Lang::En => format!("\"{label}\" {} around day {day} · add as recurring", money(*amount)),
             })
         }
     }
@@ -386,8 +386,8 @@ fn BrainCard() -> impl IntoView {
             return view! {
                 <div class="card tape brain">
                     <h3 class="hand with-buddy">{crate::cast::sticker(crate::cast::Who::Cat, l, 72)}{tr(l, "ลูกแก้วของแม่หมอเหมียว", "Madam Meow's crystal ball")}</h3>
-                    <p class="muted small">{tr(l, "จดรายจ่ายให้ครบ 3 วัน แล้วแม่หมอเหมียวจะเริ่มเห็นนิสัยการใช้เงินของคุณในลูกแก้ว ยิ่งจดนานยิ่งทายแม่น",
-                        "Log 3 days of spending and Piggy Brain starts learning your habits — the longer you log, the sharper it gets")}</p>
+                    <p class="muted small">{tr(l, "จดรายจ่ายครบ 3 วัน เพื่อเริ่มวิเคราะห์นิสัยการเงิน",
+                        "Log 3 days of spending to unlock habit forecasts")}</p>
                 </div>
             }.into_any();
         };
@@ -401,48 +401,48 @@ fn BrainCard() -> impl IntoView {
             _ => (tr(l, "มีประวัติระยะยาว", "Longer history"), None),
         };
         let learn_line = match (next, l) {
-            (Some(x), Lang::Th) => format!("เรียนรู้แล้ว {n} วัน · อีก {} วันจะฉลาดขึ้นอีกขั้น", x - n),
-            (Some(x), Lang::En) => format!("{n} days learned · next level in {} days", x - n),
+            (Some(x), Lang::Th) => format!("เรียนรู้ {n} วัน · อีก {} วันเลื่อนขั้น", x - n),
+            (Some(x), Lang::En) => format!("{n}d learned · {}d to next level", x - n),
             (None, Lang::Th) => format!("เรียนรู้จาก {n} วันล่าสุด"),
-            (None, Lang::En) => format!("Learning from your last {n} days"),
+            (None, Lang::En) => format!("From your last {n} days"),
         };
         let accuracy = m.learned.mape.map(|mape| {
             let better = m.learned.baseline_mape.filter(|b| *b > 0.0).map(|b| (1.0 - mape / b) * 100.0).filter(|g| *g >= 1.0);
             let t = match (l, better) {
-                (Lang::Th, Some(g)) => format!("ย้อนสอบกับข้อมูลจริงของคุณ: ความคลาดเคลื่อนสัมบูรณ์ของยอดสะสม 1–7 วัน เทียบกับยอดจริงเฉลี่ย {mape:.0}% — แม่นกว่าวิธีเฉลี่ยธรรมดา {g:.0}%"),
-                (Lang::Th, None) => format!("ย้อนสอบกับข้อมูลจริงของคุณ: ความคลาดเคลื่อนสัมบูรณ์ของยอดสะสม 1–7 วัน เทียบกับยอดจริงเฉลี่ย {mape:.0}%"),
-                (Lang::En, Some(g)) => format!("Back-tested on your own data: normalized absolute error of cumulative 1–7 day spending: {mape:.0}% — {g:.0}% better than a plain average"),
-                (Lang::En, None) => format!("Back-tested on your own data: normalized absolute error of cumulative 1–7 day spending: {mape:.0}%"),
+                (Lang::Th, Some(g)) => format!("คลาดเคลื่อนเฉลี่ย {mape:.0}% (แม่นกว่าค่าเฉลี่ย {g:.0}%)"),
+                (Lang::Th, None) => format!("คลาดเคลื่อนเฉลี่ย 1–7 วัน: {mape:.0}%"),
+                (Lang::En, Some(g)) => format!("1–7d error: {mape:.0}% ({g:.0}% better than average)"),
+                (Lang::En, None) => format!("1–7d forecast error: {mape:.0}%"),
             };
             view! { <p class="small">{t}</p> }
         });
         let method = match l {
-            Lang::Th => format!("วิธีที่เข้ากับคุณที่สุดตอนนี้: {}", model_name(l, m.learned.kind)),
-            Lang::En => format!("Best-fitting method for you: {}", model_name(l, m.learned.kind)),
+            Lang::Th => format!("โมเดล: {}", model_name(l, m.learned.kind)),
+            Lang::En => format!("Model: {}", model_name(l, m.learned.kind)),
         };
         // สมองตรวจตัวเอง: คำทาย 7 วันที่เคยบอกไว้ เทียบกับที่ใช้จริง (เก็บในเครื่อง ดู smart.rs)
         let self_check = st.txs.with(|t| crate::smart::forecast_check(t, today)).map(|(miss, n, (p, a))| {
             let t = match l {
-                Lang::Th => format!("ตรวจตัวเองย้อนหลัง: คำทาย 7 วัน {n} ครั้งล่าสุด พลาดเฉลี่ย {miss:.0}% (ครั้งล่าสุดทาย {} ใช้จริง {})", money(p.round()), money(a.round())),
-                Lang::En => format!("Self-check: last {n} seven-day forecasts missed by {miss:.0}% on average (latest: said {}, actual {})", money(p.round()), money(a.round())),
+                Lang::Th => format!("ตรวจย้อนหลัง {n} รอบ: พลาดเฉลี่ย {miss:.0}% (ล่าสุดทาย {} · จริง {})", money(p.round()), money(a.round())),
+                Lang::En => format!("Last {n} 7d checks: {miss:.0}% avg miss (last: {} vs {})", money(p.round()), money(a.round())),
             };
             view! { <p class="small">{t}</p> }
         });
         // สิ่งที่สมองใช้ทายอยู่ตอนนี้
         let mut notes: Vec<String> = vec![];
         if m.payday_cycle {
-            notes.push(tr(l, "รู้รอบเงินเข้าของคุณแล้ว: ทายตาม \"หลังเงินเข้า / กลางรอบ / ก่อนเงินเข้า\" แทนวันที่ในปฏิทิน", "Knows your payday cycle: forecasts follow after-payday / mid-cycle / pre-payday, not the calendar").into());
+            notes.push(tr(l, "ปรับตามรอบเงินเข้าของคุณ", "Follows your payday cycle").into());
         }
         if m.lump_per_day >= 1.0 {
             notes.push(match l {
-                Lang::Th => format!("แยกรายจ่ายก้อนใหญ่นานๆ ที (เฉลี่ยวันละ {}) ออกจากรายจ่ายทั่วไป ช่วงวันที่ทายจึงสมจริงขึ้น", money(m.lump_per_day.round())),
-                Lang::En => format!("Big one-off buys (about {}/day on average) are modelled separately for a more honest range", money(m.lump_per_day.round())),
+                Lang::Th => format!("แยกรายจ่ายก้อนใหญ่ (~{}/วัน) ออกต่างหาก", money(m.lump_per_day.round())),
+                Lang::En => format!("One-off spikes (~{}/day) modelled separately", money(m.lump_per_day.round())),
             });
         }
         if m.recorded_days < m.learned.days {
             notes.push(match l {
-                Lang::Th => format!("รู้ยอดจริง {} จาก {} วัน — วันที่ว่างไว้ นับเป็น ฿0 แค่ครึ่งเดียว (อาจลืมจด) กด \"ไม่ได้ใช้เงิน\" ในหน้าแรกให้สมองรู้ได้", m.recorded_days, m.learned.days),
-                Lang::En => format!("Known spending on {} of {} days — blank days count as only half a ฿0 day (might be forgotten); confirm no-spend days on Home", m.recorded_days, m.learned.days),
+                Lang::Th => format!("มีข้อมูล {}/{} วัน · กด \"ไม่ได้ใช้เงิน\" ช่วยให้แม่นขึ้น", m.recorded_days, m.learned.days),
+                Lang::En => format!("Logged {}/{} days · mark no-spend days to sharpen", m.recorded_days, m.learned.days),
             });
         }
         let notes = (!notes.is_empty()).then(|| view! { <ul class="brain-notes small muted">{notes.into_iter().map(|n| view! { <li>{n}</li> }).collect_view()}</ul> });
@@ -477,13 +477,16 @@ fn BrainCard() -> impl IntoView {
                 <h3 class="hand with-buddy">{crate::cast::sticker(crate::cast::Who::Cat, l, 72)}{tr(l, "ลูกแก้วของแม่หมอเหมียว", "Madam Meow's crystal ball")}<span class="chip">{level}</span></h3>
                 <span class="w100" inner_html=sketch::progress(n as f64 / 90.0, "#bfe8d2", "brain")></span>
                 <p class="small muted">{learn_line}</p>
-                {accuracy}
-                {self_check}
-                <p class="small muted">{method}</p>
-                {notes}
-                {m.used_prior.then(|| view! { <p class="small muted">{tr(l,
-                    "ช่วงนี้ข้อมูลยังน้อย เลยใช้ข้อมูล \"เกี่ยวกับฉัน\" ช่วยตั้งต้น — ยิ่งจดนานจะยิ่งเชื่อข้อมูลจริงมากขึ้น",
-                    "Data is still thin, so your \"About me\" info seeds the forecast — real data takes over as you log")}</p> })}
+                <details class="brain-details">
+                    <summary>{tr(l, "ดูรายละเอียดความแม่นยำ", "Forecast accuracy details")}</summary>
+                    {accuracy}
+                    {self_check}
+                    <p class="small muted">{method}</p>
+                    {notes}
+                    {m.used_prior.then(|| view! { <p class="small muted">{tr(l,
+                        "ใช้ข้อมูล \"เกี่ยวกับฉัน\" ช่วยตั้งต้นระหว่างข้อมูลยังน้อย",
+                        "Using \"About me\" baseline while history is thin")}</p> })}
+                </details>
                 {chart}
                 {habits}
             </div>

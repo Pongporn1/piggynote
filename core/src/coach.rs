@@ -280,10 +280,15 @@ pub fn scheduled(txs: &[Tx], schedule: &crate::cash::Schedule, spent_today: f64,
                             continue;
                         }
                         let from = of_cat.iter().map(|t| t.amount).sum::<f64>() / of_cat.len() as f64;
+                        // กินข้าววันปกติราคาประหยัดอยู่แล้ว (< 70 บาท/มื้อ) → ห้ามบอกให้ลดค่าอาหาร เพื่อไม่ให้กระทบการกินอยู่
+                        if c == "food" && from < 70.0 {
+                            continue;
+                        }
                         let times_per_day = of_cat.len() as f64 / data_days;
                         let pct = (remaining / per_day).min(0.25);
-                        // ปัดเป้าลงเป็นเลขจำง่าย (ลงท้าย 0 หรือ 5)
-                        let mut to = round5_down(from * (1.0 - pct)).max(5.0);
+                        // ปัดเป้าลงเป็นเลขจำง่าย (ลงท้าย 0 หรือ 5) และไม่ตั้งเป้ามื้อข้าวต่ำกว่าขั้นต่ำที่กินอิ่มได้จริง
+                        let min_to = if c == "food" { 55.0 } else { 5.0 };
+                        let mut to = round5_down(from * (1.0 - pct)).max(min_to);
                         // การปัดลงต้องไม่ทำให้ลดเกิน 25% (เช่น 73 → 50 แรงไป ให้เป็น 55)
                         if to < from * 0.75 {
                             to += 5.0;
@@ -470,5 +475,21 @@ mod tests {
         let s = Step::Trim { category: "fun".into(), now_per_day: 30.0, save_per_day: 15.0 };
         let back: Step = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn never_tells_frugal_eaters_to_cut_affordable_meals() {
+        // กินข้าวมื้อละ 50 บาทอยู่แล้ว + มีชานม/ช้อปปิ้ง และงบตึงมาก → โค้ชต้องไม่เสนอให้ลดราคาค่าอาหาร
+        let mut txs = Vec::new();
+        for day in 8..=14 {
+            let date = format!("2026-11-{day:02}");
+            txs.push(exp(&date, 50.0, "food", Some("ข้าว")));
+            txs.push(exp(&date, 50.0, "food", Some("ข้าวเย็น")));
+            txs.push(exp(&date, 50.0, "drink", Some("ชานม")));
+            txs.push(exp(&date, 40.0, "shopping", None));
+        }
+        let p = plan(&txs, d("2026-11-14"), d("2026-11-30"), 850.0, Context::default()).unwrap();
+        assert!(!p.steps.iter().any(|s| matches!(s, Step::Cheaper { category, .. } if category == "food")), "{:?}", p.steps);
+        assert!(!p.steps.is_empty());
     }
 }

@@ -89,8 +89,9 @@ pub fn SavingsPage() -> impl IntoView {
         let id = g.id.clone();
         st.update_discipline(move |d| d.goals.retain(|x| x.id != id));
         spawn_local(async move {
-            match api::add_tx(st, &tx).await {
-                Ok(saved) => {
+            // เข้าคิวในเครื่องเมื่อออฟไลน์ — การซื้อต้องถูกจดแม้ไม่มีเน็ต
+            match api::add_tx_or_queue(st, &tx).await {
+                Ok((saved, _queued)) => {
                     st.txs.update(|v| v.insert(0, saved));
                     st.persist_cache();
                     st.notify(tr(st.lang.get_untracked(), "ยินดีด้วย! บันทึกการซื้อแล้ว", "Congrats! Purchase recorded"));
@@ -166,7 +167,7 @@ pub fn SavingsPage() -> impl IntoView {
                         <Show when=open.clone()>
                             <div class="row loan-actions goal-actions">
                                 <div class="money-input"><span>"฿"</span>
-                                    <input type="number" inputmode="decimal" prop:value=move || amt.get() on:input=move |e| amt.set(event_target_value(&e))/>
+                                    <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" prop:value=move || amt.get() on:input=move |e| amt.set(event_target_value(&e))/>
                                 </div>
                                 <button class="btn primary" on:click={ let id = id_in.clone(); move |_| move_money(id.clone(), 1.0) }>{tr(l, "หยอด", "Add")}</button>
                                 <button class="btn" on:click={ let id = id_out.clone(); move |_| move_money(id.clone(), -1.0) }>{tr(l, "ถอน", "Take out")}</button>
@@ -186,7 +187,7 @@ pub fn SavingsPage() -> impl IntoView {
                 <div>
                     <label>{move || tr(st.lang.get(), "ยอดเป้าหมาย", "Target")}</label>
                     <div class="money-input"><span>"฿"</span>
-                        <input type="number" inputmode="decimal" placeholder="30000" prop:value=move || target.get() on:input=move |e| target.set(event_target_value(&e))/>
+                        <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="30000" prop:value=move || target.get() on:input=move |e| target.set(event_target_value(&e))/>
                     </div>
                 </div>
                 <div>

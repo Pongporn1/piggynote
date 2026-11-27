@@ -46,6 +46,8 @@ pub enum Modal {
     Overspend(Option<Advice>),
     /// วันเงินเข้า: เสนอแบ่งเงิน (หยอดเป้า + งบต่อวันถึงรอบหน้า)
     Payday(piggy_core::payday::Split),
+    /// วันเป้าหมายครบวันนี้ (หรือเลยมาแล้ว) — ชวนตั้งวันเป้าหมายใหม่
+    GoalReached(chrono::NaiveDate),
 }
 
 /// `Copy` ได้เพราะข้างในเป็น signal (ตัวชี้ไปยังค่า) — ส่งต่อให้ closure ได้สบาย

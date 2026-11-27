@@ -83,6 +83,13 @@ pub fn RecurringPage() -> impl IntoView {
         if n.is_empty() {
             n = cat_name(l, category::find_or_other(k, &c)).to_string();
         }
+        let dup = st.recurring.with_untracked(|v| {
+            v.iter().any(|r| r.active && r.kind == k && r.name.trim().to_lowercase() == n.to_lowercase() && (r.amount - a).abs() < 0.01 && r.day == d)
+        });
+        if dup {
+            st.notify(tr(l, "มีรายการประจำนี้อยู่แล้ว (ลบของเดิมหรือแก้ยอดก่อนนะ)", "This recurring item already exists"));
+            return;
+        }
         let r = NewRecurring { kind: k, name: n, amount: a, day: d, category: c, start_date: i18n::today() };
         saving.set(true);
         spawn_local(async move {
@@ -147,8 +154,8 @@ pub fn RecurringPage() -> impl IntoView {
     view! {
         <SubHeader th="ประจำ / ล่วงหน้า" en="Recurring / planned" icon="repeat" color=MINT buddy=crate::cast::Who::Turtle/>
         <p class="muted small">{move || tr(st.lang.get(),
-            "ถึงวันแล้ว แอปจะจดให้อัตโนมัติ และนับล่วงหน้าตอนพยากรณ์ว่าเงินพอถึงวันไหน (รายจ่ายประจำไม่นับเป็นการใช้เกินงบรายวัน)",
-            "The app records these on the day and counts them ahead when forecasting (bills don't count against your daily budget)")}</p>
+            "จดให้อัตโนมัติเมื่อถึงวัน และนับในคำทำนาย",
+            "Auto-logged on due dates & counted in forecasts")}</p>
         {move || {
             let fixed = plan::monthly_fixed_cost(&st.recurring.get());
             (fixed > 0.0).then(|| {
@@ -171,8 +178,8 @@ pub fn RecurringPage() -> impl IntoView {
                     let signed = format!("{}{}", if income { "+" } else { "−" }, money(r.amount));
                     let next = plan::next_pay_date(&r, today);
                     let sub = match l {
-                        Lang::Th => format!("ทุกวันที่ {} · ครั้งถัดไป {}", r.day, i18n::date_short(l, next)),
-                        Lang::En => format!("Every month on day {} · next {}", r.day, i18n::date_short(l, next)),
+                        Lang::Th => format!("วันที่ {} · ถัดไป {}", r.day, i18n::date_short(l, next)),
+                        Lang::En => format!("Day {} · next {}", r.day, i18n::date_short(l, next)),
                     };
                     let id = r.id.clone();
                     view! {
@@ -248,7 +255,7 @@ pub fn RecurringPage() -> impl IntoView {
                 <div>
                     <label>{move || tr(st.lang.get(), "จำนวนเงิน", "Amount")}</label>
                     <div class="money-input"><span>"฿"</span>
-                        <input type="number" inputmode="decimal" placeholder="15000"
+                        <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="15000"
                             prop:value=move || amount.get() on:input=move |e| amount.set(event_target_value(&e))/>
                     </div>
                 </div>
@@ -263,10 +270,10 @@ pub fn RecurringPage() -> impl IntoView {
                 </div>
             </div>
             <p class="muted small">{move || if once.get() {
-                tr(st.lang.get(), "ถึงวันจริงกด \"จ่ายแล้ว\" แอปจะจดเป็นรายจ่ายให้ (ยอดเปลี่ยนก็แก้ในประวัติได้)",
-                    "On the day, tap \"Paid\" and the app logs it for you")
+                tr(st.lang.get(), "ถึงวันกด \"จ่ายแล้ว\" เพื่อจดรายจ่าย",
+                    "Tap \"Paid\" on the day to log it")
             } else {
-                tr(st.lang.get(), "ถ้าเลือก 31 แต่เดือนนั้นมีแค่ 30 วัน จะลงวันสุดท้ายของเดือน", "Day 31 falls on the last day in shorter months")
+                tr(st.lang.get(), "วันที่ 31 = วันสิ้นเดือนในเดือนที่สั้นกว่า", "Day 31 uses month-end in shorter months")
             }}</p>
             <label>{move || tr(st.lang.get(), "หมวด", "Category")}</label>
             <div class="cat-grid">

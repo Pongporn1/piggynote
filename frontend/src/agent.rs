@@ -43,6 +43,37 @@ pub fn card_text(st: AppState, a: &Action, l: Lang, pending: bool) -> String {
             Some(t) => format!("{base}\n⚠️ {} {}", tr(l, "ดูเหมือนจดไปแล้ว:", "Looks already recorded:"), tx_text(&t)),
             None => base,
         },
+        Action::AddRecurring { .. } => match duplicate_recurring(st, a) {
+            Some(r) => format!(
+                "{base}\n⚠️ {} \"{}\" {} {} {}",
+                tr(l, "ดูเหมือนมีรายการประจำนี้อยู่แล้ว:", "Looks like this recurring item already exists:"),
+                r.name,
+                i18n::money(r.amount),
+                tr(l, "ทุกวันที่", "on day"),
+                r.day
+            ),
+            None => base,
+        },
+        Action::EditRecurring { target, .. } => match st.recurring.with_untracked(|v| resolve(v, target, |x| &x.id).cloned()) {
+            Some(x) => format!("{base} — {is} \"{}\" {} {} {}", x.name, i18n::money(x.amount), tr(l, "ทุกวันที่", "on day"), x.day),
+            None => missing(),
+        },
+        Action::EditSavingsGoal { goal_ref, .. } => match profile_item(st, |d| resolve(&d.goals, goal_ref, |x| &x.id).cloned()) {
+            Some(g) => format!("{base} — {is} \"{}\" ({} {} / {})", g.name, tr(l, "ออมแล้ว", "saved"), i18n::money(g.saved), i18n::money(g.target)),
+            None => missing(),
+        },
+        Action::EditLoan { target, .. } => match st.loans.with_untracked(|v| resolve(v, target, |x| &x.id).cloned()) {
+            Some(x) => {
+                let who = match (x.direction, l) {
+                    (piggy_core::LoanDir::Lend, Lang::Th) => format!("{} ยืมเรา", x.person),
+                    (piggy_core::LoanDir::Borrow, Lang::Th) => format!("เรายืม{}", x.person),
+                    (piggy_core::LoanDir::Lend, Lang::En) => format!("{} owes you", x.person),
+                    (piggy_core::LoanDir::Borrow, Lang::En) => format!("you owe {}", x.person),
+                };
+                format!("{base} — {who} {} ({} {})", i18n::money(x.amount), tr(l, "เหลือ", "left"), i18n::money((x.amount - x.paid).max(0.0)))
+            }
+            None => missing(),
+        },
         Action::RepayLoan { target, .. } | Action::DeleteLoan { target } => match st.loans.with_untracked(|v| resolve(v, target, |x| &x.id).cloned()) {
             Some(x) => {
                 let who = match (x.direction, l) {
@@ -77,16 +108,17 @@ pub fn card_text(st: AppState, a: &Action, l: Lang, pending: bool) -> String {
 }
 
 /// ตัวละครที่ "ถือการ์ด" ใบนี้ — ใครรับผิดชอบงานไหน (กำหนดตายตัว ไม่ขึ้นกับ AI)
+#[allow(dead_code)]
 pub fn owner(a: &Action) -> crate::cast::Who {
     use crate::cast::Who;
     match a {
         Action::AddTx { .. } | Action::EditLastTx { .. } | Action::DeleteLastTx | Action::EditTx { .. } | Action::DeleteTx { .. } => Who::Rabbit,
         Action::SetDailyBudget { .. } | Action::SetMonthlyBudget { .. } | Action::SetCategoryLimit { .. } | Action::NoSpend { .. } => Who::Shiba,
         Action::SetGoalDate { .. } | Action::SetMonthlyIncome { .. } => Who::Cat,
-        Action::AddRecurring { .. } | Action::DeleteRecurring { .. } | Action::AddPlanned { .. } | Action::DeletePlanned { .. } => Who::Turtle,
+        Action::AddRecurring { .. } | Action::EditRecurring { .. } | Action::DeleteRecurring { .. } | Action::AddPlanned { .. } | Action::DeletePlanned { .. } => Who::Turtle,
         Action::AddWish { .. } | Action::DecideWish { .. } => Who::Sloth,
-        Action::AddSavingsGoal { .. } | Action::SavingsMove { .. } | Action::DeleteSavingsGoal { .. } => Who::Squirrel,
-        Action::AddLoan { .. } | Action::RepayLoan { .. } | Action::DeleteLoan { .. } => Who::Fox,
+        Action::AddSavingsGoal { .. } | Action::EditSavingsGoal { .. } | Action::SavingsMove { .. } | Action::DeleteSavingsGoal { .. } => Who::Squirrel,
+        Action::AddLoan { .. } | Action::EditLoan { .. } | Action::RepayLoan { .. } | Action::DeleteLoan { .. } => Who::Fox,
         Action::SetBalance { .. } => Who::Pig,
         Action::SetNickname { .. } | Action::SetTheme { .. } | Action::SetLang { .. } | Action::Open { .. } => Who::Owl,
     }
@@ -102,6 +134,21 @@ pub fn duplicate_of(st: AppState, a: &Action) -> Option<Tx> {
             .min_by_key(|x| (x.date - day).num_days().abs())
             .cloned()
     })
+}
+
+/// รายการประจำที่น่าจะซ้ำของเดิม: ชนิดเดียวกัน ชื่อเหมือนกัน หรือวันเดียวกันและยอดใกล้กัน (±0.5)
+pub fn duplicate_recurring(st: AppState, a: &Action) -> Option<piggy_core::Recurring> {
+    let Action::AddRecurring { kind, name, amount, day, .. } = a else { return None };
+    let n = name.trim().to_lowercase();
+    st.recurring.with_untracked(|v| {
+        v.iter()
+            .find(|r| r.active && r.kind == *kind && (r.name.trim().to_lowercase() == n || (r.day == *day && (r.amount - amount).abs() < 0.5)))
+            .cloned()
+    })
+}
+
+pub fn has_duplicate(st: AppState, a: &Action) -> bool {
+    duplicate_of(st, a).is_some() || duplicate_recurring(st, a).is_some()
 }
 
 fn find_tx(st: AppState, target: &str) -> Option<Tx> {
@@ -343,6 +390,64 @@ pub async fn run(st: AppState, a: Action, ask_open: Option<crate::cast::AskOpen>
             })
             .await
             .map(|_| done)
+        }
+        Action::EditRecurring { target, kind, name, amount, day, category } => {
+            let r = st.recurring.with_untracked(|v| resolve(v, &target, |x| &x.id).cloned()).ok_or_else(|| tr(l, "หารายการประจำนี้ไม่เจอ", "Recurring item not found").to_string())?;
+            let k = kind.unwrap_or(r.kind);
+            let cat = match category {
+                Some(c) => category::find_or_other(k, &c).id.to_string(),
+                None if category::find(k, &r.category).is_some() => r.category.clone(),
+                None => category::find_or_other(k, "other").id.to_string(),
+            };
+            let u = piggy_core::model::RecurringUpdate {
+                kind: k,
+                name: name.unwrap_or_else(|| r.name.clone()),
+                amount: amount.unwrap_or(r.amount),
+                day: day.unwrap_or(r.day),
+                category: cat,
+            };
+            let saved = api::update_recurring(st, &r.id, &u).await?;
+            st.recurring.update(|v| {
+                if let Some(x) = v.iter_mut().find(|x| x.id == r.id) {
+                    *x = saved;
+                }
+                v.sort_by_key(|x| (x.kind == Kind::Expense, x.day));
+            });
+            st.persist_cache();
+            Ok(tr(l, "แก้แล้ว", "Updated").into())
+        }
+        Action::EditSavingsGoal { goal_ref, name, target, deadline } => {
+            let g = profile_item(st, |d| resolve(&d.goals, &goal_ref, |x| &x.id).cloned()).ok_or_else(|| tr(l, "หาเป้าออมนี้ไม่เจอ", "Savings goal not found").to_string())?;
+            save_profile(st, |p| {
+                if let Some(x) = p.discipline.goals.iter_mut().find(|x| x.id == g.id) {
+                    if let Some(n) = name { x.name = n; }
+                    if let Some(t) = target { x.target = t; }
+                    if let Some(d) = deadline { x.deadline = Some(d); }
+                }
+            })
+            .await?;
+            Ok(tr(l, "แก้แล้ว", "Updated").into())
+        }
+        Action::EditLoan { target, person, amount, due, note } => {
+            let loan = st.loans.with_untracked(|v| resolve(v, &target, |x| &x.id).cloned()).ok_or_else(|| tr(l, "หารายการยืมนี้ไม่เจอ", "Loan not found").to_string())?;
+            let new_amount = amount.unwrap_or(loan.amount);
+            if new_amount + 0.005 < loan.paid {
+                return Err(tr(l, "ยอดใหม่น้อยกว่ายอดที่คืนไปแล้ว", "New amount is less than already repaid").into());
+            }
+            let edit = piggy_core::model::LoanEdit {
+                person: person.unwrap_or_else(|| loan.person.clone()),
+                amount: new_amount,
+                due_date: due.or(loan.due_date),
+                note: note.or(loan.note.clone()),
+            };
+            let saved = api::edit_loan(st, &loan.id, &edit).await?;
+            st.loans.update(|v| {
+                if let Some(x) = v.iter_mut().find(|x| x.id == saved.id) {
+                    *x = saved;
+                }
+            });
+            st.persist_cache();
+            Ok(tr(l, "แก้แล้ว", "Updated").into())
         }
         Action::Open { screen } => {
             st.tab.set(match screen {

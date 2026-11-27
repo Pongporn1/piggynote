@@ -169,24 +169,41 @@ pub struct NewRecurring {
     pub start_date: NaiveDate,
 }
 
-pub fn validate_recurring(r: &NewRecurring) -> Result<(), &'static str> {
-    if !r.amount.is_finite() || r.amount <= 0.0 || r.amount > 100_000_000.0 {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecurringUpdate {
+    pub kind: Kind,
+    pub name: String,
+    pub amount: f64,
+    pub day: u32,
+    pub category: String,
+}
+
+fn validate_recurring_fields(kind: Kind, name: &str, amount: f64, day: u32, category: &str) -> Result<(), &'static str> {
+    if !amount.is_finite() || amount <= 0.0 || amount > 100_000_000.0 {
         return Err("invalid amount");
     }
-    if !(1..=31).contains(&r.day) {
+    if !(1..=31).contains(&day) {
         return Err("day must be 1-31");
     }
-    if !valid_date(r.start_date) {
-        return Err("invalid start date");
-    }
-    let n = r.name.trim().chars().count();
+    let n = name.trim().chars().count();
     if n == 0 || n > 40 {
         return Err("name must be 1-40 characters");
     }
-    if crate::category::find(r.kind, &r.category).is_none() {
+    if crate::category::find(kind, category).is_none() {
         return Err("unknown category");
     }
     Ok(())
+}
+
+pub fn validate_recurring(r: &NewRecurring) -> Result<(), &'static str> {
+    if !valid_date(r.start_date) {
+        return Err("invalid start date");
+    }
+    validate_recurring_fields(r.kind, &r.name, r.amount, r.day, &r.category)
+}
+
+pub fn validate_recurring_update(u: &RecurringUpdate) -> Result<(), &'static str> {
+    validate_recurring_fields(u.kind, &u.name, u.amount, u.day, &u.category)
 }
 
 // ───────────────────────── ยืม / ให้ยืม ─────────────────────────
@@ -278,6 +295,31 @@ pub struct LoanUpdate {
     pub settled: bool,
 }
 
+/// แก้ไขข้อมูลรายการยืม/ให้ยืม (ชื่อคน ยอด นัดคืน โน้ต)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoanEdit {
+    pub person: String,
+    pub amount: f64,
+    #[serde(default)]
+    pub due_date: Option<NaiveDate>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+pub fn validate_loan_edit(e: &LoanEdit) -> Result<(), &'static str> {
+    if !e.amount.is_finite() || e.amount <= 0.0 || e.amount > 100_000_000.0 {
+        return Err("invalid amount");
+    }
+    let n = e.person.trim().chars().count();
+    if n == 0 || n > 40 {
+        return Err("name must be 1-40 characters");
+    }
+    if e.note.as_deref().is_some_and(|s| s.chars().count() > 80) {
+        return Err("note is too long (max 80)");
+    }
+    Ok(())
+}
+
 // ───────────────────────── สแกนใบเสร็จ ─────────────────────────
 
 /// ผลที่ AI อ่านได้จากใบเสร็จหนึ่งใบ (ผู้ใช้แก้ได้ก่อนบันทึก)
@@ -291,4 +333,10 @@ pub struct ReceiptGuess {
     pub date: Option<NaiveDate>,
     #[serde(default)]
     pub category: Option<String>,
+    /// ชนิดสลิป: "expense" (ซื้อของ/จ่ายร้าน), "transfer_person" (โอนให้บุคคล), "self_transfer" (โอนเข้าบัญชีตัวเอง/ออม)
+    #[serde(default)]
+    pub slip_kind: Option<String>,
+    /// บันทึกช่วยจำบนสลิป (ถ้ามี)
+    #[serde(default)]
+    pub memo: Option<String>,
 }

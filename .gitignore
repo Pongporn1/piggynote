@@ -15,3 +15,6 @@ node_modules
 /.agents/perf/tools/
 /.agents/perf/results/
 /.agents/perf/.wrangler/
+
+# ผล scan/สถานะของเครื่องมือ security scan (ใช้เฉพาะเครื่อง)
+.mimosa/

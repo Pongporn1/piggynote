@@ -130,10 +130,13 @@ pub fn parse(question: &str, today: NaiveDate) -> Option<Span> {
             .collect();
         for p in parts {
             let v: Vec<u32> = p.split(sep).filter_map(|x| x.parse().ok()).collect();
-            let date = match v.as_slice() {
-                [y, m, d] if *y > 31 => as_year(*y).and_then(|y| NaiveDate::from_ymd_opt(y, *m, *d)),
-                [d, m, y] => as_year(*y).and_then(|y| NaiveDate::from_ymd_opt(y, *m, *d)),
-                [d, m] if *m <= 12 => {
+            let date = match (sep, v.as_slice()) {
+                (_, [y, m, d]) if *y > 31 => as_year(*y).and_then(|y| NaiveDate::from_ymd_opt(y, *m, *d)),
+                (_, [d, m, y]) => as_year(*y).and_then(|y| NaiveDate::from_ymd_opt(y, *m, *d)),
+                // "1.5" ปะปนกับเงินทศนิยม ("งบ 1.5 บาท", "ใช้ไป 2.11") — คนไทยเขียนวันที่แบบจุดสองชุดแทบไม่มี
+                // จึงรับเฉพาะแบบมีปีครบ (5.11.2568) ส่วนสองชุดให้เป็นเงิน ไม่ตีความเป็นวัน
+                ('.', _) => None,
+                (_, [d, m]) if *m <= 12 => {
                     let mut dt = NaiveDate::from_ymd_opt(today.year(), *m, *d);
                     if dt.is_some_and(|x| x > today) {
                         dt = NaiveDate::from_ymd_opt(today.year() - 1, *m, *d);
@@ -353,6 +356,17 @@ mod tests {
         assert_eq!(p("เดือนที่แล้ว"), Some(Span::Month(2026, 10)));
         assert_eq!(p("ปีนี้ใช้ไปเท่าไหร่แล้ว"), Some(Span::Year(2026)));
         assert_eq!(p("last year"), Some(Span::Year(2025)));
+    }
+
+    #[test]
+    fn decimal_amounts_are_not_dates() {
+        // เงินทศนิยมแบบจุดเคยถูกตีความเป็นวันที่ ("1.5" → 1 พ.ค.) แล้ว AI รายงานสมุดวันผิด
+        assert_eq!(p("งบ 1.5 บาท"), None);
+        assert_eq!(p("ใช้ไป 2.11 บาท"), None);
+        // วันที่แบบจุดที่มีปีครบยังอ่านได้ (พ.ศ. 2569 = ค.ศ. 2026) และรูปแบบ / กับ - เหมือนเดิม
+        assert_eq!(p("ใช้วันที่ 5.11.2569"), Some(Span::Day(d(2026, 11, 5))));
+        assert_eq!(p("ใช้วันที่ 5/11"), Some(Span::Day(d(2026, 11, 5))));
+        assert_eq!(p("ใช้วันที่ 5-11"), Some(Span::Day(d(2026, 11, 5))));
     }
 
     #[test]

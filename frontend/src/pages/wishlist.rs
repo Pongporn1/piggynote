@@ -1,17 +1,76 @@
 //! หน้าพักก่อนซื้อ: ของที่อยากได้ต้องรอ 24 ชั่วโมงก่อนกดซื้อ
 //! กันซื้อตามอารมณ์ — ถ้าผ่านไปแล้วยังอยากได้จริงค่อยซื้อ ถ้าไม่อยากแล้วก็นับเป็นเงินที่ประหยัดได้
 
-use super::{cat_name, new_id, parse_money, SubHeader};
+use super::ask::Chat;
+use super::{cat_name, new_id, parse_money, snapshot, SubHeader};
 use crate::api;
+use crate::cast::{sticker, AskOpen, Who};
 use crate::i18n::{self, money, tr, Lang};
 use crate::icons;
-use crate::state::use_app;
+use crate::state::{use_app, AppState};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use piggy_core::brain::{self, PurchaseImpact, Verdict, World};
 use piggy_core::category::{self, PINK};
-use piggy_core::discipline::{self as dis, Wish, WishStatus, WISH_WAIT_MS};
+use piggy_core::discipline::{self as dis, SavingsGoal, Wish, WishStatus, WISH_WAIT_MS};
 use piggy_core::{Kind, NewTx};
 use std::time::Duration;
+
+fn simulate_wish(st: AppState, amount: f64) -> Option<PurchaseImpact> {
+    let snap = snapshot(st);
+    let p = st.profile.get().unwrap_or_default();
+    let recs = st.recurring.get();
+    let loans = st.loans.get();
+    let clock = st.clock.get();
+    st.txs.with(|t| {
+        let w = World {
+            txs: t,
+            clock,
+            balance: snap.balance,
+            recs: &recs,
+            loans: &loans,
+            planned: &p.discipline.planned,
+            about: &p.discipline.about,
+            no_spend: &p.discipline.no_spend,
+            horizon_days: 365,
+        };
+        brain::simulate_purchase(
+            snap.balance,
+            snap.spent_today,
+            amount,
+            clock.today,
+            snap.target,
+            t,
+            &recs,
+            &loans,
+            &p.discipline.planned,
+            Some(w),
+        )
+    })
+}
+
+fn verdict_badge(l: Lang, v: Verdict) -> (&'static str, &'static str) {
+    match v {
+        Verdict::Fine { .. } => (tr(l, "ซื้อได้สบาย", "Fits budget"), "sim-ok"),
+        Verdict::Tight { .. } => (tr(l, "ตึงนิดหน่อย", "A bit tight"), "sim-warn"),
+        Verdict::TooTight { .. } => (tr(l, "หนักเกินไป", "Too tight"), "sim-bad"),
+        Verdict::CantAfford { .. } => (tr(l, "เงินยังไม่พอ", "Not enough yet"), "sim-bad"),
+    }
+}
+
+fn impact_pill_text(l: Lang, sim: &PurchaseImpact) -> String {
+    let m = |v: f64| money(v.floor().max(0.0));
+    match sim.verdict {
+        Verdict::CantAfford { short } => match l {
+            Lang::Th => format!("ขาดอีก {}", money(short)),
+            Lang::En => format!("{} short", money(short)),
+        },
+        _ => match l {
+            Lang::Th => format!("งบ/วัน {} → {}", m(sim.daily_before), m(sim.daily_after)),
+            Lang::En => format!("Daily {} → {}", m(sim.daily_before), m(sim.daily_after)),
+        },
+    }
+}
 
 #[component]
 pub fn WishlistPage() -> impl IntoView {
@@ -19,6 +78,7 @@ pub fn WishlistPage() -> impl IntoView {
     let name = RwSignal::new(String::new());
     let price = RwSignal::new(String::new());
     let cat = RwSignal::new("shopping".to_string());
+    let expanded = RwSignal::new(None::<String>);
     // นาฬิกา: อัปเดตทุกนาทีให้นับถอยหลังขยับ
     let now = RwSignal::new(js_sys::Date::now());
     if let Ok(h) = set_interval_with_handle(move || now.set(js_sys::Date::now()), Duration::from_secs(60)) {
@@ -54,8 +114,9 @@ pub fn WishlistPage() -> impl IntoView {
         if buy {
             let tx = NewTx { kind: Kind::Expense, amount: w.price, category: w.category.clone(), note: Some(w.name.clone()), date: i18n::today() };
             spawn_local(async move {
-                match api::add_tx(st, &tx).await {
-                    Ok(saved) => {
+                // เข้าคิวในเครื่องเมื่อออฟไลน์ — การซื้อต้องถูกจดแม้ไม่มีเน็ต
+                match api::add_tx_or_queue(st, &tx).await {
+                    Ok((saved, _queued)) => {
                         st.txs.update(|v| v.insert(0, saved));
                         st.persist_cache();
                         st.notify(tr(st.lang.get_untracked(), "คิดมาดีแล้ว บันทึกการซื้อแล้ว", "Thought through — purchase recorded"));
@@ -72,18 +133,58 @@ pub fn WishlistPage() -> impl IntoView {
         }
     };
 
+    let move_to_savings = move |w: Wish| {
+        let l = st.lang.get_untracked();
+        let target_name = w.name.trim().to_lowercase();
+        let wish_name = w.name.clone();
+        let wid = w.id.clone();
+        st.update_discipline(move |d| {
+            if let Some(x) = d.wishlist.iter_mut().find(|x| x.id == wid) {
+                x.status = WishStatus::Skipped;
+            }
+            if !d.goals.iter().any(|g| g.name.trim().to_lowercase() == target_name) {
+                d.goals.push(SavingsGoal {
+                    id: new_id(),
+                    name: w.name.clone(),
+                    target: w.price,
+                    saved: 0.0,
+                    deadline: None,
+                    icon: "star".into(),
+                });
+            }
+        });
+        expanded.set(None);
+        st.notify(match l {
+            Lang::Th => format!("ย้าย \"{wish_name}\" ไปหน้าเป้าออมเงินแล้ว 🐿️"),
+            Lang::En => format!("Moved \"{wish_name}\" to Savings goals 🐿️"),
+        });
+    };
+
+    let ask_cat = move |w: Wish| {
+        let l = st.lang.get_untracked();
+        let msg = match l {
+            Lang::Th => format!("ช่วยดูหน่อย ถ้าจะซื้อ {} ราคา {} บาท ควรซื้อเลยหรือรอก่อนดี", w.name, w.price.round()),
+            Lang::En => format!("Should I buy {} for ฿{} now or wait?", w.name, w.price.round()),
+        };
+        if let Some(chat) = use_context::<Chat>() {
+            chat.draft.set(Some(msg));
+        }
+        if let Some(open) = use_context::<AskOpen>() {
+            open.0.set(true);
+        }
+    };
+
     view! {
         <SubHeader th="พักก่อนซื้อ" en="Wait before buying" icon="hourglass" color=PINK buddy=crate::cast::Who::Sloth/>
         <p class="muted small">{move || tr(st.lang.get(),
-            "อยากได้อะไร จดไว้ก่อน รอ 24 ชั่วโมงแล้วค่อยตัดสินใจ ส่วนใหญ่พอผ่านไปจะไม่อยากได้แล้ว",
-            "Park anything you want to buy. After 24 hours, decide — most cravings fade")}</p>
+            "จดไว้รอ 24 ชม. ค่อยตัดสินใจ",
+            "Park it for 24h before deciding")}</p>
 
         {move || {
             let l = st.lang.get();
             let saved = st.profile.with(|p| p.as_ref().map(|p| dis::wish_saved(&p.discipline)).unwrap_or(0.0));
             view! {
                 <div class="card tilt-l pop saved-card" style="--i:0">
-                    <span class="corner" inner_html=icons::svg("sparkle", 40, "#ffe59a")></span>
                     <div class="label">{tr(l, "ประหยัดได้จากการไม่ซื้อ", "Saved by not buying")}</div>
                     <div class="huge green">{money(saved)}</div>
                 </div>
@@ -113,12 +214,23 @@ pub fn WishlistPage() -> impl IntoView {
                         (WishStatus::Waiting, false, Lang::En) => format!("{hours_left}h to go"),
                     };
                     let waiting = w.status == WishStatus::Waiting;
-                    let (w_buy, w_skip, w_del) = (w.clone(), w.clone(), w.id.clone());
+                    let wid = w.id.clone();
+                    let wid_btn = w.id.clone();
+                    let sim_opt = if waiting { simulate_wish(st, w.price) } else { None };
+                    let is_open = expanded.get().as_deref() == Some(wid.as_str());
+                    let (w_buy, w_skip, w_del, w_save, w_ask) = (w.clone(), w.clone(), w.id.clone(), w.clone(), w.clone());
                     view! {
                         <div class="loan" class:done=!waiting>
                             <div class="tx">
                                 <span class="tx-ic" class:bob=waiting && !ready inner_html=icons::svg(if waiting && !ready { "hourglass" } else { c.icon }, 38, c.color)></span>
-                                <span class="tx-main"><b>{w.name.clone()}</b><small>{format!("{} · {}", cat_name(l, c), status)}</small></span>
+                                <span class="tx-main">
+                                    <b>{w.name.clone()}</b>
+                                    <small>{format!("{} · {}", cat_name(l, c), status)}</small>
+                                    {sim_opt.as_ref().map(|sim| {
+                                        let (_, cls) = verdict_badge(l, sim.verdict);
+                                        view! { <span class=format!("wish-impact-pill {cls}")>{impact_pill_text(l, sim)}</span> }
+                                    })}
+                                </span>
                                 <span class="amt">{money(w.price)}</span>
                             </div>
                             <div class="row loan-actions">
@@ -128,6 +240,11 @@ pub fn WishlistPage() -> impl IntoView {
                                             {if ready { tr(l, "ซื้อเลย", "Buy it") } else { tr(l, "ยังซื้อไม่ได้", "Not yet") }}
                                         </button>
                                         <button class="chip ok" on:click=move |_| decide(w_skip.clone(), false)>{tr(l, "ไม่ซื้อแล้ว", "Skip it")}</button>
+                                        <button class="chip ghost" class:on=is_open on:click=move |_| {
+                                            expanded.update(|cur| {
+                                                *cur = if cur.as_deref() == Some(wid_btn.as_str()) { None } else { Some(wid_btn.clone()) };
+                                            });
+                                        }>{tr(l, "🔮 จำลองก่อนซื้อ", "🔮 Simulate")}</button>
                                     }.into_any()
                                 } else {
                                     view! {
@@ -137,6 +254,12 @@ pub fn WishlistPage() -> impl IntoView {
                                     }.into_any()
                                 }}
                             </div>
+                            {sim_opt.filter(|_| waiting && is_open).map(|sim| {
+                                render_impact_panel(l, &sim, false, Some((
+                                    Callback::new(move |_| move_to_savings(w_save.clone())),
+                                    Callback::new(move |_| ask_cat(w_ask.clone())),
+                                )))
+                            })}
                         </div>
                     }
                 }).collect_view().into_any()
@@ -153,7 +276,7 @@ pub fn WishlistPage() -> impl IntoView {
                 <div>
                     <label>{move || tr(st.lang.get(), "ราคา", "Price")}</label>
                     <div class="money-input"><span>"฿"</span>
-                        <input type="number" inputmode="decimal" prop:value=move || price.get() on:input=move |e| price.set(event_target_value(&e))/>
+                        <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" prop:value=move || price.get() on:input=move |e| price.set(event_target_value(&e))/>
                     </div>
                 </div>
             </div>
@@ -166,7 +289,93 @@ pub fn WishlistPage() -> impl IntoView {
                         inner_html=icons::svg(c.icon, 26, c.color)></button> }
                 }).collect_view()}
             </div>
+            {move || {
+                let l = st.lang.get();
+                parse_money(&price.get())
+                    .filter(|p| *p > 0.0)
+                    .and_then(|p| simulate_wish(st, p).map(|sim| render_impact_panel(l, &sim, true, None)))
+            }}
             <button class="btn primary big" on:click=add>{move || tr(st.lang.get(), "พักไว้ 24 ชม.", "Park for 24h")}</button>
+        </div>
+    }
+}
+
+fn render_impact_panel(
+    l: Lang,
+    sim: &PurchaseImpact,
+    compact: bool,
+    actions: Option<(Callback<()>, Callback<()>)>,
+) -> impl IntoView {
+    let m_round = |v: f64| money(v.round());
+    let (verdict_txt, cls) = verdict_badge(l, sim.verdict);
+    let target_s = i18n::date_short(l, sim.target);
+    let daily_txt = format!("{} → {}/{}", m_round(sim.daily_before.floor().max(0.0)), m_round(sim.daily_after.floor().max(0.0)), tr(l, "วัน", "day"));
+    let second_label = match sim.verdict {
+        Verdict::CantAfford { .. } => tr(l, "เงินในมือตอนนี้", "Current cash"),
+        _ => tr(l, "เงินเหลือหลังซื้อ", "Left after buy"),
+    };
+    let second_val = match sim.verdict {
+        Verdict::CantAfford { short } => match l {
+            Lang::Th => format!("{} (ขาด {})", m_round(sim.balance_before), m_round(short)),
+            Lang::En => format!("{} ({} short)", m_round(sim.balance_before), m_round(short)),
+        },
+        _ => m_round(sim.balance_after.max(0.0)),
+    };
+    let days_chip = sim.days_lost.filter(|d| *d > 0).map(|d| match l {
+        Lang::Th => format!("⏳ เงินหมดเร็วขึ้น {d} วัน"),
+        Lang::En => format!("⏳ -{d}d runway"),
+    });
+    let chance_chip = sim.chance_before.zip(sim.chance_after).map(|(b, a)| match l {
+        Lang::Th => format!("🔮 โอกาสพอถึงเป้า {b:.0}% → {a:.0}%"),
+        Lang::En => format!("🔮 Goal odds {b:.0}% → {a:.0}%"),
+    });
+    let tip = match (&sim.verdict, sim.next_income, sim.suggested_save_per_day) {
+        (Verdict::Fine { .. }, _, _) => tr(l, "ยังเหลืองบชีวิตประจำวันพอถึงเป้าหมาย ถ้าคิดครบ 24 ชม. แล้วยังอยากได้ จัดได้เลย", "Leaves enough for daily essentials through your goal — safe if you still want it after 24h.").to_string(),
+        (_, Some((d, a)), _) => match l {
+            Lang::Th => format!("เงินเข้ารอบหน้า {} ({}) — ลองย้ายไปเป้าออมแล้วรอซื้อตอนนั้นจะสบายใจกว่า", i18n::date_short(l, d), m_round(a)),
+            Lang::En => format!("Next money in {} ({}) — moving to a savings goal keeps daily essentials safe.", i18n::date_short(l, d), m_round(a)),
+        },
+        (_, None, Some(save_day)) => match l {
+            Lang::Th => format!("เก็บแยกวันละราว {} สัก 2 สัปดาห์ จะซื้อได้โดยไม่กระทบค่ากินอยู่", m_round(save_day)),
+            Lang::En => format!("Setting aside ~{}/day lets you buy it without squeezing daily essentials.", m_round(save_day)),
+        },
+        _ => tr(l, "พักไว้ก่อนเพื่อไม่ให้เบียดงบกินอยู่ประจำวัน", "Holding off protects your daily essentials budget.").to_string(),
+    };
+
+    view! {
+        <div class="wish-sim" class:compact=compact>
+            <div class="wish-sim-head">
+                {sticker(Who::Cat, l, 36)}
+                <b>{tr(l, "แม่หมอจำลองผลกระทบ", "Impact simulation")}</b>
+                <span class=format!("chip {cls}")>{verdict_txt}</span>
+            </div>
+            <div class="wish-sim-grid">
+                <div class="wish-sim-stat">
+                    <small class="muted">{match l { Lang::Th => format!("งบต่อวันถึง {target_s}"), Lang::En => format!("Daily budget to {target_s}") }}</small>
+                    <b>{daily_txt}</b>
+                </div>
+                <div class="wish-sim-stat">
+                    <small class="muted">{second_label}</small>
+                    <b>{second_val}</b>
+                </div>
+            </div>
+            {(days_chip.is_some() || chance_chip.is_some()).then(|| view! {
+                <div class="wish-sim-extra">
+                    {days_chip.map(|t| view! { <span class="chip">{t}</span> })}
+                    {chance_chip.map(|t| view! { <span class="chip">{t}</span> })}
+                </div>
+            })}
+            <p class="wish-sim-tip small muted">{tip}</p>
+            {actions.map(|(on_save, on_ask)| view! {
+                <div class="wish-sim-actions">
+                    <button type="button" class="btn small" on:click=move |_| on_save.run(())>
+                        {tr(l, "🐿️ ย้ายไปเป้าออม", "🐿️ Move to Savings")}
+                    </button>
+                    <button type="button" class="btn small primary" on:click=move |_| on_ask.run(())>
+                        {tr(l, "🔮 ปรึกษาแม่หมอ", "🔮 Ask Cat")}
+                    </button>
+                </div>
+            })}
         </div>
     }
 }

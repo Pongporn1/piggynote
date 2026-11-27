@@ -1189,6 +1189,94 @@ pub fn what_if_buy(w: World, amount: f64, target: NaiveDate, spent_today: f64) -
     })
 }
 
+/// ผลจำลองผลกระทบสำหรับหน้า "พักก่อนซื้อ" — ทำงานได้แม้ข้อมูลยังน้อยกว่า 3 วัน
+#[derive(Debug, Clone, PartialEq)]
+pub struct PurchaseImpact {
+    pub amount: f64,
+    pub balance_before: f64,
+    pub balance_after: f64,
+    pub target: NaiveDate,
+    pub days_to_target: i64,
+    pub daily_before: f64,
+    pub daily_after: f64,
+    pub verdict: Verdict,
+    pub days_lost: Option<i64>,
+    pub chance_before: Option<f64>,
+    pub chance_after: Option<f64>,
+    pub next_income: Option<(NaiveDate, f64)>,
+    pub suggested_save_per_day: Option<f64>,
+}
+
+/// จำลอง "ถ้าซื้อของราคา `amount` วันนี้" โดยรวมกำหนดการรับ-จ่าย และใช้ `what_if_buy` เมื่อมีประวัติเพียงพอ
+pub fn simulate_purchase(
+    balance: f64,
+    spent_today: f64,
+    amount: f64,
+    today: NaiveDate,
+    target: NaiveDate,
+    txs: &[Tx],
+    recs: &[Recurring],
+    loans: &[Loan],
+    planned: &[Planned],
+    world: Option<World>,
+) -> Option<PurchaseImpact> {
+    if !(amount.is_finite() && amount > 0.0) {
+        return None;
+    }
+    let target = target.max(today);
+    let days_to_target = (target - today).num_days() + 1;
+    let daily_before = crate::cash::Schedule::new(balance, today, target, txs, recs, loans, planned).allowance(spent_today).per_day;
+    let daily_after = crate::cash::Schedule::new(balance - amount, today, target, txs, recs, loans, planned).allowance(spent_today).per_day;
+    let ahead = crate::cash::Schedule::new(balance, today, today + Duration::days(60), txs, recs, loans, planned);
+    let next_income = ahead.events().find(|(d, a)| *d > today && *a > 0.0);
+
+    let (verdict, days_lost, chance_before, chance_after) = if let Some(wi) = world.and_then(|w| what_if_buy(w, amount, target, spent_today)) {
+        let lost = match (wi.before, wi.after) {
+            (Projection::Until { days: d1, .. }, Projection::Until { days: d2, .. }) if d1 > d2 => Some((d1 - d2).max(1)),
+            (Projection::Until { days: d1, .. }, Projection::Broke) if d1 > 0 => Some(d1),
+            (Projection::Beyond { horizon }, Projection::Until { until, .. }) if horizon >= until => Some((horizon - until).num_days().max(1)),
+            _ => None,
+        };
+        (wi.verdict(), lost, wi.chance_before, wi.chance_after)
+    } else {
+        let limit = daily_after.floor().max(0.0);
+        let v = if amount > balance + 0.005 {
+            Verdict::CantAfford { short: amount - balance }
+        } else if daily_after < 50.0 || (daily_before > 1.0 && daily_after < daily_before * 0.45) {
+            Verdict::TooTight { left: balance - amount, per_day_limit: limit }
+        } else if daily_before > 1.0 && daily_after < daily_before * 0.75 {
+            Verdict::Tight { per_day_limit: limit }
+        } else {
+            Verdict::Fine { per_day_limit: limit }
+        };
+        (v, None, None, None)
+    };
+
+    let suggested_save_per_day = match verdict {
+        Verdict::CantAfford { .. } | Verdict::TooTight { .. } | Verdict::Tight { .. } => {
+            let days = next_income.map(|(d, _)| (d - today).num_days().clamp(7, 30)).unwrap_or(14);
+            Some((amount / days as f64).ceil())
+        }
+        Verdict::Fine { .. } => None,
+    };
+
+    Some(PurchaseImpact {
+        amount,
+        balance_before: balance,
+        balance_after: balance - amount,
+        target,
+        days_to_target,
+        daily_before,
+        daily_after,
+        verdict,
+        days_lost,
+        chance_before,
+        chance_after,
+        next_income,
+        suggested_save_per_day,
+    })
+}
+
 // ───────────────────────── 6) สรุปรายสัปดาห์ (เก็บลงฐานข้อมูล + ส่งให้ AI เขียนคำแนะนำ) ─────────────────────────
 
 /// สรุปหนึ่งสัปดาห์ (จันทร์–อาทิตย์) — เป็นตัวเลขล้วน AI แค่ "เล่า" จากตัวเลขพวกนี้ ไม่ได้คิดเลขเอง
@@ -1651,5 +1739,41 @@ mod tests {
         assert!(matches!(small.verdict(), Verdict::Fine { .. }), "{:?}", small.verdict());
         let tight = what_if_buy(w, 2900.0, target, 0.0).unwrap();
         assert!(matches!(tight.verdict(), Verdict::TooTight { per_day_limit, .. } if per_day_limit < 10.0), "{:?}", tight.verdict());
+    }
+
+    #[test]
+    fn simulate_purchase_covers_thin_and_rich_histories() {
+        let today = d("2026-11-16");
+        let target = d("2026-11-25"); // 10 วันรวมวันนี้
+        // ข้อมูลน้อย (world = None): ใช้ fallback schedule & safety thresholds
+        let fine = simulate_purchase(3000.0, 0.0, 200.0, today, target, &[], &[], &[], &[], None).unwrap();
+        assert_eq!(fine.days_to_target, 10);
+        assert!(matches!(fine.verdict, Verdict::Fine { .. }), "{:?}", fine.verdict);
+        assert!(fine.suggested_save_per_day.is_none());
+
+        let tight = simulate_purchase(3000.0, 0.0, 1000.0, today, target, &[], &[], &[], &[], None).unwrap();
+        assert!(matches!(tight.verdict, Verdict::Tight { .. }), "{:?}", tight.verdict);
+        assert!(tight.suggested_save_per_day.is_some());
+
+        let cant = simulate_purchase(500.0, 0.0, 900.0, today, target, &[], &[], &[], &[], None).unwrap();
+        assert_eq!(cant.verdict, Verdict::CantAfford { short: 400.0 });
+
+        // มีประวัติ 70 วัน: ใช้ what_if_buy + days_lost + chance
+        let txs = weekend_spender(70, today - Duration::days(1));
+        let rec = Recurring {
+            id: "s".into(), kind: Kind::Income, name: "เงินเดือน".into(),
+            amount: 15000.0, day: 25, category: "salary".into(),
+            start_date: d("2026-01-01"), active: true, last_posted: None,
+        };
+        let w = World { txs: &txs, clock: Clock::end_of(today), balance: 3000.0, recs: &[rec.clone()], loans: &[], planned: &[], about: &About::default(), no_spend: &[], horizon_days: 365 };
+        let sim = simulate_purchase(3000.0, 0.0, 1500.0, today, target, &txs, &[rec], &[], &[], Some(w)).unwrap();
+        assert!(sim.chance_before.is_some() && sim.chance_after.is_some());
+        assert!(sim.chance_after.unwrap() <= sim.chance_before.unwrap());
+        assert_eq!(sim.next_income, Some((d("2026-11-25"), 15000.0)));
+
+        let w_no_inc = World { recs: &[], ..w };
+        let sim_runway = simulate_purchase(3000.0, 0.0, 1500.0, today, target, &txs, &[], &[], &[], Some(w_no_inc)).unwrap();
+        assert!(sim_runway.chance_after.unwrap() < sim_runway.chance_before.unwrap());
+        assert!(sim_runway.days_lost.is_some_and(|d| d > 0));
     }
 }

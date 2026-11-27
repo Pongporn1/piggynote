@@ -223,7 +223,7 @@ pub fn init(env: &Env) {
 async fn used_today() -> Option<f64> {
     let today = today_utc();
     let now = Date::now().as_millis() as f64;
-    let cached = USED_CACHE.with(|c| c.borrow().clone()).filter(|(d, at, _)| *d == today && now - at < 60_000.0);
+    let cached = USED_CACHE.with(|c| c.borrow().clone()).filter(|(d, at, _)| *d == today && now - at < 120_000.0);
     let stored = match cached {
         Some((_, _, n)) => n,
         None => {
@@ -248,6 +248,18 @@ pub fn has_backup() -> bool {
     BACKUPS.with(|v| !v.borrow().is_empty())
 }
 
+/// อุ่นแคชยอดใช้วันนี้ล่วงหน้า (เรียกขนานกับ auth/gather ก่อนส่งเข้า AI)
+pub async fn warm_used_today() {
+    if has_backup() && !cf_known_empty() {
+        let _ = used_today().await;
+    }
+}
+
+/// มียอดค้างหรือธงเต็มโควตาที่รอ flush ลงฐานข้อมูลไหม
+pub fn has_pending() -> bool {
+    pending_for(&today_utc()) > 0.0 || FULL.with(|f| f.borrow().is_some())
+}
+
 /// (neurons ต่อ 1 ล้าน token ขาเข้า, ขาออก) — ตามตารางราคา Workers AI
 fn rates(model: &str) -> (f64, f64) {
     if model.contains("gpt-oss-120b") {
@@ -270,6 +282,34 @@ pub fn neurons(model: &str, out: &Value) -> f64 {
     (tok("prompt_tokens", "input_tokens") * rin + tok("completion_tokens", "output_tokens") * rout) / 1_000_000.0
 }
 
+/// ประมาณ Neurons ของคำขอที่แนบรูป "ก่อน" ได้คำตอบจริง — ใช้ตอนคำขอ Workers AI ถูกทิ้งกลางทาง
+/// จาก hedged race (ตัวสำรองตอบไวกว่า) เพราะคำขอที่ยิงออกไปแล้ว Cloudflare คิดบิลเสมอ
+/// นับหยาบๆ: รูปละ ~2,000 token (ตั้งสูงไว้เพราะนับเกินปลอดภัยกว่านับขาด) + ข้อความ ~4 ตัวอักษร/token + max_tokens ขาออก
+fn vision_neurons_estimate(model: &str, input: &Value) -> f64 {
+    let mut images = 0usize;
+    let mut text_len = 0usize;
+    if let Some(ms) = input.get("messages").and_then(Value::as_array) {
+        for m in ms {
+            match m.get("content").and_then(Value::as_array) {
+                Some(parts) => {
+                    for p in parts {
+                        match p.get("type").and_then(Value::as_str) {
+                            Some("image_url") => images += 1,
+                            Some("text") => text_len += p.get("text").and_then(Value::as_str).map(|s| s.len()).unwrap_or(0),
+                            _ => text_len += p.to_string().len(),
+                        }
+                    }
+                }
+                None => text_len += m.get("content").and_then(Value::as_str).map(|s| s.len()).unwrap_or(0),
+            }
+        }
+    }
+    let (rin, rout) = rates(model);
+    let out = input.get("max_tokens").and_then(Value::as_f64).filter(|n| *n > 0.0).unwrap_or(256.0);
+    let in_tokens = 2_000.0 * images as f64 + text_len as f64 / 4.0;
+    (in_tokens * rin + out * rout) / 1_000_000.0
+}
+
 /// เรียก AI พร้อมนับ Neurons — ใช้แทน ai.run ทุกจุด
 /// ลำดับ: Workers AI ก่อน → ถ้าโควตาหมด/error และมี key สำรอง → ลูกแก้วสำรองตาม BACKUPS_ORDER
 pub async fn run(ai: &Ai, model: &str, input: Value) -> Result<Value> {
@@ -278,9 +318,35 @@ pub async fn run(ai: &Ai, model: &str, input: Value) -> Result<Value> {
     run_tier(ai, model, input, deep).await
 }
 
+fn record_cf_err(es: &str) {
+    // 4006 / 3036 = ใช้โควตาฟรีรายวันของ Workers AI หมดแล้ว (Cloudflare ใช้ทั้งสองรหัส)
+    if is_quota(es) {
+        // ตั้งยอดเป็น "เต็ม" เฉพาะรหัส 3036 (โควตาหมดจริงตามเอกสาร Cloudflare)
+        // 4006 ไม่มีในเอกสาร → พักไว้ 30 นาที ไม่ตั้งยอดเต็ม
+        if is_hard_quota(es) {
+            let day = today_utc();
+            FULL.with(|f| *f.borrow_mut() = Some(day));
+        }
+        CF_EMPTY_AT.with(|c| c.set(Some(Date::now().as_millis() as f64)));
+    }
+}
+
+async fn cf_run_timeout(ai: &Ai, model: &str, input: Value, timeout_secs: u64) -> Result<Value> {
+    let send = Box::pin(ai.run(model, input));
+    let limit = Box::pin(Delay::from(std::time::Duration::from_secs(timeout_secs)));
+    match futures_util::future::select(send, limit).await {
+        futures_util::future::Either::Left((r, _)) => r,
+        futures_util::future::Either::Right(_) => {
+            console_error!("workers ai {model} timeout ({timeout_secs}s)");
+            Err(Error::RustError(format!("workers ai {model}: timeout")))
+        }
+    }
+}
+
 /// เหมือน run แต่บอกเองว่าเป็นคำถามซับซ้อนไหม (แชตใช้ตัวนี้ — ตัดสินจากคำถามของผู้ใช้)
 /// deep = true → ตัวสำรองเรียงตาม DEEP_ORDER (Gemini คิดนานก่อน) · false → FAST_ORDER (ตัวตอบไวก่อน)
 pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<Value> {
+    let image = has_image(&input);
     if has_backup() {
         // เพิ่งรู้ว่าโควตาหมด → ไปตัวสำรองเลย (ประหยัดเวลารอคำปฏิเสธ)
         if cf_known_empty() {
@@ -290,6 +356,53 @@ pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<
         if used_today().await.is_some_and(|n| n >= SOFT_CAP) {
             return backup(&input, deep).await;
         }
+    }
+    if image {
+        if has_backup() {
+            let cf_input = input.clone();
+            let bk_input = input.clone();
+            let cf = Box::pin(cf_run_timeout(ai, model, cf_input, CF_VISION_TIMEOUT_SECS));
+            let hedged = Box::pin(async move {
+                Delay::from(std::time::Duration::from_secs(VISION_HEDGE_SECS)).await;
+                backup(&bk_input, false).await
+            });
+            return match futures_util::future::select(cf, hedged).await {
+                futures_util::future::Either::Left((Ok(v), _)) => {
+                    add_pending(&today_utc(), neurons(model, &v));
+                    Ok(v)
+                }
+                futures_util::future::Either::Left((Err(e), _)) => {
+                    let es = e.to_string();
+                    record_cf_err(&es);
+                    console_log!("workers ai vision failed ({es}), using backup");
+                    if let Ok(v) = backup(&input, false).await {
+                        return Ok(v);
+                    }
+                    Err(e)
+                }
+                futures_util::future::Either::Right((Ok(v), _)) => {
+                    console_log!("vision: workers ai slower than {VISION_HEDGE_SECS}s, used fast vision backup");
+                    // คำขอ Workers AI ที่ยังค้างถูกทิ้ง → Cloudflare ยังคิดบิลอยู่ จึงต้องจองค่าประมาณไว้ด้วย
+                    // ไม่งั้นยอดใช้วันนี้นับต่ำกว่าจริงและเพดาน SOFT_CAP รั่ว (ถ้าคำขอค้างพังเองภายหลัง = นับเกินเล็กน้อย ปลอดภัยกว่า)
+                    add_pending(&today_utc(), vision_neurons_estimate(model, &input));
+                    Ok(v)
+                }
+                futures_util::future::Either::Right((Err(_), cf)) => {
+                    let r = cf.await;
+                    match &r {
+                        Ok(v) => add_pending(&today_utc(), neurons(model, v)),
+                        Err(e) => record_cf_err(&e.to_string()),
+                    }
+                    r
+                }
+            };
+        }
+        let r = cf_run_timeout(ai, model, input.clone(), CF_VISION_TIMEOUT_SECS).await;
+        match &r {
+            Ok(v) => add_pending(&today_utc(), neurons(model, v)),
+            Err(e) => record_cf_err(&e.to_string()),
+        }
+        return r;
     }
     let r: Result<Value> = ai.run(model, input.clone()).await;
     match &r {
@@ -412,16 +525,17 @@ async fn backup(input: &Value, deep: bool) -> Result<Value> {
     // ตัวแรกเป็น Gemini (ตอบดีแต่ key ฟรีต่อคิวนาน) → "เผื่อมือ": ถาม Gemini ก่อน ถ้าเกิน HEDGE_SECS ยังไม่ตอบ
     // ก็ถาม NVIDIA ไปพร้อมกัน ใครตอบสำเร็จก่อนใช้คนนั้น — Gemini เร็ววันไหนได้ Gemini, ช้าวันไหนไม่ต้องรอเกือบนาที
     if let Some(((g, gkey), rest)) = list.split_first().filter(|(f, r)| matches!(f.0.think, Think::Gemini) && !r.is_empty()) {
+        let hedge = if deep { HEDGE_DEEP_SECS } else { HEDGE_SECS };
         let gem = Box::pin(async move { try_one(g, gkey, input).await });
         let others = Box::pin(async move {
-            Delay::from(std::time::Duration::from_secs(if deep { HEDGE_DEEP_SECS } else { HEDGE_SECS })).await;
+            Delay::from(std::time::Duration::from_secs(hedge)).await;
             chain(rest, input).await
         });
         return match futures_util::future::select(gem, others).await {
             futures_util::future::Either::Left((Ok(v), _)) => Ok(v),
             futures_util::future::Either::Left((Err(_), others)) => others.await,
             futures_util::future::Either::Right((Ok(v), _)) => {
-                console_log!("backup: gemini slower than {HEDGE_SECS}s, used next backup");
+                console_log!("backup: gemini slower than {hedge}s, used next backup");
                 Ok(v)
             }
             futures_util::future::Either::Right((Err(_), gem)) => gem.await,
@@ -431,12 +545,12 @@ async fn backup(input: &Value, deep: bool) -> Result<Value> {
 }
 
 /// รอ Gemini กี่วินาทีก่อนถามตัวถัดไปพร้อมกัน (คำถามซับซ้อนให้เวลาคิดนานกว่า)
-const HEDGE_SECS: u64 = 8;
-const HEDGE_DEEP_SECS: u64 = 20;
+const HEDGE_SECS: u64 = 4;
+const HEDGE_DEEP_SECS: u64 = 5;
 
-/// คำถามทั่วไป: ตัวที่ตอบไวที่สุดก่อน (~1 วิ) · Gemini ไว้ท้าย
+/// คำถามทั่วไป: ตัวที่ตอบไวและตามคำสั่ง/ref แม่นก่อน (รูปจะกรองเอา vision-only ออกอัตโนมัติ) · Gemini ไว้ท้าย
 const FAST_ORDER: [&str; 9] = [
-    "nemotron-vl", "groq-qwen", "nemotron-lightning", "groq-gpt-oss", "nemotron-ultra", "nemotron-bolt", "openrouter-free", "gemma-26b", "gemini-hydrogen",
+    "groq-gpt-oss", "nemotron-ultra", "nemotron-vl", "nemotron-lightning", "gemma-26b", "nemotron-bolt", "groq-qwen", "openrouter-free", "gemini-hydrogen",
 ];
 /// คำถามซับซ้อน (วิเคราะห์ วางแผน เปรียบเทียบ ถ้า…จะเป็นยังไง): ตัวที่คิดเก่งก่อน
 /// Gemini 4 Hydrogen → gpt-oss-120b (Groq) → Nemotron Ultra (ใหญ่สุด) → ที่เหลือ
@@ -480,9 +594,13 @@ async fn try_one(b: &'static Backup, key: &str, input: &Value) -> Result<Value> 
     }
 }
 
-/// รอตัวสำรองแต่ละตัวได้นานสุดกี่วินาที (รวมอ่านรูป) — เกินนี้ข้ามไปตัวถัดไป
-const BACKUP_TIMEOUT_SECS: u64 = 25;
-const GEMINI_TIMEOUT_SECS: u64 = 45;
+/// รอตัวสำรองแต่ละตัวได้นานสุดกี่วินาที (อ่านรูปตัดไวกว่าข้อความ) — เกินนี้ข้ามไปตัวถัดไป
+const BACKUP_TIMEOUT_SECS: u64 = 15;
+const GEMINI_TIMEOUT_SECS: u64 = 25;
+const VISION_HEDGE_SECS: u64 = 4;
+const CF_VISION_TIMEOUT_SECS: u64 = 16;
+const VISION_BACKUP_TIMEOUT_SECS: u64 = 10;
+const VISION_GEMINI_TIMEOUT_SECS: u64 = 16;
 /// รหัสสถานะสมมติสำหรับ "หมดเวลา" (ใช้ตัดสินใจพักตัวนั้น)
 const TIMEOUT: u16 = 599;
 
@@ -501,8 +619,13 @@ async fn call_backup(b: &Backup, key: &str, input: &Value) -> std::result::Resul
         // จำกัดเวลารอ: ตัวไหนค้าง (เคยเจอค้าง 2 นาที) ให้ตัดทิ้งแล้วไปตัวถัดไป ผู้ใช้จะได้ไม่ต้องรอนาน
         let fetch = Fetch::Request(req);
         let send = Box::pin(fetch.send());
-        // Gemini (key ฟรี) ต่อคิวนาน ~20-25 วิ → ให้รอได้ 45 วิ (เจ้าของแอปยอมรอได้) · ตัวอื่น 25 วิ
-        let wait = if matches!(b.think, Think::Gemini) { GEMINI_TIMEOUT_SECS } else { BACKUP_TIMEOUT_SECS };
+        let is_img = has_image(input);
+        let wait = match (matches!(b.think, Think::Gemini), is_img) {
+            (true, true) => VISION_GEMINI_TIMEOUT_SECS,
+            (true, false) => GEMINI_TIMEOUT_SECS,
+            (false, true) => VISION_BACKUP_TIMEOUT_SECS,
+            (false, false) => BACKUP_TIMEOUT_SECS,
+        };
         let limit = Box::pin(Delay::from(std::time::Duration::from_secs(wait)));
         let mut resp = match futures_util::future::select(send, limit).await {
             futures_util::future::Either::Left((r, _)) => r.map_err(|e| (0, e))?,

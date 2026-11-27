@@ -95,25 +95,34 @@ fn starts_with(c: &[char], i: usize, word: &str, ignore_case: bool) -> Option<us
     same.then_some(i + w.len())
 }
 
+fn is_hspace(ch: char) -> bool {
+    matches!(ch, ' ' | '\u{00a0}' | '\u{202f}' | '\u{2009}' | '\u{2007}' | '\u{200a}')
+}
+
 /// ตัวเลขสำคัญที่เริ่มตรงตำแหน่ง i → ตำแหน่งจบ
 fn fact_at(c: &[char], i: usize) -> Option<usize> {
     // ต้องไม่ต่อท้ายตัวอักษรอังกฤษ/ตัวเลข (เช่น "A4", "12" กลางตัวเลข) — ตัวไทยติดกันได้ เพราะภาษาไทยไม่เว้นวรรค ("วันละ150บาท")
     if i > 0 && ((c[i - 1].is_alphanumeric() && !is_thai(c[i - 1])) || c[i - 1].is_ascii_digit()) {
         return None;
     }
-    // ฿150 / -฿150 / ฿1,250.50
-    let s = if c[i] == '-' && c.get(i + 1) == Some(&'฿') { i + 1 } else { i };
+    // ฿150 / -฿150 / −฿150 / ฿1,250.50
+    let is_minus = matches!(c[i], '-' | '−' | '\u{2011}');
+    let s = if is_minus && c.get(i + 1) == Some(&'฿') { i + 1 } else { i };
     if c.get(s) == Some(&'฿') {
-        let end = number(c, s + 1)?;
+        let mut n_start = s + 1;
+        while c.get(n_start).is_some_and(|ch| is_hspace(*ch)) {
+            n_start += 1;
+        }
+        let end = number(c, n_start)?;
         // "฿150/วัน" หรือ "฿150 ต่อวัน" → รวมหน่วยต่อวันด้วย
         return Some(per_unit(c, end));
     }
-    if c[i] == '-' {
+    if is_minus {
         return None;
     }
     let n_end = number(c, i)?;
     let mut j = n_end;
-    if c.get(j) == Some(&' ') {
+    while c.get(j).is_some_and(|ch| is_hspace(*ch)) {
         j += 1;
     }
     for u in UNITS {
@@ -129,8 +138,12 @@ fn fact_at(c: &[char], i: usize) -> Option<usize> {
             e += 1;
         }
         // ปีต่อท้าย (2569 / 2026 / 69)
-        if c.get(e) == Some(&' ') {
-            if let Some(y) = number(c, e + 1).filter(|y| (2..=4).contains(&(y - e - 1))) {
+        if c.get(e).is_some_and(|ch| is_hspace(*ch)) {
+            let mut y_start = e + 1;
+            while c.get(y_start).is_some_and(|ch| is_hspace(*ch)) {
+                y_start += 1;
+            }
+            if let Some(y) = number(c, y_start).filter(|y| (2..=4).contains(&(y - y_start))) {
                 e = y;
             }
         }
@@ -141,8 +154,12 @@ fn fact_at(c: &[char], i: usize) -> Option<usize> {
 
 /// ต่อท้าย "/วัน", "ต่อวัน", "/เดือน", "ต่อเดือน", "a day"
 fn per_unit(c: &[char], e: usize) -> usize {
-    for tail in ["/วัน", " /วัน", "/เดือน", " ต่อวัน", "ต่อวัน", " ต่อเดือน", "ต่อเดือน", "/day", " a day", " per day", "/month"] {
-        if let Some(x) = starts_with(c, e, tail, true) {
+    let mut s = e;
+    while c.get(s).is_some_and(|ch| is_hspace(*ch)) {
+        s += 1;
+    }
+    for tail in ["/วัน", "ต่อวัน", "/เดือน", "ต่อเดือน", "/day", "a day", "per day", "/month"] {
+        if let Some(x) = starts_with(c, s, tail, true) {
             return x;
         }
     }
@@ -187,5 +204,18 @@ mod tests {
         assert!(marked("ร้านน้ำอชาย4มช อีกนิด ข้อ 2 ของปี 2026").is_empty());
         // ** ไม่ครบคู่ → ไม่เป็นไฮไลต์ แต่ตัวเลขยังถูกจับได้
         assert_eq!(marked("ok **฿50"), vec![("fact", "฿50".into())]);
+    }
+
+    #[test]
+    fn detects_unicode_horizontal_whitespace_and_minus() {
+        assert_eq!(
+            marked("ลดชานมประหยัด ≈ 30\u{202f}บาท ต่อเดือน และ 1,234\u{00a0}บาท ฿\u{202f}500 −฿459"),
+            vec![
+                ("fact", "30\u{202f}บาท ต่อเดือน".into()),
+                ("fact", "1,234\u{00a0}บาท".into()),
+                ("fact", "฿\u{202f}500".into()),
+                ("fact", "−฿459".into()),
+            ]
+        );
     }
 }

@@ -13,7 +13,7 @@ use base64::Engine;
 use gloo_net::http::{Request, RequestBuilder};
 use gloo_storage::{LocalStorage, SessionStorage, Storage};
 use leptos::prelude::*;
-use piggy_core::model::{LoanUpdate, ReceiptGuess};
+use piggy_core::model::{LoanEdit, LoanUpdate, ReceiptGuess, RecurringUpdate};
 use piggy_core::{Loan, NewLoan, NewRecurring, NewTx, Profile, Recurring, Tx};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -749,6 +749,9 @@ pub async fn fetch_recurring(st: AppState) -> Result<Vec<Recurring>, String> {
 pub async fn add_recurring(st: AppState, r: &NewRecurring) -> Result<Recurring, String> {
     call(st, M::Post, "/api/recurring", to_json(r)?).await
 }
+pub async fn update_recurring(st: AppState, id: &str, u: &RecurringUpdate) -> Result<Recurring, String> {
+    call(st, M::Patch, &format!("/api/recurring/{id}"), to_json(u)?).await
+}
 pub async fn delete_recurring(st: AppState, id: &str) -> Result<(), String> {
     authed(st, M::Delete, &format!("/api/recurring/{id}"), None).await.map(|_| ())
 }
@@ -795,6 +798,9 @@ pub async fn add_loan_full(st: AppState, l: &NewLoan, paid_for: Option<&str>) ->
 }
 pub async fn update_loan(st: AppState, id: &str, u: &LoanUpdate) -> Result<Loan, String> {
     call(st, M::Patch, &format!("/api/loans/{id}"), to_json(u)?).await
+}
+pub async fn edit_loan(st: AppState, id: &str, e: &LoanEdit) -> Result<Loan, String> {
+    call(st, M::Put, &format!("/api/loans/{id}"), to_json(e)?).await
 }
 pub async fn delete_loan(st: AppState, id: &str) -> Result<(), String> {
     authed(st, M::Delete, &format!("/api/loans/{id}"), None).await.map(|_| ())
@@ -882,11 +888,6 @@ async fn reload_inner(st: AppState) {
             }
         }
     }
-}
-
-/// The endpoint interprets a question only. Transactions stay on the device.
-pub async fn interpret_question(st: AppState, question: &str) -> Result<piggy_core::ask::Intent, String> {
-    call(st, M::Post, "/api/ask/interpret", to_json(&serde_json::json!({"question":question}))?).await
 }
 
 /// คุยกับแม่หมอเหมียว: ส่งคำถาม + สรุปตัวเลข (ไม่ใช่รายการดิบ) ให้ AI ตอบเป็นภาษาคน

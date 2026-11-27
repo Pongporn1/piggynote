@@ -214,6 +214,7 @@ pub async fn smart_push(env: &Env) -> Result<()> {
     }
     let supa = Supa::from_env(env)?;
     let today = today_bangkok();
+    let tomorrow = today + chrono::Duration::days(1);
     let get = |path: String| {
         let (supa, service) = (&supa, &service);
         async move {
@@ -236,13 +237,11 @@ pub async fn smart_push(env: &Env) -> Result<()> {
         #[serde(flatten)]
         tx: piggy_core::Tx,
     }
-    let from = today - chrono::Duration::days(piggy_core::routine::WINDOW);
-    let rows: Vec<Row> = serde_json::from_str(&get(format!(
-        "transactions?select=user_id,id,kind,amount,category,note,date,created_at,source_key&user_id=in.({ids})&date=gte.{from}&date=lte.{today}"
-    )).await?)?;
-    let mut txs: HashMap<String, Vec<piggy_core::Tx>> = HashMap::new();
-    for r in rows {
-        txs.entry(r.user_id).or_default().push(r.tx);
+    #[derive(Deserialize)]
+    struct RecRow {
+        user_id: String,
+        #[serde(flatten)]
+        rec: piggy_core::Recurring,
     }
     #[derive(Deserialize)]
     struct P {
@@ -252,13 +251,49 @@ pub async fn smart_push(env: &Env) -> Result<()> {
         #[serde(default)]
         nickname: Option<String>,
         #[serde(default)]
+        daily_budget: Option<f64>,
+        #[serde(default)]
         discipline: serde_json::Value,
     }
-    let profiles: HashMap<String, P> = serde_json::from_str::<Vec<P>>(&get(format!("profiles?select=user_id,lang,nickname,discipline&user_id=in.({ids})")).await?)
+    let from = today - chrono::Duration::days(piggy_core::routine::WINDOW);
+    let tx_fut = get(format!(
+        "transactions?select=user_id,id,kind,amount,category,note,date,created_at,source_key&user_id=in.({ids})&date=gte.{from}&date=lte.{today}"
+    ));
+    let prof_fut = get(format!("profiles?select=user_id,lang,nickname,daily_budget,discipline&user_id=in.({ids})"));
+    let rec_fut = get(format!(
+        "recurring_incomes?select=user_id,id,kind,name,amount,day,category,start_date,active,last_posted&user_id=in.({ids})&active=eq.true"
+    ));
+    let loan_fut = get(format!(
+        "loans?select=user_id,id,direction,person,amount,paid,date,due_date,note,settled&user_id=in.({ids})&settled=eq.false"
+    ));
+    let ((tx_res, prof_res), (rec_res, loan_res)) = futures_util::future::join(
+        futures_util::future::join(tx_fut, prof_fut),
+        futures_util::future::join(rec_fut, loan_fut),
+    ).await;
+    let rows: Vec<Row> = serde_json::from_str(&tx_res?)?;
+    let mut txs: HashMap<String, Vec<piggy_core::Tx>> = HashMap::new();
+    for r in rows {
+        txs.entry(r.user_id).or_default().push(r.tx);
+    }
+    let profiles: HashMap<String, P> = prof_res
+        .ok()
+        .and_then(|b| serde_json::from_str::<Vec<P>>(&b).ok())
         .unwrap_or_default()
         .into_iter()
         .map(|p| (p.user_id.clone(), p))
         .collect();
+    let mut recs_by_user: HashMap<String, Vec<piggy_core::Recurring>> = HashMap::new();
+    if let Ok(b) = rec_res {
+        for r in serde_json::from_str::<Vec<RecRow>>(&b).unwrap_or_default() {
+            recs_by_user.entry(r.user_id).or_default().push(r.rec);
+        }
+    }
+    let mut loans_by_user: HashMap<String, Vec<Loan>> = HashMap::new();
+    if let Ok(b) = loan_res {
+        for l in serde_json::from_str::<Vec<LoanRow>>(&b).unwrap_or_default() {
+            loans_by_user.entry(l.user_id).or_default().push(l.loan);
+        }
+    }
     // ตัดสินใจทีละคน: ส่งอะไร (ไม่ส่ง = None)
     let mut message: HashMap<String, serde_json::Value> = HashMap::new();
     let empty = vec![];
@@ -269,9 +304,6 @@ pub async fn smart_push(env: &Env) -> Result<()> {
             .and_then(|p| p.discipline.get("no_spend").cloned())
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
-        if no_spend.contains(&today) {
-            continue;
-        }
         // เวลาที่ผู้ใช้เลือกเองมาก่อน · ไม่ได้เลือก = เวลาที่มักจด (เรียนรู้เอง, ยังไม่รู้ = 2 ทุ่ม)
         let chosen = p
             .and_then(|p| p.discipline.get("remind_hour"))
@@ -283,18 +315,68 @@ pub async fn smart_push(env: &Env) -> Result<()> {
             continue;
         }
         let th = p.and_then(|p| p.lang.as_deref()) != Some("en");
-        let name = p.and_then(|p| p.nickname.clone()).unwrap_or_default();
-        let logged = t.iter().any(|x| x.date == today && x.source_key.is_none());
+        let name = p.and_then(|p| p.nickname.as_deref()).unwrap_or("");
+        let daily_budget = p.and_then(|p| p.daily_budget).filter(|b| b.is_finite() && *b > 0.0);
+        let logged_today = t.iter().any(|x| x.date == today && x.source_key.is_none());
         let missing = piggy_core::routine::missing(t, today, hour * 60 + 59, 420, &no_spend, &[], 2);
-        if !logged {
-            message.insert(uid.clone(), crate::push::reminder(th, &name, &missing));
-        } else if !missing.is_empty() {
-            message.insert(uid.clone(), crate::push::forgot(th, &missing));
-        } else if chosen.is_some() {
-            // เลือกเวลาเอง = อยากได้แจ้งเตือนทุกวันตามเวลานั้น → จดครบแล้วก็ส่งสรุปสั้นๆ แทนการเงียบ
-            let mine: Vec<_> = t.iter().filter(|x| x.date == today && x.source_key.is_none()).collect();
-            let spent: f64 = mine.iter().filter(|x| x.kind == piggy_core::Kind::Expense).map(|x| x.amount).sum();
-            message.insert(uid.clone(), crate::push::summary(th, mine.len(), spent));
+        let entries_today = t.iter().filter(|x| x.date == today && x.source_key.is_none()).count();
+        let spent_today = piggy_core::budget::spent_on(t, today);
+        let streak_days = daily_budget.map(|b| piggy_core::discipline::streak(t, today, b).current).unwrap_or(0);
+
+        // หาบิลประจำ / รายจ่ายก้อนที่วางไว้ วันนี้หรือพรุ่งนี้ (เลือกยอดใหญ่สุด)
+        let mut upcoming_bill: Option<crate::push::UpcomingBill> = None;
+        if let Some(recs) = recs_by_user.get(uid) {
+            for r in recs.iter().filter(|r| r.active && r.kind == piggy_core::Kind::Expense) {
+                let d = piggy_core::plan::next_pay_date(r, today);
+                let days_away = (d - today).num_days();
+                if (0..=1).contains(&days_away) && upcoming_bill.as_ref().is_none_or(|b| r.amount > b.amount) {
+                    upcoming_bill = Some(crate::push::UpcomingBill { name: r.name.clone(), amount: r.amount, days_away });
+                }
+            }
+        }
+        let planned: Vec<piggy_core::discipline::Planned> = p
+            .and_then(|p| p.discipline.get("planned").cloned())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        for pl in &planned {
+            let days_away = (pl.date - today).num_days();
+            if (0..=1).contains(&days_away) && (pl.date == today || pl.date == tomorrow) && upcoming_bill.as_ref().is_none_or(|b| pl.amount > b.amount) {
+                upcoming_bill = Some(crate::push::UpcomingBill { name: pl.name.clone(), amount: pl.amount, days_away });
+            }
+        }
+
+        // หานัดคืนเงิน วันนี้หรือพรุ่งนี้ (เลือกยอดค้างสูงสุด)
+        let due_loan = loans_by_user.get(uid).and_then(|ls| {
+            ls.iter()
+                .filter(|l| !l.settled && l.outstanding() > 0.0)
+                .filter_map(|l| l.due_date.map(|d| (l, (d - today).num_days())))
+                .filter(|(_, da)| (0..=1).contains(da))
+                .max_by(|(a, _), (b, _)| a.outstanding().total_cmp(&b.outstanding()))
+                .map(|(l, days_away)| crate::push::DueLoan {
+                    person: l.person.clone(),
+                    amount: l.outstanding(),
+                    borrow: l.direction == LoanDir::Borrow,
+                    days_away,
+                })
+        });
+
+        let push_ctx = crate::push::PushContext {
+            th,
+            name,
+            hour,
+            logged_today,
+            no_spend_today: no_spend.contains(&today),
+            entries_today,
+            spent_today,
+            daily_budget,
+            streak_days,
+            chosen_hour: chosen.is_some(),
+            missing: &missing,
+            upcoming_bill,
+            due_loan,
+        };
+        if let Some(msg) = crate::push::compose_smart_push(&push_ctx) {
+            message.insert(uid.clone(), msg);
         }
     }
     // บันทึกแค่จำนวน (ไม่มีข้อมูลส่วนตัว) ไว้ดูใน wrangler tail / Workers Logs

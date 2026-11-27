@@ -354,6 +354,7 @@ fn ModalHost() -> impl IntoView {
                 Modal::TxDetail(tx) => pages::tx_detail(st, l, tx).into_any(),
                 Modal::Overspend(advice) => pages::overspend_modal(st, l, advice).into_any(),
                 Modal::Payday(split) => pages::payday_modal(st, l, split).into_any(),
+                Modal::GoalReached(reached) => pages::goal_reached_modal(st, l, reached).into_any(),
                 Modal::ConfirmWipe => view! {
                     <span inner_html=icons::svg("warn", 64, "#ffe59a")></span>
                     <h3>{tr(l, "ลบข้อมูลทั้งหมด?", "Delete everything?")}</h3>
@@ -432,9 +433,15 @@ fn quick_link() -> Option<QuickLink> {
         return Some(QuickLink::Open(Some(crate::state::Prefill { kind, category, amount, note, date: None })));
     }
     match get.get("tab").map(String::as_str) {
+        Some("home") => Some(QuickLink::Tab(Tab::Home)),
         Some("add") => Some(QuickLink::Open(None)),
         Some("stats") => Some(QuickLink::Tab(Tab::Stats)),
         Some("history") => Some(QuickLink::Tab(Tab::History)),
+        Some("recurring") => Some(QuickLink::Tab(Tab::Recurring)),
+        Some("loans") => Some(QuickLink::Tab(Tab::Loans)),
+        Some("discipline") => Some(QuickLink::Tab(Tab::Discipline)),
+        Some("wishlist") => Some(QuickLink::Tab(Tab::Wishlist)),
+        Some("scan") => Some(QuickLink::Tab(Tab::Scan)),
         _ => None,
     }
 }

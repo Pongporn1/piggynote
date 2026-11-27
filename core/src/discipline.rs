@@ -55,6 +55,9 @@ pub struct Discipline {
     /// ผู้รับเงินบนสลิป ↔ รายการที่จดจากสลิปนั้น — ใช้เติมชื่อที่ผู้ใช้ชอบตั้งให้ผู้รับเดิม (ดู payee.rs)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub payees: Vec<crate::payee::PayeeLink>,
+    /// นิสัยแม่หมอเหมียวในแชต (None = "auto" แม่หมอดั้งเดิม)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cat_persona: Option<String>,
 }
 
 /// ชั่วโมงที่เลือกให้แจ้งเตือนได้ (6 โมงเช้า – 5 ทุ่ม) — Worker ส่งทุกต้นชั่วโมงตามนี้
@@ -62,6 +65,11 @@ pub const REMIND_HOURS: std::ops::RangeInclusive<u8> = 6..=23;
 pub const MAX_MONTHLY_BUDGET: f64 = 10_000_000.0;
 pub const MAX_BUDDY_NAME: usize = 24;
 const BUDDIES: [&str; 10] = ["pig", "cat", "owl", "shiba", "rabbit", "squirrel", "sloth", "fox", "turtle", "raccoon"];
+pub const CAT_PERSONAS: [&str; 6] = ["auto", "genz", "sweet", "savage", "pro", "cute"];
+
+pub fn valid_cat_persona(p: &str) -> bool {
+    CAT_PERSONAS.contains(&p)
+}
 
 pub fn month_start(date: NaiveDate) -> NaiveDate {
     date.with_day(1).expect("day 1 exists in every month")
@@ -294,6 +302,9 @@ pub fn validate(d: &Discipline) -> Result<(), &'static str> {
     }
     if d.remind_hour.is_some_and(|h| !REMIND_HOURS.contains(&h)) {
         return Err("reminder hour must be 6-23");
+    }
+    if d.cat_persona.as_deref().is_some_and(|p| !valid_cat_persona(p)) {
+        return Err("invalid cat persona");
     }
     Ok(())
 }
@@ -663,5 +674,21 @@ mod tests {
         let c = Challenge { kind: ChallengeKind::NoSpendDays, week: d("2026-11-09"), target: 2.0, category: None };
         let s = serde_json::to_string(&c).unwrap();
         assert!(s.contains("\"no_spend_days\""));
+    }
+
+    #[test]
+    fn cat_persona_is_optional_and_validated() {
+        let auto: Discipline = serde_json::from_str("{}").unwrap();
+        assert_eq!(auto.cat_persona, None);
+        assert!(!serde_json::to_string(&auto).unwrap().contains("cat_persona"));
+        for p in CAT_PERSONAS {
+            let d = Discipline { cat_persona: Some(p.into()), ..Default::default() };
+            assert!(validate(&d).is_ok(), "{p}");
+            let rt: Discipline = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+            assert_eq!(rt.cat_persona.as_deref(), Some(p));
+        }
+        for bad in ["pirate", "", "GenZ", "villain"] {
+            assert!(validate(&Discipline { cat_persona: Some(bad.into()), ..Default::default() }).is_err(), "{bad}");
+        }
     }
 }

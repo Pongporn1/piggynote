@@ -19,7 +19,7 @@ mod rum;
 mod supa;
 mod usage;
 
-use piggy_core::model::{validate_loan, validate_recurring, LoanUpdate};
+use piggy_core::model::{validate_loan, validate_loan_edit, validate_recurring, validate_recurring_update, LoanEdit, LoanUpdate, RecurringUpdate};
 use piggy_core::{is_uuid, jwt, model, plan, NewLoan, NewRecurring, NewTx, Profile, Recurring};
 use serde::{Deserialize, Serialize};
 use supa::{bearer, error, first_row, forward, json_response, Supa};
@@ -96,7 +96,7 @@ struct SyncRequest {
 }
 
 #[event(fetch)]
-async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
+async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     crate::usage::init(&env);
     let usage_env = env.clone();
     let response = Router::new()
@@ -250,6 +250,36 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             }
             json_response(200, "{\"ok\":true}".into())
         })
+        .patch_async("/api/recurring/:id", |mut req, ctx| async move {
+            let (token, s) = auth!(req, ctx);
+            let id = ctx.param("id").cloned().unwrap_or_default();
+            if !is_uuid(&id) {
+                return error(400, "bad id");
+            }
+            let mut u = body!(req, RecurringUpdate);
+            u.name = u.name.trim().to_string();
+            u.amount = (u.amount * 100.0).round() / 100.0;
+            if let Err(e) = validate_recurring_update(&u) {
+                return error(400, e);
+            }
+            let (st, b) = s
+                .rest(
+                    Method::Patch,
+                    &format!("recurring_incomes?id=eq.{id}&select={REC_COLS}"),
+                    &token,
+                    Some(serde_json::to_string(&u)?),
+                    Some("return=representation"),
+                )
+                .await?;
+            if !(200..300).contains(&st) {
+                return forward(st, b);
+            }
+            let row = first_row(&b)?;
+            if row == "null" {
+                return error(404, "not found");
+            }
+            json_response(200, row)
+        })
         // ลงรายรับ/รายจ่ายประจำที่ถึงกำหนดแล้วให้อัตโนมัติ (หน้าเว็บเรียกตอนเปิดแอป)
         // ปลอดภัยถ้าเรียกซ้ำ: มีทั้ง last_posted และ source_key กันลงซ้ำ
         .post_async("/api/recurring/sync", |mut req, ctx| async move {
@@ -342,6 +372,38 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 } else {
                     forward(st, b)
                 };
+            }
+            let row = first_row(&b)?;
+            if row == "null" {
+                return error(404, "not found");
+            }
+            json_response(200, row)
+        })
+        // แก้ไขรายการยืม/ให้ยืม (ชื่อคน ยอด นัดคืน โน้ต)
+        .put_async("/api/loans/:id", |mut req, ctx| async move {
+            let (token, s) = auth!(req, ctx);
+            let id = ctx.param("id").cloned().unwrap_or_default();
+            if !is_uuid(&id) {
+                return error(400, "bad id");
+            }
+            let mut e = body!(req, LoanEdit);
+            e.person = e.person.trim().to_string();
+            e.note = e.note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+            e.amount = (e.amount * 100.0).round() / 100.0;
+            if let Err(err) = validate_loan_edit(&e) {
+                return error(400, err);
+            }
+            let (st, b) = s
+                .rest(
+                    Method::Patch,
+                    &format!("loans?id=eq.{id}&select={LOAN_COLS}"),
+                    &token,
+                    Some(serde_json::to_string(&e)?),
+                    Some("return=representation"),
+                )
+                .await?;
+            if !(200..300).contains(&st) {
+                return if st == 400 { error(400, "amount below repaid") } else { forward(st, b) };
             }
             let row = first_row(&b)?;
             if row == "null" {
@@ -481,8 +543,12 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .or_else_any_method("/api/*path", |_, _| error(404, "not found"))
         .run(req, env)
         .await;
-    // บันทึกยอด AI ที่ใช้ไปในคำขอนี้ (ไม่มีอะไรค้าง = ไม่ทำอะไร)
-    usage::flush(&usage_env).await;
+    // บันทึกยอด AI ที่ใช้ไปในคำขอนี้แบบไม่บล็อกการส่งคำตอบกลับให้ผู้ใช้
+    if usage::has_pending() {
+        ctx.wait_until(async move {
+            usage::flush(&usage_env).await;
+        });
+    }
     response
 }
 

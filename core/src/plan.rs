@@ -250,7 +250,97 @@ pub fn parse_receipt_json(text: &str) -> Option<crate::model::ReceiptGuess> {
         .and_then(|m| m.as_str())
         .map(|m| m.trim().chars().take(60).collect::<String>())
         .filter(|m| !m.is_empty());
-    Some(crate::model::ReceiptGuess { merchant, total, date, category })
+    let slip_kind = v
+        .get("slip_kind")
+        .and_then(|k| k.as_str())
+        .map(|k| k.trim().to_lowercase())
+        .filter(|k| matches!(k.as_str(), "expense" | "transfer_person" | "self_transfer"));
+    let memo = v
+        .get("memo")
+        .and_then(|m| m.as_str())
+        .map(|m| m.trim().chars().take(60).collect::<String>())
+        .filter(|m| !m.is_empty());
+    Some(crate::model::ReceiptGuess { merchant, total, date, category, slip_kind, memo })
+}
+
+/// ตัดคำนำหน้าชื่อ (นาย/นางสาว/น.ส./คุณ/Mr./Ms.) ออกจากชื่อผู้รับโอนบนสลิป
+pub fn clean_person_name(raw: &str) -> String {
+    let mut s = raw.trim();
+    const PREFIXES: [&str; 11] = ["นางสาว", "น.ส.", "ด.ช.", "ด.ญ.", "นาย", "นาง", "คุณ", "mrs.", "mr.", "ms.", "miss"];
+    let lower = s.to_lowercase();
+    for pre in PREFIXES {
+        if lower.starts_with(pre) {
+            let byte_end = s
+                .char_indices()
+                .zip(lower.char_indices())
+                .nth(pre.chars().count())
+                .map(|((b, _), _)| b)
+                .unwrap_or(s.len());
+            s = s[byte_end..].trim_start_matches(|c: char| c.is_whitespace() || c == '.');
+            break;
+        }
+    }
+    s.chars().take(40).collect()
+}
+
+/// ตรวจว่าสลิปน่าจะซ้ำกับรายจ่ายที่เคยจดไว้แล้ว (ยอดต่าง < 0.50 บาท ภายใน ±2 วัน, ให้คะแนนชื่อร้านคล้ายกันก่อน)
+pub fn find_receipt_duplicate<'a>(txs: &'a [Tx], amount: f64, date: NaiveDate, merchant: Option<&str>) -> Option<&'a Tx> {
+    if !(amount.is_finite() && amount > 0.0) {
+        return None;
+    }
+    let m_norm = merchant.map(|m| m.trim().to_lowercase()).filter(|m| m.chars().count() >= 2);
+    txs.iter()
+        .filter(|x| x.kind == Kind::Expense && (x.amount - amount).abs() < 0.5 && (x.date - date).num_days().abs() <= 2)
+        .min_by_key(|x| {
+            let day_diff = (x.date - date).num_days().abs();
+            let note_norm = x.note.as_deref().map(|n| n.trim().to_lowercase()).filter(|n| n.chars().count() >= 2);
+            let overlap = matches!((&m_norm, &note_norm), (Some(m), Some(n)) if m.contains(n.as_str()) || n.contains(m.as_str()));
+            (day_diff, !overlap)
+        })
+}
+
+/// ตรวจว่าสลิปดูเหมือน "โอนเข้าบัญชีตัวเอง / ย้ายเงิน / เก็บออม"
+pub fn looks_like_self_transfer(merchant: Option<&str>, memo: Option<&str>, slip_kind: Option<&str>, nickname: Option<&str>) -> bool {
+    if slip_kind == Some("self_transfer") {
+        return true;
+    }
+    if let Some(memo) = memo {
+        let low = memo.to_lowercase();
+        const SELF_WORDS: [&str; 9] = ["โอนเอง", "บัญชีตัวเอง", "ย้ายเงิน", "ออมเงิน", "กระปุก", "own account", "self transfer", "my account", "savings"];
+        if SELF_WORDS.iter().any(|w| low.contains(w)) {
+            return true;
+        }
+    }
+    if let (Some(m), Some(nick)) = (merchant, nickname) {
+        let nick_low = nick.trim().to_lowercase();
+        let cleaned = clean_person_name(m).to_lowercase();
+        if nick_low.chars().count() >= 3 && !cleaned.is_empty() && (cleaned == nick_low || cleaned.contains(&nick_low) || nick_low.contains(&cleaned)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// ตรวจว่าสลิปดูเหมือน "โอนให้บุคคลอื่น" (เช่น เพื่อนยืม / ออกให้ก่อน / หารค่าข้าว)
+pub fn looks_like_person_transfer(merchant: Option<&str>, memo: Option<&str>, slip_kind: Option<&str>) -> bool {
+    if slip_kind == Some("transfer_person") {
+        return true;
+    }
+    if let Some(m) = merchant {
+        let low = m.trim().to_lowercase();
+        const PERSON_PREFIXES: [&str; 12] = ["นาย ", "นางสาว ", "น.ส. ", "น.ส.", "นาง ", "ด.ช. ", "ด.ญ. ", "mr. ", "mr ", "mrs. ", "ms. ", "miss "];
+        if PERSON_PREFIXES.iter().any(|p| low.starts_with(p)) {
+            return true;
+        }
+    }
+    if let Some(memo) = memo {
+        let low = memo.to_lowercase();
+        const LOAN_WORDS: [&str; 7] = ["ยืม", "หาร", "ออกก่อน", "คืน", "split", "loan", "owe"];
+        if LOAN_WORDS.iter().any(|w| low.contains(w)) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -363,14 +453,47 @@ mod tests {
 
     #[test]
     fn receipt_json_parsing() {
-        let g = parse_receipt_json("Here you go:\n```json\n{\"merchant\":\"7-Eleven\",\"total\":\"1,234.50\",\"date\":\"2569-11-12\",\"category\":\"Snack\"}\n```").unwrap();
+        let g = parse_receipt_json("Here you go:\n```json\n{\"merchant\":\"7-Eleven\",\"total\":\"1,234.50\",\"date\":\"2569-11-12\",\"category\":\"Snack\",\"slip_kind\":\"EXPENSE\",\"memo\":\"ขนม\"}\n```").unwrap();
         assert_eq!(g.merchant.as_deref(), Some("7-Eleven"));
         assert_eq!(g.total, Some(1234.5));
         assert_eq!(g.date, Some(d("2026-11-12")));
         assert_eq!(g.category.as_deref(), Some("snack"));
-        let g = parse_receipt_json("{\"total\": 59, \"category\": \"rockets\"}").unwrap();
+        assert_eq!(g.slip_kind.as_deref(), Some("expense"));
+        assert_eq!(g.memo.as_deref(), Some("ขนม"));
+        let g = parse_receipt_json("{\"total\": 59, \"category\": \"rockets\", \"slip_kind\": \"unknown\", \"memo\": \"   \"}").unwrap();
         assert_eq!(g.total, Some(59.0));
         assert!(g.category.is_none());
+        assert!(g.slip_kind.is_none());
+        assert!(g.memo.is_none());
         assert!(parse_receipt_json("no json here").is_none());
+    }
+
+    #[test]
+    fn receipt_duplicate_and_transfer_helpers() {
+        let mut t1 = exp("2026-11-24", 120.0, "food");
+        t1.note = Some("ข้าวมันไก่".into());
+        let mut t2 = exp("2026-11-25", 120.0, "food");
+        t2.id = "match".into();
+        t2.note = Some("Cafe Amazon".into());
+        let list = [t1.clone(), t2];
+        let dup = find_receipt_duplicate(&list, 120.0, d("2026-11-25"), Some("Cafe Amazon สาขา 2")).unwrap();
+        assert_eq!(dup.id, "match");
+        // ห่างเกิน 2 วัน ไม่ถือว่าซ้ำ
+        let older = [t1];
+        assert!(find_receipt_duplicate(&older, 120.0, d("2026-11-20"), Some("ข้าวมันไก่")).is_none());
+
+        assert_eq!(clean_person_name("นาย สมชาย ใจดี"), "สมชาย ใจดี");
+        assert_eq!(clean_person_name("น.ส.แพรววา"), "แพรววา");
+        assert_eq!(clean_person_name("Mr. John Doe"), "John Doe");
+
+        assert!(looks_like_person_transfer(Some("นาย ธนากร"), None, None));
+        assert!(looks_like_person_transfer(Some("ร้านน้ำ"), Some("หารค่าข้าว"), None));
+        assert!(looks_like_person_transfer(Some("KBank"), None, Some("transfer_person")));
+        assert!(!looks_like_person_transfer(Some("7-Eleven"), Some("กาแฟ"), Some("expense")));
+
+        assert!(looks_like_self_transfer(Some("บัญชีตัวเอง"), None, Some("self_transfer"), None));
+        assert!(looks_like_self_transfer(Some("นาย สมชาย"), Some("ย้ายเงินออมเงิน"), None, None));
+        assert!(looks_like_self_transfer(Some("คุณสมชาย ใจดี"), None, None, Some("สมชาย")));
+        assert!(!looks_like_self_transfer(Some("นาย ธนากร"), Some("หารหมูกระทะ"), Some("transfer_person"), Some("บอล")));
     }
 }

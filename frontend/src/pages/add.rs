@@ -39,13 +39,13 @@ pub fn AddPage() -> impl IntoView {
     // ปุ่มเพิ่มเงินลัด +20 +50 ...
     let bump = move |v: f64| {
         amount_auto.set(false);
-        let cur = amount.get_untracked().parse::<f64>().unwrap_or(0.0);
-        amount.set(format!("{}", cur + v));
+        let cur = super::parse_money(&amount.get_untracked()).unwrap_or(0.0);
+        amount.set(super::fmt_money_input(cur + v));
     };
 
     let do_save = move || {
         let l = st.lang.get_untracked();
-        let mut a = amount.get_untracked().replace(',', "").parse::<f64>().unwrap_or(0.0);
+        let mut a = super::parse_money(&amount.get_untracked()).filter(|v| *v > 0.0 && *v <= 10_000_000.0).unwrap_or(0.0);
         // ไม่ได้ใส่จำนวนเงิน แต่พิมพ์ในโน้ต ("กาแฟ 45") → ใช้จากโน้ต
         let mut note_text = note.get_untracked().trim().to_string();
         if !(a.is_finite() && a > 0.0) {
@@ -225,7 +225,7 @@ pub fn AddPage() -> impl IntoView {
             <label>{move || tr(st.lang.get(), "จำนวนเงิน", "Amount")}</label>
             <div class="money-input big" class:amt-auto=move || amount_auto.get()>
                 <span>"฿"</span>
-                <input type="number" inputmode="decimal" placeholder="0" autofocus
+                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="0" autofocus
                     prop:value=move || amount.get() on:input=move |e| { amount_auto.set(false); amount.set(event_target_value(&e)); }/>
             </div>
             <div class="chips">

@@ -1,6 +1,6 @@
 //! หน้าตั้งค่า: แก้ยอดเงิน, วันเป้าหมาย, งบต่อวัน, ชื่อเล่น, ภาษา, ส่งออก CSV, ออกจากระบบ, ลบข้อมูล
 
-use super::cat_name;
+use super::{cat_name, fmt_money_input, parse_money};
 use crate::api;
 use crate::bridge::{self, PushStatus};
 use crate::app::LangSwitch;
@@ -17,32 +17,30 @@ use piggy_core::{Kind, Profile};
 pub fn SettingsPage() -> impl IntoView {
     let st = use_app();
     let p = st.profile.get_untracked().unwrap_or_default();
-    let fmt_num = |v: f64| if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v:.2}") };
-
     // ค่าเริ่มต้นของฟอร์ม = ค่าปัจจุบัน
     let loans_now = st.loans.get_untracked();
-    let balance = RwSignal::new(fmt_num(
+    let balance = RwSignal::new(fmt_money_input(
         piggy_core::cash::balance_as_of(&p, &st.txs.get_untracked(), &loans_now, discipline::savings_total(&p.discipline), i18n::today()),
     ));
     let reminders = RwSignal::new(p.email_reminders.unwrap_or(true));
     let goal = RwSignal::new(p.goal_date.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default());
-    let daily = RwSignal::new(p.daily_budget.map(fmt_num).unwrap_or_default());
+    let daily = RwSignal::new(p.daily_budget.map(fmt_money_input).unwrap_or_default());
     let nick = RwSignal::new(p.nickname.clone().unwrap_or_default());
     let saving = RwSignal::new(false);
 
     let save = move |_| {
         let l = st.lang.get_untracked();
-        let Ok(b) = balance.get_untracked().replace(',', "").parse::<f64>() else {
+        let Some(b) = parse_money(&balance.get_untracked()).filter(|v| v.abs() <= 1_000_000_000.0) else {
             st.notify(tr(l, "ยอดเงินไม่ถูกต้อง", "Invalid balance"));
             return;
         };
-        let daily_v = daily.get_untracked().trim().to_string();
-        let daily_budget = if daily_v.is_empty() {
+        let daily_v = daily.get_untracked();
+        let daily_budget = if daily_v.trim().is_empty() {
             None
         } else {
-            match daily_v.parse::<f64>() {
-                Ok(v) if v > 0.0 => Some(v),
-                _ => {
+            match parse_money(&daily_v).filter(|v| *v > 0.0 && *v <= 10_000_000.0) {
+                Some(v) => Some(v),
+                None => {
                     st.notify(tr(l, "งบต่อวันไม่ถูกต้อง", "Invalid daily budget"));
                     return;
                 }
@@ -66,6 +64,8 @@ pub fn SettingsPage() -> impl IntoView {
         spawn_local(async move {
             match api::save_profile(st, &p).await {
                 Ok(saved) => {
+                    balance.try_set(fmt_money_input(b));
+                    daily.try_set(saved.daily_budget.map(fmt_money_input).unwrap_or_default());
                     st.profile.set(Some(saved));
                     st.persist_cache();
                     st.notify(tr(st.lang.get_untracked(), "บันทึกแล้ว", "Saved"));
@@ -141,10 +141,11 @@ pub fn SettingsPage() -> impl IntoView {
             <label>{move || tr(st.lang.get(), "ตอนนี้มีเงินเท่าไหร่", "Current balance")}</label>
             <div class="money-input">
                 <span>"฿"</span>
-                <input type="number" inputmode="decimal" prop:value=move || balance.get() on:input=move |e| balance.set(event_target_value(&e))/>
+                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="0.00"
+                    prop:value=move || balance.get() on:input=move |e| balance.set(event_target_value(&e))/>
             </div>
-            <p class="muted small">{move || tr(st.lang.get(), "แก้ตรงนี้ได้ถ้าเงินจริงไม่ตรงกับในแอป ประวัติเดิมยังอยู่ครบ",
-                "Fix this if it doesn't match your real money. History is kept.")}</p>
+            <p class="muted small">{move || tr(st.lang.get(), "แก้ให้ตรงเงินจริงได้ ประวัติไม่หาย",
+                "Adjust to match real cash; history stays")}</p>
 
             <label>{move || tr(st.lang.get(), "อยากให้เงินพอใช้ถึงวันที่", "Make my money last until")}</label>
             <div class="row">
@@ -152,15 +153,16 @@ pub fn SettingsPage() -> impl IntoView {
                 <button class="icon-btn" on:click=move |_| goal.set(String::new()) inner_html=icons::svg("close", 20, "#fff")></button>
             </div>
 
-            <label>{move || tr(st.lang.get(), "งบต่อวัน (ไม่ใส่ = คิดจากวันเป้าหมาย)", "Daily budget (empty = from goal date)")}</label>
+            <label>{move || tr(st.lang.get(), "งบต่อวัน (ว่าง = คิดจากเป้า)", "Daily budget (blank = from goal)")}</label>
             <div class="money-input">
                 <span>"฿"</span>
-                <input type="number" inputmode="decimal" placeholder="—" prop:value=move || daily.get() on:input=move |e| daily.set(event_target_value(&e))/>
+                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="—"
+                    prop:value=move || daily.get() on:input=move |e| daily.set(event_target_value(&e))/>
             </div>
 
             <label class="check">
                 <input type="checkbox" prop:checked=move || reminders.get() on:change=move |e| reminders.set(event_target_checked(&e))/>
-                {move || tr(st.lang.get(), "ส่งอีเมลเตือนเมื่อใกล้ถึงวันนัดคืนเงิน", "Email me when a loan is due soon")}
+                {move || tr(st.lang.get(), "อีเมลเตือนก่อนวันนัดคืนเงิน", "Email loan due reminders")}
             </label>
 
             <label>{move || tr(st.lang.get(), "ชื่อเล่น", "Nickname")}</label>
@@ -196,8 +198,6 @@ pub fn SettingsPage() -> impl IntoView {
                 <FontPicker/>
             </Show>
             <h3 class="hand theme-head">{move || tr(st.lang.get(), "ท้องฟ้าหลังการ์ดเงิน", "Sky behind balance")}</h3>
-            <p class="muted small">{move || tr(st.lang.get(), "",
-                "Weather follows your money (clear · cloudy · rain), colours follow the time of day")}</p>
             <div class="seg">
                 {[(true, "เปิด", "On"), (false, "ปิด", "Off")]
                     .into_iter()
@@ -219,10 +219,10 @@ pub fn SettingsPage() -> impl IntoView {
         <div class="card">
             <h3 class="hand">{move || tr(st.lang.get(), "ข้อมูลของฉัน", "My data")}</h3>
             <p class="muted small">{move || format!("{} {}", tr(st.lang.get(), "บัญชี:", "Account:"), email())}</p>
-            <button class="btn" on:click=export_json>{move || tr(st.lang.get(), "สำรองข้อมูลทั้งหมด (ไฟล์ JSON)", "Back up everything (JSON file)")}</button>
-            <button class="btn" on:click=export>{move || tr(st.lang.get(), "ส่งออกรายการเป็น CSV (เปิดใน Excel ได้)", "Export entries as CSV (opens in Excel)")}</button>
-            <p class="muted small">{move || tr(st.lang.get(), "ข้อมูลเก็บบนเซิร์ฟเวอร์อยู่แล้ว ไฟล์ JSON คือสำเนาครบทุกอย่าง (รายการ หนี้ บิลประจำ เป้าออม การตั้งค่า) ไว้กู้คืนเผื่อฉุกเฉิน · CSV มีแค่รายการรับจ่าย ไว้เปิดดูใน Excel · แนะนำสำรองเดือนละครั้ง",
-                "Your data already lives on the server. The JSON file is a complete copy (entries, loans, bills, savings goals, settings) for emergency recovery · CSV has entries only, for Excel · Once a month is plenty.")}</p>
+            <button class="btn" on:click=export_json>{move || tr(st.lang.get(), "สำรองข้อมูลทั้งหมด (JSON)", "Full backup (JSON)")}</button>
+            <button class="btn" on:click=export>{move || tr(st.lang.get(), "ส่งออกรายการ (CSV / Excel)", "Export entries (CSV)")}</button>
+            <p class="muted small">{move || tr(st.lang.get(), "JSON = สำรองครบทุกอย่าง · CSV = รายการสำหรับ Excel",
+                "JSON = full backup · CSV = entries for Excel")}</p>
             <button class="btn" on:click=move |_| spawn_local(api::logout(st))>{move || tr(st.lang.get(), "ออกจากระบบ", "Sign out")}</button>
             <button class="btn danger" on:click=move |_| st.modal.set(Some(Modal::ConfirmWipe))>{move || tr(st.lang.get(), "ลบข้อมูลทั้งหมด", "Delete all data")}</button>
         </div>
@@ -299,8 +299,8 @@ fn PushCard() -> impl IntoView {
         <div class="card">
             <h3 class="hand"><span inner_html=icons::svg("bell", 30, "#ffe59a")></span>{move || tr(st.lang.get(), " แจ้งเตือนให้จด", " Daily reminder")}</h3>
             <p class="muted small">{move || tr(st.lang.get(),
-                "เลือกเวลาเอง: เตือนทุกวันตอนต้นชั่วโมงนั้น (ยังไม่จด = เตือนให้จด · จดครบแล้ว = สรุปสั้นๆ) · อัตโนมัติ: เตือนตอนที่คุณมักจด (เริ่มต้น 2 ทุ่ม) เฉพาะวันที่ยังไม่ได้จดหรือน่าจะลืมของประจำ",
-                "Pick a time: a nudge every day at the start of that hour (nothing logged = reminder · all logged = short recap) · Auto: at the time you usually log (8 pm to start), only if nothing's logged or a regular looks forgotten")}</p>
+                "เตือนให้จดทุกวัน (เลือกเวลา หรืออัตโนมัติ)",
+                "Daily logging reminder (pick a time or auto)")}</p>
             <RemindTime/>
             {move || {
                 let l = st.lang.get();
@@ -405,7 +405,7 @@ fn AutoLogCard() -> impl IntoView {
         view! {
             <div class="card">
                 <h3 class="hand">{tr(l, "น้องต่ายจดให้เอง", "Auto-logged regulars")}</h3>
-                <p class="muted small">{tr(l, "จดให้ทุกวันหลังเวลาที่คุณมักซื้อ วันไหนไม่ได้ซื้อ แตะลบที่หน้าแรกได้", "Logged daily after your usual time — remove it on the home screen on days you skip")}</p>
+                <p class="muted small">{tr(l, "จดอัตโนมัติตามเวลาประจำ · ลบได้ในหน้าแรก", "Auto-logged daily · delete on Home if skipped")}</p>
                 <ul class="miss-list">{rows}</ul>
             </div>
         }.into_any()
@@ -475,8 +475,7 @@ fn QuickLinkCard() -> impl IntoView {
     let amt = RwSignal::new(String::new());
     let link = move || {
         let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
-        let a = amt.get().trim().replace(',', "");
-        let a = a.parse::<f64>().ok().filter(|v| *v > 0.0).map(|v| format!("&amt={v}")).unwrap_or_default();
+        let a = parse_money(&amt.get()).filter(|v| *v > 0.0).map(|v| format!("&amt={v}")).unwrap_or_default();
         format!("{origin}/?add={}{a}", cat.get())
     };
     let copy = move |_| {
@@ -505,7 +504,8 @@ fn QuickLinkCard() -> impl IntoView {
                 <div>
                     <label>{move || tr(st.lang.get(), "จำนวน (ไม่ใส่ก็ได้)", "Amount (optional)")}</label>
                     <div class="money-input"><span>"฿"</span>
-                        <input type="number" inputmode="decimal" placeholder="—" prop:value=move || amt.get() on:input=move |e| amt.set(event_target_value(&e))/>
+                        <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="—"
+                            prop:value=move || amt.get() on:input=move |e| amt.set(event_target_value(&e))/>
                     </div>
                 </div>
             </div>
@@ -591,7 +591,7 @@ fn ProfileCard() -> impl IntoView {
 fn AboutCard() -> impl IntoView {
     let st = use_app();
     let about = move || st.profile.with(|p| p.as_ref().map(|p| p.discipline.about.clone()).unwrap_or_default());
-    let income = RwSignal::new(about().monthly_income.map(|v| v.to_string()).unwrap_or_default());
+    let income = RwSignal::new(about().monthly_income.map(fmt_money_input).unwrap_or_default());
     // ปุ่มตัวเลือกหนึ่งแถว: กดซ้ำที่อันเดิม = ยกเลิกการเลือก
     let choice = move |options: &'static [(&'static str, &'static str, &'static str)], is_job: bool| {
         options.iter().map(|(id, th, en)| {
@@ -612,9 +612,9 @@ fn AboutCard() -> impl IntoView {
         let l = st.lang.get_untracked();
         let raw = income.get_untracked();
         let v = if raw.trim().is_empty() { None } else {
-            match raw.trim().replace(',', "").parse::<f64>() {
-                Ok(v) if v > 0.0 && v <= 100_000_000.0 => Some(v),
-                _ => { st.notify(tr(l, "จำนวนเงินไม่ถูกต้อง", "Invalid amount")); return; }
+            match parse_money(&raw).filter(|v| *v > 0.0 && *v <= 100_000_000.0) {
+                Some(v) => Some(v),
+                None => { st.notify(tr(l, "จำนวนเงินไม่ถูกต้อง", "Invalid amount")); return; }
             }
         };
         st.update_discipline(move |d| d.about.monthly_income = v);
@@ -624,16 +624,17 @@ fn AboutCard() -> impl IntoView {
         <div class="card about-card">
             <h3 class="hand">{move || tr(st.lang.get(), "เกี่ยวกับฉัน", "About me")}</h3>
             <p class="muted small">{move || tr(st.lang.get(),
-                "ไม่บังคับ — ช่วยให้สมองหมูทำนายได้ดีขึ้นในช่วงแรกที่ข้อมูลยังน้อย และให้คำแนะนำตรงกับชีวิตคุณ",
-                "Optional — helps Piggy Brain forecast while data is still thin, and tailor its advice")}</p>
+                "ไม่บังคับ · ช่วยให้คำทำนายแม่นขึ้น",
+                "Optional · improves early forecasts")}</p>
             <label>{move || tr(st.lang.get(), "ตอนนี้ฉัน", "Right now I'm")}</label>
             <div class="chips">{choice(&[("student", "เรียนอยู่", "A student"), ("employee", "ทำงานประจำ", "Employed"), ("freelance", "ฟรีแลนซ์", "Freelance"), ("other", "อื่นๆ", "Other")], true)}</div>
             <label>{move || tr(st.lang.get(), "ที่อยู่", "I live")}</label>
             <div class="chips">{choice(&[("dorm", "หอ / เช่า", "Renting"), ("family", "กับครอบครัว", "With family"), ("own", "บ้านตัวเอง", "My own place")], false)}</div>
-            <label>{move || tr(st.lang.get(), "เงินที่ได้ใช้ต่อเดือนโดยประมาณ", "Roughly what I get per month")}</label>
+            <label>{move || tr(st.lang.get(), "รายรับต่อเดือนโดยประมาณ", "Approx. monthly income")}</label>
             <div class="row">
                 <div class="money-input grow"><span>"฿"</span>
-                    <input type="number" inputmode="decimal" placeholder="—" prop:value=move || income.get() on:input=move |e| income.set(event_target_value(&e))/>
+                    <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="—"
+                        prop:value=move || income.get() on:input=move |e| income.set(event_target_value(&e))/>
                 </div>
                 <button class="btn inline" on:click=save_income>{move || tr(st.lang.get(), "บันทึก", "Save")}</button>
             </div>

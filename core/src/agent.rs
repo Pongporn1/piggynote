@@ -126,6 +126,33 @@ pub enum Action {
     },
     /// ปรับ "เงินในมือตอนนี้" ให้ตรงกับเงินจริง
     SetBalance { amount: f64 },
+    /// แก้รายการประจำ (ใส่เฉพาะช่องที่จะเปลี่ยน)
+    EditRecurring {
+        #[serde(rename = "ref")]
+        target: String,
+        #[serde(default)] kind: Option<Kind>,
+        #[serde(default)] name: Option<String>,
+        #[serde(default)] amount: Option<f64>,
+        #[serde(default)] day: Option<u32>,
+        #[serde(default)] category: Option<String>,
+    },
+    /// แก้เป้าออมเงิน (ใส่เฉพาะช่องที่จะเปลี่ยน)
+    EditSavingsGoal {
+        #[serde(rename = "ref")]
+        goal_ref: String,
+        #[serde(default)] name: Option<String>,
+        #[serde(default)] target: Option<f64>,
+        #[serde(default)] deadline: Option<NaiveDate>,
+    },
+    /// แก้รายการยืม/ให้ยืม (ใส่เฉพาะช่องที่จะเปลี่ยน)
+    EditLoan {
+        #[serde(rename = "ref")]
+        target: String,
+        #[serde(default)] person: Option<String>,
+        #[serde(default)] amount: Option<f64>,
+        #[serde(default)] due: Option<NaiveDate>,
+        #[serde(default)] note: Option<String>,
+    },
 }
 
 /// คำอธิบายให้ AI รู้ว่าสั่งอะไรได้บ้าง (ใส่ใน system prompt)
@@ -134,7 +161,7 @@ pub fn catalog(today: NaiveDate) -> String {
     let inc: Vec<&str> = category::list(Kind::Income).iter().map(|c| c.id).collect();
     format!(
         "APP ACTIONS: when the user asks you to DO something in the app (record, change, set, add, delete, open a screen), \
-reply briefly AND append ONE block at the very end: <actions>[...]</actions> containing a JSON array (max 5) of objects. \
+reply briefly AND append ONE block at the very end: <actions>[...]</actions> containing a JSON array (max 8) of objects. \
 The app shows each action as a card the user must confirm — so never claim it is already done; say you prepared it for them to confirm. \
 Do not add actions for plain questions. Never invent amounts, dates or names the user did not give (ask instead). Today is {today}. Dates are YYYY-MM-DD (Gregorian). \
 Allowed objects:\n\
@@ -156,12 +183,15 @@ Allowed objects:\n\
 {{\"do\":\"set_theme\",\"theme\":\"dark|light|auto\"}}\n\
 {{\"do\":\"set_lang\",\"lang\":\"th|en\"}}\n\
 {{\"do\":\"open\",\"screen\":\"home|add|stats|history|settings|recurring|loans|scan|habits|savings|wishlist\"}}\n\
-To change EXISTING things use its ref from ALL_DATA (the [ref] at the start of LEDGER / RECURRING / LOAN lines; for savings goals, wishlist and planned items use their \"id\"):\n\
+To change EXISTING things use its ref from ALL_DATA (the [ref] at the start of LEDGER / RECURRING_MONTHLY / OPEN_LOANS / SAVINGS_GOALS / WISHLIST / PLANNED_EXPENSES lines):\n\
 {{\"do\":\"edit_tx\",\"ref\":\"REF\",\"kind\":\"expense|income|null\",\"amount\":N|null,\"category\":ID|null,\"note\":\"text|null\",\"date\":\"YYYY-MM-DD|null\"}} — only the fields to change, others null\n\
 {{\"do\":\"delete_tx\",\"ref\":\"REF\"}}\n\
+{{\"do\":\"edit_recurring\",\"ref\":\"REF\",\"kind\":\"expense|income|null\",\"name\":\"text|null\",\"amount\":N|null,\"day\":1-31|null,\"category\":ID|null}} — only the fields to change, others null\n\
+{{\"do\":\"delete_recurring\",\"ref\":\"REF\"}} — stop a monthly item (past entries stay)\n\
+{{\"do\":\"edit_loan\",\"ref\":\"REF\",\"person\":\"text|null\",\"amount\":N|null,\"due\":\"YYYY-MM-DD|null\",\"note\":\"text|null\"}} — only the fields to change, others null\n\
 {{\"do\":\"repay_loan\",\"ref\":\"REF\",\"amount\":N|null}} — record money paid back (null = fully repaid)\n\
 {{\"do\":\"delete_loan\",\"ref\":\"REF\"}}\n\
-{{\"do\":\"delete_recurring\",\"ref\":\"REF\"}} — stop a monthly item (past entries stay)\n\
+{{\"do\":\"edit_savings_goal\",\"ref\":\"REF\",\"name\":\"text|null\",\"target\":N|null,\"deadline\":\"YYYY-MM-DD|null\"}} — only the fields to change, others null\n\
 {{\"do\":\"savings_move\",\"ref\":\"REF\",\"amount\":N}} — positive = put money into the goal, negative = take it back out\n\
 {{\"do\":\"delete_savings_goal\",\"ref\":\"REF\"}} — saved money returns to the balance\n\
 {{\"do\":\"decide_wish\",\"ref\":\"REF\",\"buy\":true|false}} — true = bought it (records the expense), false = decided not to buy\n\
@@ -173,30 +203,30 @@ Never invent a ref that is not in ALL_DATA. Expense category IDs: {}. Income cat
     )
 }
 
-fn find_ascii_ci(haystack: &str, needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack.as_bytes().windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle))
+/// หา tag แบบไม่สนตัวพิมพ์ (tag เป็น ASCII เสมอ) — คืนตำแหน่ง byte ที่ slice บน haystack ตัวเดิมได้เลย
+/// ห้ามหาบน to_lowercase() แล้ว slice ของต้นฉบับ: บางตัวอักษร lowercase แล้วยาวขึ้นในหน่วย byte (เช่น İ)
+/// ตำแหน่งเลื่อนจน slice ตกขอบ panic หรือตัดผิดตำแหน่ง (worker มี fix_action_tags กันจุดเดียวกันนี้)
+fn find_tag(hay: &str, needle: &str) -> Option<usize> {
+    let (h, n) = (hay.as_bytes(), needle.as_bytes());
+    if n.is_empty() || n.len() > h.len() { return None; }
+    (0..=h.len() - n.len()).find(|&i| h[i..i + n.len()].iter().zip(n).all(|(a, b)| a.eq_ignore_ascii_case(b)))
 }
 
 /// ดึง `<actions>[...]</actions>` ออกจากคำตอบ → (ข้อความที่เหลือ, รายการที่อ่านได้)
 /// อ่านทีละชิ้น ชิ้นไหนผิดรูปแบบก็ข้ามไป ไม่ทำให้ทั้งก้อนพัง
 pub fn extract(text: &str) -> (String, Vec<Action>) {
-    const OPEN: &[u8] = b"<actions>";
-    const CLOSE: &[u8] = b"</actions>";
-    let Some(start) = find_ascii_ci(text, OPEN) else { return (text.trim().to_string(), vec![]) };
-    let body_start = start + OPEN.len();
-    let end = find_ascii_ci(&text[body_start..], CLOSE).map(|i| body_start + i);
+    let Some(start) = find_tag(text, "<actions>") else { return (text.trim().to_string(), vec![]) };
+    let body_start = start + "<actions>".len();
+    let end = find_tag(&text[body_start..], "</actions>").map(|i| body_start + i);
     let body = &text[body_start..end.unwrap_or(text.len())];
-    let rest = format!("{}{}", &text[..start], end.map(|e| &text[e + CLOSE.len()..]).unwrap_or(""));
+    let rest = format!("{}{}", &text[..start], end.map(|e| &text[e + "</actions>".len()..]).unwrap_or(""));
     let json = body.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
     let items: Vec<serde_json::Value> = match serde_json::from_str::<serde_json::Value>(json) {
         Ok(serde_json::Value::Array(v)) => v,
         Ok(v @ serde_json::Value::Object(_)) => vec![v],
         _ => vec![],
     };
-    let actions = items.into_iter().filter_map(|v| serde_json::from_value::<Action>(v).ok()).take(5).collect();
+    let actions = items.into_iter().filter_map(|v| serde_json::from_value::<Action>(v).ok()).take(8).collect();
     (rest.trim().to_string(), actions)
 }
 
@@ -204,12 +234,17 @@ fn money(v: f64) -> Result<f64, &'static str> {
     if !v.is_finite() || v <= 0.0 || v > 10_000_000.0 {
         return Err("amount");
     }
+    // ปัดเป็นสตางค์แล้วต้องยังมีค่า ≥ 1 สตางค์ — กันยอดใต้สตางค์ (0.004) ที่มองไม่เห็นในสมุด
     let rounded = (v * 100.0).round() / 100.0;
     if rounded >= 0.01 { Ok(rounded) } else { Err("amount") }
 }
 fn name(s: &str) -> Result<String, &'static str> {
-    let t: String = s.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+    let t: String = s.trim().chars().filter(|c| !c.is_control()).take(60).collect();
     if t.is_empty() { Err("name") } else { Ok(t) }
+}
+fn opt_name(s: Option<String>, max: usize) -> Option<String> {
+    s.map(|n| n.trim().chars().filter(|c| !c.is_control()).take(max).collect::<String>())
+        .filter(|n| !n.is_empty() && n != "null")
 }
 fn note(s: Option<String>) -> Option<String> {
     s.map(|n| n.trim().chars().filter(|c| !c.is_control()).take(80).collect::<String>()).filter(|n| !n.is_empty() && n != "null")
@@ -217,26 +252,12 @@ fn note(s: Option<String>) -> Option<String> {
 fn cat(kind: Kind, id: &str) -> String {
     category::find_or_other(kind, id.trim()).id.to_string()
 }
-fn edit_cat(kind: Option<Kind>, c: Option<String>) -> Result<Option<String>, &'static str> {
-    let Some(raw) = c.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "null") else {
-        return Ok(None);
-    };
-    let valid = match kind {
-        Some(k) => category::find(k, &raw).is_some(),
-        None => category::find(Kind::Expense, &raw).is_some() || category::find(Kind::Income, &raw).is_some(),
-    };
-    if valid { Ok(Some(raw)) } else { Err("category") }
-}
 fn day_in(d: NaiveDate, today: NaiveDate, past: i64, future: i64) -> Result<NaiveDate, &'static str> {
-    if d >= today - Duration::days(past) && d <= today + Duration::days(future) && crate::model::valid_date(d) {
-        Ok(d)
-    } else {
-        Err("date")
-    }
+    if d >= today - Duration::days(past) && d <= today + Duration::days(future) { Ok(d) } else { Err("date") }
 }
 
 /// ตรวจและจัดรูปให้ปลอดภัย: ยอดต้องเป็นบวกไม่เกิน 10 ล้าน หมวดต้องมีจริง (ไม่งั้น = อื่นๆ)
-/// วันที่ต้องไม่ไกลเกินเหตุ ชื่อสั้นไม่เกิน 40 ตัวอักษร — ไม่ผ่าน = Err (ทิ้งรายการนั้น)
+/// วันที่ต้องไม่ไกลเกินเหตุ ชื่อสั้นไม่เกิน 60 ตัวอักษร — ไม่ผ่าน = Err (ทิ้งรายการนั้น)
 pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
     Ok(match a {
         Action::AddTx { kind, amount, category, note: n, date } => Action::AddTx {
@@ -248,12 +269,11 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
         },
         Action::EditLastTx { amount, category, note: n } => {
             let amount = amount.map(money).transpose()?;
-            let category = edit_cat(None, category)?;
             let n = note(n);
             if amount.is_none() && category.is_none() && n.is_none() {
                 return Err("nothing to change");
             }
-            Action::EditLastTx { amount, category, note: n }
+            Action::EditLastTx { amount, category: category.map(|c| c.trim().to_string()), note: n }
         }
         Action::DeleteLastTx => Action::DeleteLastTx,
         Action::SetDailyBudget { amount } => Action::SetDailyBudget { amount: amount.map(money).transpose()? },
@@ -274,7 +294,7 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
             if !(1..=31).contains(&day) {
                 return Err("day");
             }
-            Action::AddRecurring { kind, name: name(&n)?, amount: money(amount)?, day, category: cat(kind, &category) }
+            Action::AddRecurring { kind, name: name(&n)?.chars().take(40).collect(), amount: money(amount)?, day, category: cat(kind, &category) }
         }
         Action::AddPlanned { name: n, amount, date, category } => Action::AddPlanned {
             name: name(&n)?,
@@ -290,7 +310,7 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
         },
         Action::AddLoan { direction, person, amount, due, paid_for } => Action::AddLoan {
             direction,
-            person: name(&person)?,
+            person: name(&person)?.chars().take(40).collect(),
             amount: money(amount)?,
             due: due.map(|d| day_in(d, today, 0, 3650)).transpose()?,
             // จ่ายแทนกันมีความหมายแค่ตอน "เรายืม" (ให้ยืม = เงินออกจากเราอยู่แล้วไม่ว่าจะให้เงินหรือจ่ายแทน)
@@ -316,7 +336,7 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
             let target = reference(&target)?;
             let amount = amount.map(money).transpose()?;
             let date = date.map(|d| day_in(d, today, 3660, 0)).transpose()?;
-            let category = edit_cat(kind, category)?;
+            let category = category.map(|c| c.trim().to_string()).filter(|c| !c.is_empty() && c != "null");
             let n = note(n);
             if kind.is_none() && amount.is_none() && category.is_none() && n.is_none() && date.is_none() {
                 return Err("nothing to change");
@@ -339,6 +359,42 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
                 return Err("amount");
             }
             Action::SetBalance { amount: (amount * 100.0).round() / 100.0 }
+        }
+        Action::EditRecurring { target, kind, name: n, amount, day, category } => {
+            let target = reference(&target)?;
+            let n = opt_name(n, 40);
+            let amount = amount.map(money).transpose()?;
+            if let Some(d) = day {
+                if !(1..=31).contains(&d) {
+                    return Err("day");
+                }
+            }
+            let category = category.map(|c| c.trim().to_string()).filter(|c| !c.is_empty() && c != "null");
+            if kind.is_none() && n.is_none() && amount.is_none() && day.is_none() && category.is_none() {
+                return Err("nothing to change");
+            }
+            Action::EditRecurring { target, kind, name: n, amount, day, category }
+        }
+        Action::EditSavingsGoal { goal_ref, name: n, target, deadline } => {
+            let goal_ref = reference(&goal_ref)?;
+            let n = opt_name(n, 40);
+            let target = target.map(money).transpose()?;
+            let deadline = deadline.map(|d| day_in(d, today, 0, 3650)).transpose()?;
+            if n.is_none() && target.is_none() && deadline.is_none() {
+                return Err("nothing to change");
+            }
+            Action::EditSavingsGoal { goal_ref, name: n, target, deadline }
+        }
+        Action::EditLoan { target, person, amount, due, note: n } => {
+            let target = reference(&target)?;
+            let person = opt_name(person, 40);
+            let amount = amount.map(money).transpose()?;
+            let due = due.map(|d| day_in(d, today, 0, 3650)).transpose()?;
+            let n = note(n);
+            if person.is_none() && amount.is_none() && due.is_none() && n.is_none() {
+                return Err("nothing to change");
+            }
+            Action::EditLoan { target, person, amount, due, note: n }
         }
     })
 }
@@ -383,27 +439,25 @@ impl Action {
                 | Action::DeleteSavingsGoal { .. }
                 | Action::DeletePlanned { .. }
                 | Action::SetBalance { .. }
+                | Action::EditRecurring { .. }
+                | Action::EditSavingsGoal { .. }
+                | Action::EditLoan { .. }
         )
     }
 }
 
 fn baht(v: f64) -> String {
-    if !v.is_finite() {
-        return "฿0".into();
-    }
-    let neg = v < 0.0;
-    let cents = (v.abs() * 100.0).round().min(u64::MAX as f64) as u64;
-    let whole = cents / 100;
-    let frac = cents % 100;
-    let s = whole.to_string();
+    let whole = v.trunc() as i64;
+    let s = whole.abs().to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
+        if i > 0 && (s.len() - i) % 3 == 0 {
             out.push(',');
         }
         out.push(c);
     }
-    format!("฿{}{}{}", if neg && cents > 0 { "-" } else { "" }, out, if frac > 0 { format!(".{frac:02}") } else { String::new() })
+    let frac = ((v.abs() - v.abs().trunc()) * 100.0).round() as i64;
+    format!("฿{}{}{}", if v < 0.0 { "-" } else { "" }, out, if frac > 0 { format!(".{frac:02}") } else { String::new() })
 }
 
 fn date_th(d: NaiveDate) -> String {
@@ -518,6 +572,30 @@ pub fn describe(a: &Action, th: bool) -> String {
         (Action::DeletePlanned { .. }, false) => "Delete planned expense".into(),
         (Action::SetBalance { amount }, true) => format!("ปรับเงินในมือตอนนี้เป็น {}", baht(*amount)),
         (Action::SetBalance { amount }, false) => format!("Set money on hand to {}", baht(*amount)),
+        (Action::EditRecurring { kind, name, amount, day, category, .. }, th) => {
+            let mut parts = vec![];
+            if let Some(k) = kind { parts.push(match (k, th) { (Kind::Income, true) => "เป็นรายรับ".to_string(), (Kind::Expense, true) => "เป็นรายจ่าย".into(), (Kind::Income, false) => "make it income".into(), (Kind::Expense, false) => "make it an expense".into() }); }
+            if let Some(n) = name { parts.push(if th { format!("ชื่อเป็น \"{n}\"") } else { format!("name \"{n}\"") }); }
+            if let Some(a) = amount { parts.push(if th { format!("ยอดเป็น {}", baht(*a)) } else { format!("amount {}", baht(*a)) }); }
+            if let Some(x) = day { parts.push(if th { format!("ทุกวันที่ {x}") } else { format!("day {x}") }); }
+            if let Some(k) = category { let kk = kind.unwrap_or(Kind::Expense); parts.push(if th { format!("หมวดเป็น {}", c(kk, k)) } else { format!("category {}", c(kk, k)) }); }
+            if th { format!("แก้รายการประจำ: {}", parts.join(", ")) } else { format!("Edit recurring: {}", parts.join(", ")) }
+        }
+        (Action::EditSavingsGoal { name, target, deadline, .. }, th) => {
+            let mut parts = vec![];
+            if let Some(n) = name { parts.push(if th { format!("ชื่อเป็น \"{n}\"") } else { format!("name \"{n}\"") }); }
+            if let Some(t) = target { parts.push(if th { format!("เป้าเป็น {}", baht(*t)) } else { format!("target {}", baht(*t)) }); }
+            if let Some(x) = deadline { parts.push(if th { format!("ภายใน {}", d(*x)) } else { format!("by {}", d(*x)) }); }
+            if th { format!("แก้เป้าออม: {}", parts.join(", ")) } else { format!("Edit savings goal: {}", parts.join(", ")) }
+        }
+        (Action::EditLoan { person, amount, due, note, .. }, th) => {
+            let mut parts = vec![];
+            if let Some(p) = person { parts.push(if th { format!("ชื่อเป็น {p}") } else { format!("person {p}") }); }
+            if let Some(a) = amount { parts.push(if th { format!("ยอดเป็น {}", baht(*a)) } else { format!("amount {}", baht(*a)) }); }
+            if let Some(x) = due { parts.push(if th { format!("นัดคืน {}", d(*x)) } else { format!("due {}", d(*x)) }); }
+            if let Some(n) = note { parts.push(if th { format!("โน้ตเป็น \"{n}\"") } else { format!("note \"{n}\"") }); }
+            if th { format!("แก้รายการยืม/ให้ยืม: {}", parts.join(", ")) } else { format!("Edit loan: {}", parts.join(", ")) }
+        }
         (Action::Open { screen }, th) => {
             let (t, e) = match screen {
                 Screen::Home => ("หน้าแรก", "Home"),
@@ -557,6 +635,19 @@ mod tests {
         // ปิดแท็กไม่ครบก็ยังอ่านได้ และไม่โชว์ JSON ให้ผู้ใช้เห็น
         let (t, a) = extract("ok <actions>[{\"do\":\"open\",\"screen\":\"wishlist\"}]");
         assert_eq!((t.as_str(), a.len()), ("ok", 1));
+    }
+
+    #[test]
+    fn extracts_actions_even_when_lowercase_shifts_bytes() {
+        // to_lowercase() ทำให้ตำแหน่ง byte เลื่อน (İ → 3 byte) แล้ว slice ต้นฉบับตกขอบ panic
+        // เคยทำคำขอแชตทั้งคำขอ 500 — ต้องหา tag บนสตริงจริงเสมอ
+        let (text, acts) = extract("İ<actions>[{\"do\":\"open\",\"screen\":\"home\"}]</actions>");
+        assert_eq!(text, "İ");
+        assert_eq!(acts.len(), 1);
+        // ตัวพิมพ์ใหญ่ปนก็ยังจับได้ + ข้อความหน้า/หลังบล็อกครบ
+        let (t, a) = extract("จัดให้ค่ะ <ACTIONS>[{\"do\":\"open\",\"screen\":\"home\"}]</ACTIONS>ขอบคุณค่ะ");
+        assert_eq!(t, "จัดให้ค่ะ ขอบคุณค่ะ");
+        assert_eq!(a.len(), 1);
     }
 
     #[test]
@@ -617,5 +708,32 @@ mod tests {
         assert!(!Action::Open { screen: Screen::Stats }.changes_data());
         assert!(Action::DeleteLastTx.destructive());
         assert!(catalog(d("2026-11-17")).contains("drink"));
+    }
+
+    #[test]
+    fn edits_recurring_goals_and_loans_and_extracts_up_to_8_actions() {
+        let today = d("2026-11-17");
+        let r: Action = serde_json::from_str(r#"{"do":"edit_recurring","ref":"r2bb0000","amount":399,"day":10}"#).unwrap();
+        let r_checked = check(r, today).unwrap();
+        assert!(r_checked.destructive());
+        assert_eq!(describe(&r_checked, true), "แก้รายการประจำ: ยอดเป็น ฿399, ทุกวันที่ 10");
+
+        let g: Action = serde_json::from_str(r#"{"do":"edit_savings_goal","ref":"g7ee0000","target":2000}"#).unwrap();
+        let g_checked = check(g, today).unwrap();
+        assert!(g_checked.destructive());
+        assert_eq!(describe(&g_checked, false), "Edit savings goal: target ฿2,000");
+
+        let l: Action = serde_json::from_str(r#"{"do":"edit_loan","ref":"q1cc0000","amount":350,"due":"2026-11-30"}"#).unwrap();
+        let l_checked = check(l, today).unwrap();
+        assert!(l_checked.destructive());
+        assert!(describe(&l_checked, true).contains("฿350"));
+
+        assert!(check(Action::EditRecurring { target: "r2bb0000".into(), kind: None, name: Some("null".into()), amount: None, day: None, category: None }, today).is_err());
+        assert!(check(Action::EditSavingsGoal { goal_ref: "g7ee0000".into(), name: None, target: None, deadline: None }, today).is_err());
+        assert!(check(Action::EditLoan { target: "q1cc0000".into(), person: None, amount: None, due: None, note: None }, today).is_err());
+
+        let eight = (1..=10).map(|i| format!(r#"{{"do":"add_tx","kind":"expense","amount":{i},"category":"food"}}"#)).collect::<Vec<_>>().join(",");
+        let (_, acts) = extract(&format!("<actions>[{eight}]</actions>"));
+        assert_eq!(acts.len(), 8);
     }
 }

@@ -232,7 +232,7 @@ pub fn LoansPage() -> impl IntoView {
                             <Show when=editing.clone()>
                                 <div class="row loan-actions">
                                     <div class="money-input"><span>"฿"</span>
-                                        <input type="number" inputmode="decimal" placeholder=tr(l, "คืนครั้งนี้", "This payment")
+                                        <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder=tr(l, "คืนครั้งนี้", "This payment")
                                             prop:value=move || repay_amt.get() on:input=move |e| repay_amt.set(event_target_value(&e))/>
                                     </div>
                                     <button class="btn primary" on:click={ let ln = ln_part.clone(); move |_| {
@@ -273,9 +273,9 @@ pub fn LoansPage() -> impl IntoView {
                     </button>
                 </div>
                 <p class="muted small">{move || if paid_for.get() {
-                    tr(st.lang.get(), "เช่น เพื่อนจ่ายค่าตัดผมให้ก่อน — แอปจดเป็นรายจ่ายให้ด้วย ยอดเงินในมือจะไม่เพิ่ม", "e.g. a friend paid your haircut — it's logged as spending too, so your balance won't go up")
+                    tr(st.lang.get(), "จดเป็นรายจ่ายให้ด้วย ยอดเงินไม่เพิ่ม", "Logged as spending; balance unchanged")
                 } else {
-                    tr(st.lang.get(), "ได้เงินสด/โอนเข้ามา — ยอดเงินในมือจะเพิ่มตามจริง", "Cash or transfer received — your balance goes up")
+                    tr(st.lang.get(), "ยอดเงินในมือจะเพิ่มตามจริง", "Balance increases by this amount")
                 }}</p>
             </Show>
             <label>{move || tr(st.lang.get(), "ชื่อ", "Who")}</label>
@@ -288,14 +288,14 @@ pub fn LoansPage() -> impl IntoView {
             </Show>
             <label>{move || tr(st.lang.get(), "จำนวนเงิน", "Amount")}</label>
             <div class="money-input"><span>"฿"</span>
-                <input type="number" inputmode="decimal" placeholder="500"
+                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="500"
                     prop:value=move || amount.get() on:input=move |e| amount.set(event_target_value(&e))/>
             </div>
             <label>{move || tr(st.lang.get(), "นัดคืนวันที่ (ไม่ใส่ก็ได้)", "Due date (optional)")}</label>
             <input type="date" prop:value=move || due.get() on:input=move |e| due.set(event_target_value(&e))/>
             <label>{move || tr(st.lang.get(), "โน้ต", "Note")}</label>
             <input type="text" maxlength="80" prop:value=move || note.get() on:input=move |e| note.set(event_target_value(&e))/>
-            <p class="muted small">{move || tr(st.lang.get(), "ใส่วันนัดไว้ แอปจะส่งอีเมลเตือนก่อนถึงวัน 2 วัน", "With a due date you'll get an email 2 days before")}</p>
+            <p class="muted small">{move || tr(st.lang.get(), "ใส่วันนัดเพื่อรับอีเมลเตือนล่วงหน้า 2 วัน", "Add due date for a 2-day email reminder")}</p>
             <button class="btn primary big" disabled=move || saving.get() on:click=add>
                 {move || tr(st.lang.get(), "บันทึก", "Save")}
             </button>

@@ -308,6 +308,195 @@ pub fn forgot(th: bool, missing: &[piggy_core::routine::Habit]) -> serde_json::V
     serde_json::json!({ "title": title, "body": body, "url": "/?tab=home" })
 }
 
+#[derive(Debug, Clone)]
+pub struct UpcomingBill {
+    pub name: String,
+    pub amount: f64,
+    pub days_away: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DueLoan {
+    pub person: String,
+    pub amount: f64,
+    pub borrow: bool,
+    pub days_away: i64,
+}
+
+pub struct PushContext<'a> {
+    pub th: bool,
+    pub name: &'a str,
+    pub hour: u32,
+    pub logged_today: bool,
+    pub no_spend_today: bool,
+    pub entries_today: usize,
+    pub spent_today: f64,
+    pub daily_budget: Option<f64>,
+    pub streak_days: u32,
+    pub chosen_hour: bool,
+    pub missing: &'a [piggy_core::routine::Habit],
+    pub upcoming_bill: Option<UpcomingBill>,
+    pub due_loan: Option<DueLoan>,
+}
+
+/// สร้างแจ้งเตือนแบบรู้สถานการณ์ (ลุงเต่าบิลใกล้ถึง · คุณจิ้งจอกนัดคืน · น้องต่ายลืมจด · โค้ชชิบะ/น้องหมูสรุปวัน)
+pub fn compose_smart_push(ctx: &PushContext<'_>) -> Option<serde_json::Value> {
+    let th = ctx.th;
+    // 1) ลุงเต่าเตือนบิล/รายจ่ายที่วางไว้ (พรุ่งนี้ทั้งวัน หรือเช้าวันนี้ก่อนเที่ยง)
+    if let Some(b) = ctx.upcoming_bill.as_ref().filter(|b| b.days_away == 1 || (b.days_away == 0 && ctx.hour <= 12)) {
+        let amt = b.amount.round().max(0.0) as i64;
+        let title = if th {
+            if b.days_away == 0 {
+                format!("วันนี้มีบิล {} ฿{amt} 🐢", b.name)
+            } else {
+                format!("พรุ่งนี้มีบิล {} ฿{amt} 🐢", b.name)
+            }
+        } else if b.days_away == 0 {
+            format!("Bill due today: {} ฿{amt} 🐢", b.name)
+        } else {
+            format!("Bill tomorrow: {} ฿{amt} 🐢", b.name)
+        };
+        let body = match ctx.daily_budget.filter(|d| d.is_finite() && *d > 0.0) {
+            Some(bud) => {
+                let rem = (bud - ctx.spent_today).max(0.0).round() as i64;
+                if th {
+                    format!("ลุงเต่ากันยอดไว้แล้ว วันนี้เหลืองบใช้ได้ ฿{rem} นะ")
+                } else {
+                    format!("Turtle already reserved it — ฿{rem} left in today's budget.")
+                }
+            }
+            None => {
+                if th {
+                    "ลุงเต่ากันยอดไว้ในคำทำนายแล้ว อย่าลืมเช็กยอดก่อนจ่ายนะ".to_string()
+                } else {
+                    "Turtle already accounted for it — double-check before it comes due.".to_string()
+                }
+            }
+        };
+        return Some(serde_json::json!({ "title": title, "body": body, "url": "/?tab=recurring" }));
+    }
+
+    // 2) คุณจิ้งจอกเตือนนัดคืนเงินวันนี้/พรุ่งนี้
+    if let Some(l) = ctx.due_loan.as_ref().filter(|l| l.days_away == 0 || l.days_away == 1) {
+        let amt = l.amount.round().max(0.0) as i64;
+        let title = match (th, l.borrow, l.days_away == 0) {
+            (true, true, true) => format!("วันนี้ครบกำหนดคืน {} ฿{amt} 🦊", l.person),
+            (true, true, false) => format!("พรุ่งนี้ครบกำหนดคืน {} ฿{amt} 🦊", l.person),
+            (true, false, true) => format!("วันนี้ {} นัดคืนเงิน ฿{amt} 🦊", l.person),
+            (true, false, false) => format!("พรุ่งนี้ {} นัดคืนเงิน ฿{amt} 🦊", l.person),
+            (false, true, true) => format!("Today: pay back {} ฿{amt} 🦊", l.person),
+            (false, true, false) => format!("Tomorrow: pay back {} ฿{amt} 🦊", l.person),
+            (false, false, true) => format!("Today: {} owes ฿{amt} 🦊", l.person),
+            (false, false, false) => format!("Tomorrow: {} owes ฿{amt} 🦊", l.person),
+        };
+        let body = if th {
+            if l.borrow {
+                "จดคืนในหน้ายืม-คืนเพื่ออัปเดตยอดจริงได้เลย".to_string()
+            } else {
+                "ถ้าได้คืนแล้ว กดบันทึกในหน้ายืม-คืนได้เลยนะ".to_string()
+            }
+        } else if l.borrow {
+            "Tap to mark it repaid once you settle up.".to_string()
+        } else {
+            "Tap to record it when they pay you back.".to_string()
+        };
+        return Some(serde_json::json!({ "title": title, "body": body, "url": "/?tab=loans" }));
+    }
+
+    // 3) ยืนยันว่าวันนี้ไม่ได้ใช้เงิน → ไม่รบกวนเรื่องการจด
+    if ctx.no_spend_today {
+        return None;
+    }
+
+    // 4) จดแล้วบางส่วน แต่ของประจำยังไม่เห็น (น้องต่าย)
+    if ctx.logged_today && !ctx.missing.is_empty() {
+        let mut v = forgot(th, ctx.missing);
+        if let Some(bud) = ctx.daily_budget.filter(|d| d.is_finite() && *d > 0.0) {
+            let rem = (bud - ctx.spent_today).round() as i64;
+            if rem > 0 {
+                if let Some(body) = v.get("body").and_then(|b| b.as_str()).map(String::from) {
+                    let extra = if th { format!(" · งบวันนี้เหลือ ฿{rem}") } else { format!(" · ฿{rem} left today") };
+                    v["body"] = serde_json::Value::String(format!("{body}{extra}"));
+                }
+            }
+        }
+        return Some(v);
+    }
+
+    // 5) วันนี้ยังไม่ได้จดเลย (น้องหมู)
+    if !ctx.logged_today {
+        let mut v = reminder(th, ctx.name, ctx.missing);
+        if ctx.missing.is_empty() {
+            let bud_opt = ctx.daily_budget.filter(|d| d.is_finite() && *d > 0.0).map(|d| d.round() as i64);
+            let body = match (th, ctx.streak_days >= 3, bud_opt) {
+                (true, true, Some(b)) => format!("สตรีค {s} วันกำลังสวย (งบวันนี้ ฿{b}) — จดสั้นๆ ให้สตรีคไม่ขาดนะ", s = ctx.streak_days),
+                (true, true, None) => format!("สตรีค {s} วันกำลังสวย — จดสั้นๆ ไม่ถึงนาทีให้สตรีคไปต่อ!", s = ctx.streak_days),
+                (true, false, Some(b)) => format!("งบวันนี้ ฿{b} — ใช้อะไรไปบ้าง จดเก็บไว้เลยนะ"),
+                (false, true, Some(b)) => format!("{s}-day streak going strong (฿{b} budget today) — a quick log keeps it alive!", s = ctx.streak_days),
+                (false, true, None) => format!("{s}-day streak going strong — a 10-second note keeps it alive!", s = ctx.streak_days),
+                (false, false, Some(b)) => format!("Today's budget is ฿{b} — jot down what you spent!"),
+                _ => v["body"].as_str().unwrap_or_default().to_string(),
+            };
+            v["body"] = serde_json::Value::String(body);
+        }
+        return Some(v);
+    }
+
+    // 6) วันนี้จดครบแล้ว
+    if let Some(bud) = ctx.daily_budget.filter(|d| d.is_finite() && *d > 0.0) {
+        let spent = ctx.spent_today.max(0.0);
+        if spent <= bud + 0.005 && (ctx.chosen_hour || ctx.streak_days >= 3) {
+            let s = spent.round() as i64;
+            let b = bud.round() as i64;
+            let saved = (bud - spent).max(0.0).round() as i64;
+            let title = if th {
+                if ctx.streak_days >= 2 {
+                    format!("อยู่ในงบวันที่ {} แล้ว! 🔥", ctx.streak_days)
+                } else {
+                    "วันนี้อยู่ในงบ เยี่ยมเลย! 🔥".to_string()
+                }
+            } else if ctx.streak_days >= 2 {
+                format!("{}-day in-budget streak! 🔥", ctx.streak_days)
+            } else {
+                "Under budget today! 🔥".to_string()
+            };
+            let body = if th {
+                if saved > 0 {
+                    format!("วันนี้ใช้ไป ฿{s} / ฿{b} (เหลืองบ ฿{saved}) โค้ชชิบะปรบมือให้!")
+                } else {
+                    format!("วันนี้ใช้ไป ฿{s} พอดีงบ ฿{b} เป๊ะ เก่งมาก!")
+                }
+            } else if saved > 0 {
+                format!("Spent ฿{s} / ฿{b} (฿{saved} saved today) — Coach Shiba approves!")
+            } else {
+                format!("Spent ฿{s} right on your ฿{b} daily budget!")
+            };
+            return Some(serde_json::json!({ "title": title, "body": body, "url": "/?tab=discipline" }));
+        }
+        if ctx.chosen_hour && spent > bud + 0.005 {
+            let s = spent.round() as i64;
+            let (title, body) = if th {
+                (
+                    format!("สรุปวันนี้ ({} รายการ) 🐷", ctx.entries_today),
+                    format!("วันนี้ใช้ไป ฿{s} เกินงบนิดหน่อย พรุ่งนี้ค่อยเริ่มงบใหม่กันนะ"),
+                )
+            } else {
+                (
+                    format!("Today's wrap-up ({} entries) 🐷", ctx.entries_today),
+                    format!("Spent ฿{s} today — fresh budget starts tomorrow!"),
+                )
+            };
+            return Some(serde_json::json!({ "title": title, "body": body, "url": "/?tab=home" }));
+        }
+    }
+
+    if ctx.chosen_hour {
+        Some(summary(th, ctx.entries_today, ctx.spent_today))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,5 +569,74 @@ mod tests {
         assert!(valid_keys(&pub_b64, &auth_b64));
         assert!(!valid_keys("not-a-key", &auth_b64));
         assert!(!valid_keys(&pub_b64, &B64.encode([9u8; 8])));
+    }
+
+    fn base_ctx<'a>() -> PushContext<'a> {
+        PushContext {
+            th: true,
+            name: "บอล",
+            hour: 20,
+            logged_today: false,
+            no_spend_today: false,
+            entries_today: 0,
+            spent_today: 0.0,
+            daily_budget: Some(300.0),
+            streak_days: 4,
+            chosen_hour: true,
+            missing: &[],
+            upcoming_bill: None,
+            due_loan: None,
+        }
+    }
+
+    #[test]
+    fn compose_smart_push_covers_all_contexts() {
+        // 1) บิลพรุ่งนี้ (ลุงเต่า) แม้กดไม่ใช้เงินก็ยังเตือนสำคัญ
+        let mut ctx = base_ctx();
+        ctx.no_spend_today = true;
+        ctx.spent_today = 120.0;
+        ctx.upcoming_bill = Some(UpcomingBill { name: "ค่าหอ".into(), amount: 4500.0, days_away: 1 });
+        let v = compose_smart_push(&ctx).unwrap();
+        assert!(v["title"].as_str().unwrap().contains("4500"));
+        assert!(v["body"].as_str().unwrap().contains("180"));
+        assert_eq!(v["url"], "/?tab=recurring");
+
+        // 2) นัดคืนหนี้วันนี้ (คุณจิ้งจอก)
+        let mut ctx = base_ctx();
+        ctx.th = false;
+        ctx.due_loan = Some(DueLoan { person: "Mint".into(), amount: 500.0, borrow: false, days_away: 0 });
+        let v = compose_smart_push(&ctx).unwrap();
+        assert!(v["title"].as_str().unwrap().contains("Mint"));
+        assert_eq!(v["url"], "/?tab=loans");
+
+        // 3) ยืนยันไม่ใช้เงิน & ไม่มีบิล/หนี้ → ไม่รบกวน
+        let mut ctx = base_ctx();
+        ctx.no_spend_today = true;
+        assert!(compose_smart_push(&ctx).is_none());
+
+        // 4) ยังไม่จด + สตรีค + งบวันนี้
+        let ctx = base_ctx();
+        let v = compose_smart_push(&ctx).unwrap();
+        assert!(v["body"].as_str().unwrap().contains("4 วัน"));
+        assert!(v["body"].as_str().unwrap().contains("300"));
+
+        // 5) จดครบ & อยู่ในงบ (โค้ชชิบะ)
+        let mut ctx = base_ctx();
+        ctx.logged_today = true;
+        ctx.entries_today = 3;
+        ctx.spent_today = 190.0;
+        let v = compose_smart_push(&ctx).unwrap();
+        assert!(v["body"].as_str().unwrap().contains("190"));
+        assert!(v["body"].as_str().unwrap().contains("110"));
+        assert_eq!(v["url"], "/?tab=discipline");
+
+        // 6) จดครบ & เกินงบ → สรุปแบบไม่ซ้ำเติม
+        let mut ctx = base_ctx();
+        ctx.logged_today = true;
+        ctx.entries_today = 2;
+        ctx.spent_today = 350.0;
+        let v = compose_smart_push(&ctx).unwrap();
+        assert!(v["body"].as_str().unwrap().contains("350"));
+        assert_eq!(v["url"], "/?tab=home");
     }
 }

@@ -26,6 +26,8 @@ pub struct Tx {
     pub date: NaiveDate,
     /// เวลาที่กดจด (เวลาไทย HH:MM) — ไว้ช่วยเทียบกับเวลาบนสลิป
     pub time: String,
+    /// รหัสรายการอัตโนมัติ (เช่น "rec:<id>:2026-11")
+    pub source_key: String,
 }
 
 #[derive(Default)]
@@ -54,30 +56,28 @@ fn bangkok_time(created_at: &str) -> String {
         .unwrap_or_default()
 }
 
-async fn rows(supa: &Supa, token: &str, path: &str) -> Vec<Value> {
-    match supa.rest(Method::Get, path, token, None, None).await {
-        Ok((s, body)) if (200..300).contains(&s) => serde_json::from_str(&body).unwrap_or_default(),
-        Ok((s, body)) => {
-            console_error!("context {path}: {s} {body}");
-            vec![]
-        }
-        Err(e) => {
-            console_error!("context {path}: {e}");
-            vec![]
-        }
+fn parse_rows(status: u16, body: &str) -> std::result::Result<Vec<Value>, String> {
+    if !(200..300).contains(&status) {
+        return Err(format!("context unavailable: HTTP {status}"));
     }
+    serde_json::from_str(body).map_err(|_| "invalid context response".into())
 }
 
-/// ดึงทุกอย่างพร้อมกัน (ตารางไหนพังก็ข้าม ไม่ทำให้แชทพัง)
-pub async fn gather(supa: &Supa, token: &str) -> Data {
-    let (t, r, l, p, b) = futures_util::join!(
-        rows(supa, token, "transactions?select=id,kind,amount,category,note,date,created_at&order=date.desc,created_at.desc&limit=5000"),
+async fn rows(supa: &Supa, token: &str, path: &str) -> Result<Vec<Value>> {
+    let (status, body) = supa.rest(Method::Get, path, token, None, None).await?;
+    parse_rows(status, &body).map_err(Error::RustError)
+}
+
+/// Never treat a failed database read as an empty ledger.
+pub async fn gather(supa: &Supa, token: &str) -> Result<Data> {
+    let (t, r, l, p, b) = futures_util::try_join!(
+        rows(supa, token, "transactions?select=id,kind,amount,category,note,date,created_at,source_key&order=date.desc,created_at.desc&limit=5000"),
         rows(supa, token, "recurring_incomes?select=id,name,amount,day,category,kind,active&active=eq.true"),
         rows(supa, token, "loans?select=id,direction,person,amount,paid,date,due_date,note&settled=eq.false"),
         rows(supa, token, "profiles?select=start_balance,goal_date,daily_budget,nickname,discipline&limit=1"),
         rows(supa, token, "brain_weeks?select=week_start,through,ai_text&order=week_start.desc&limit=2"),
-    );
-    Data { txs: txs_from(&t), recurring: r, loans: l, profile: p.into_iter().next().unwrap_or(Value::Null), brain: b }
+    )?;
+    Ok(Data { txs: txs_from(&t), recurring: r, loans: l, profile: p.into_iter().next().unwrap_or(Value::Null), brain: b })
 }
 
 fn txs_from(rows: &[Value]) -> Vec<Tx> {
@@ -92,6 +92,7 @@ fn txs_from(rows: &[Value]) -> Vec<Tx> {
                 note: text(v, "note"),
                 date,
                 time: bangkok_time(&text(v, "created_at")),
+                source_key: text(v, "source_key"),
             })
         })
         .collect()
@@ -128,11 +129,12 @@ fn cut(s: &str, n: usize) -> String {
 }
 
 /// เขียน "ข้อมูลทั้งแอป" เป็นข้อความ — รายการล่าสุดแบบครบทุกบรรทัด เก่ากว่านั้นสรุปรายเดือน
-/// `budget` = จำนวนตัวอักษรสูงสุดของส่วนรายการทีละบรรทัด
-pub fn ledger(d: &Data, today: NaiveDate, budget: usize) -> String {
+/// คืน `(ALL_DATA, SUMMARY_FOR_VERIFY)` โดย `budget == 0` จะข้ามรายการรายบรรทัด (ใช้ในโหมดสภากระปุก)
+pub fn ledger_with_summary(d: &Data, today: NaiveDate, budget: usize) -> (String, String) {
     let mut out = String::from(
-        "ALL_DATA (the user's complete app data, read live from the database just now; exact; amounts in THB):\n",
+        "ALL_DATA (available app data read live; up to 5000 latest entries, older entries may be summarized; do not claim missing detail means no matching entry; amounts in THB):\n",
     );
+    let mut summary = String::new();
     let txs = &d.txs;
     if txs.is_empty() {
         out.push_str("LEDGER: (no entries recorded yet)\n");
@@ -147,55 +149,98 @@ pub fn ledger(d: &Data, today: NaiveDate, budget: usize) -> String {
             money(spent),
             money(income)
         ));
-        // รายการทีละบรรทัด (ใหม่ → เก่า) จนเต็มโควตา
-        out.push_str("LEDGER (every entry, newest first; format: [ref] date time_recorded | +income/-expense | category | note):\n");
-        let mut used = 0usize;
-        let mut shown_until: Option<NaiveDate> = None;
-        let mut i = 0usize;
-        while i < txs.len() {
-            // ใส่ทีละวัน ไม่ตัดกลางวัน จะได้ไม่สับสนว่าวันนั้นมีแค่นี้
-            let day = txs[i].date;
-            let lines: Vec<String> = txs[i..].iter().take_while(|t| t.date == day).map(line).collect();
-            let size: usize = lines.iter().map(|l| l.chars().count() + 1).sum();
-            if used + size > budget && used > 0 {
-                break;
-            }
-            for l in &lines {
-                out.push_str(l);
-                out.push('\n');
-            }
-            used += size;
-            i += lines.len();
-            shown_until = Some(day);
-        }
-        // ที่เหลือ (เก่ากว่า) → สรุปรายเดือน
-        if i < txs.len() {
-            let mut months: BTreeMap<(i32, u32), (f64, f64, usize, BTreeMap<String, f64>)> = BTreeMap::new();
-            for t in &txs[i..] {
-                let m = months.entry((t.date.year(), t.date.month())).or_default();
-                m.2 += 1;
-                if t.kind == "income" {
-                    m.1 += t.amount;
-                } else {
-                    m.0 += t.amount;
-                    *m.3.entry(t.category.clone()).or_default() += t.amount;
+        if budget > 0 {
+            // รายการทีละบรรทัด (ใหม่ → เก่า) จนเต็มโควตา
+            out.push_str("LEDGER (every entry, newest first; format: [ref] date time_recorded | +income/-expense | category | note):\n");
+            let mut used = 0usize;
+            let mut shown_until: Option<NaiveDate> = None;
+            let mut i = 0usize;
+            while i < txs.len() {
+                // ใส่ทีละวัน ไม่ตัดกลางวัน จะได้ไม่สับสนว่าวันนั้นมีแค่นี้
+                let day = txs[i].date;
+                let lines: Vec<String> = txs[i..].iter().take_while(|t| t.date == day).map(line).collect();
+                let size: usize = lines.iter().map(|l| l.chars().count() + 1).sum();
+                if used + size > budget && used > 0 {
+                    break;
                 }
+                for l in &lines {
+                    out.push_str(l);
+                    out.push('\n');
+                }
+                used += size;
+                i += lines.len();
+                shown_until = Some(day);
             }
-            out.push_str(&format!(
-                "OLDER_MONTHS (entries before {} are summarized per month, not listed one by one):\n",
-                shown_until.map(|d| d.to_string()).unwrap_or_default()
-            ));
-            for ((y, m), (s, inc, n, cats)) in months.iter().rev() {
-                let mut top: Vec<(&String, &f64)> = cats.iter().collect();
-                top.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal));
-                let top: Vec<String> = top.iter().take(4).map(|(c, a)| format!("{c} {}", money(**a))).collect();
-                out.push_str(&format!("{y}-{m:02}: spent={} income={} entries={n} top: {}\n", money(*s), money(*inc), top.join(", ")));
+            // ที่เหลือ (เก่ากว่า) → สรุปรายเดือน
+            if i < txs.len() {
+                let mut months: BTreeMap<(i32, u32), (f64, f64, usize, BTreeMap<String, f64>)> = BTreeMap::new();
+                for t in &txs[i..] {
+                    let m = months.entry((t.date.year(), t.date.month())).or_default();
+                    m.2 += 1;
+                    if t.kind == "income" {
+                        m.1 += t.amount;
+                    } else {
+                        m.0 += t.amount;
+                        *m.3.entry(t.category.clone()).or_default() += t.amount;
+                    }
+                }
+                out.push_str(&format!(
+                    "OLDER_MONTHS (entries before {} are summarized per month, not listed one by one):\n",
+                    shown_until.map(|d| d.to_string()).unwrap_or_default()
+                ));
+                for ((y, m), (s, inc, n, cats)) in months.iter().rev() {
+                    let mut top: Vec<(&String, &f64)> = cats.iter().collect();
+                    top.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal));
+                    let top: Vec<String> = top.iter().take(4).map(|(c, a)| format!("{c} {}", money(**a))).collect();
+                    out.push_str(&format!("{y}-{m:02}: spent={} income={} entries={n} top: {}\n", money(*s), money(*inc), top.join(", ")));
+                }
             }
         }
     }
-    if !d.recurring.is_empty() {
+    let active_rec: Vec<&Value> = d.recurring.iter().filter(|r| r.get("active").and_then(Value::as_bool).unwrap_or(true)).collect();
+    if !active_rec.is_empty() {
+        let fixed_cost: f64 = active_rec.iter().filter(|r| text(r, "kind") != "income").map(|r| num(r.get("amount").unwrap_or(&Value::Null))).sum();
+        let rec_income: f64 = active_rec.iter().filter(|r| text(r, "kind") == "income").map(|r| num(r.get("amount").unwrap_or(&Value::Null))).sum();
+        let rec_sum = format!(
+            "RECURRING_SUMMARY: monthly_fixed_cost={} monthly_recurring_income={} net_recurring={}\n",
+            money(fixed_cost),
+            money(rec_income),
+            money(rec_income - fixed_cost)
+        );
+        out.push_str(&rec_sum);
+        summary.push_str(&rec_sum);
+
+        let mut dup_groups: BTreeMap<(String, String, i64, u64), Vec<&Value>> = BTreeMap::new();
+        for r in &active_rec {
+            let k = text(r, "kind");
+            let nm = text(r, "name").to_lowercase();
+            let amt = (num(r.get("amount").unwrap_or(&Value::Null)) * 100.0).round() as i64;
+            let day = r.get("day").and_then(Value::as_u64).unwrap_or(0);
+            dup_groups.entry((k, nm, amt, day)).or_default().push(*r);
+        }
+        for ((k, _, amt_c, day), grp) in dup_groups {
+            if grp.len() >= 2 {
+                let first = grp[0];
+                let amt = amt_c as f64 / 100.0;
+                let extra = amt * (grp.len() - 1) as f64;
+                let refs: Vec<String> = grp.iter().map(|r| format!("[{}]", short(&text(r, "id")))).collect();
+                let warn = format!(
+                    "RECURRING_DUPLICATES_WARNING: \"{}\" ({} {} on day {}) is duplicated {}x (refs: {}, extra {}/month) — mention this and offer delete_recurring for one duplicate ref when relevant.\n",
+                    text(first, "name"),
+                    k,
+                    money(amt),
+                    day,
+                    grp.len(),
+                    refs.join(", "),
+                    money(extra)
+                );
+                out.push_str(&warn);
+                summary.push_str(&warn);
+            }
+        }
+
         out.push_str("RECURRING_MONTHLY (active):\n");
-        for r in d.recurring.iter().take(30) {
+        for r in active_rec.iter().take(40) {
             out.push_str(&format!(
                 "- [{}] {} {} {} on day {} ({})\n",
                 short(&text(r, "id")),
@@ -208,11 +253,11 @@ pub fn ledger(d: &Data, today: NaiveDate, budget: usize) -> String {
         }
     }
     if !d.loans.is_empty() {
-        out.push_str("OPEN_LOANS (lend = they owe the user, borrow = the user owes):\n");
+        let mut block = String::from("OPEN_LOANS (lend = they owe the user, borrow = the user owes):\n");
         for l in d.loans.iter().take(30) {
             let amount = num(l.get("amount").unwrap_or(&Value::Null));
             let paid = num(l.get("paid").unwrap_or(&Value::Null));
-            out.push_str(&format!(
+            block.push_str(&format!(
                 "- [{}] {} {} amount={} paid={} left={} since={} due={} {}\n",
                 short(&text(l, "id")),
                 text(l, "direction"),
@@ -225,6 +270,8 @@ pub fn ledger(d: &Data, today: NaiveDate, budget: usize) -> String {
                 text(l, "note")
             ));
         }
+        out.push_str(&block);
+        summary.push_str(&block);
     }
     let p = &d.profile;
     if !p.is_null() {
@@ -241,23 +288,179 @@ pub fn ledger(d: &Data, today: NaiveDate, budget: usize) -> String {
         if !bits.is_empty() {
             out.push_str(&format!("SETTINGS: {}\n", bits.join(" ")));
         }
-        // ส่วนวินัยการเงิน: เป้าออม งบหมวด wishlist ชาเลนจ์ ข้อมูล "เกี่ยวกับฉัน" ฯลฯ
-        if let Some(disc) = p.get("discipline").filter(|v| v.is_object() && !v.as_object().map(|o| o.is_empty()).unwrap_or(true)) {
-            // payees = รายการ id ภายในแอป (จำชื่อผู้รับสลิป) — ไม่มีประโยชน์กับ AI และกินที่
-            let mut disc = disc.clone();
-            if let Some(o) = disc.as_object_mut() {
-                o.remove("payees");
+        if let Some(disc) = p.get("discipline").filter(|v| v.is_object()) {
+            if let Some(goals) = disc.get("goals").and_then(Value::as_array).filter(|v| !v.is_empty()) {
+                let mut block = String::from("SAVINGS_GOALS:\n");
+                for g in goals.iter().take(20) {
+                    let target = num(g.get("target").unwrap_or(&Value::Null));
+                    let saved = num(g.get("saved").unwrap_or(&Value::Null));
+                    let left = (target - saved).max(0.0);
+                    let dl = text(g, "deadline");
+                    block.push_str(&format!(
+                        "- [{}] {} saved={} target={} left={} deadline={}\n",
+                        short(&text(g, "id")),
+                        text(g, "name"),
+                        money(saved),
+                        money(target),
+                        money(left),
+                        if dl.is_empty() { "-" } else { &dl }
+                    ));
+                }
+                out.push_str(&block);
+                summary.push_str(&block);
             }
-            out.push_str(&format!("HABITS_GOALS_WISHLIST (raw app settings JSON): {}\n", cut(&disc.to_string(), 3500)));
+            if let Some(wishes) = disc.get("wishlist").and_then(Value::as_array) {
+                let waiting: Vec<&Value> = wishes.iter().filter(|w| matches!(text(w, "status").as_str(), "" | "waiting")).collect();
+                if !waiting.is_empty() {
+                    out.push_str("WISHLIST (waiting):\n");
+                    for w in waiting.into_iter().take(20) {
+                        out.push_str(&format!(
+                            "- [{}] {} price={} ({})\n",
+                            short(&text(w, "id")),
+                            text(w, "name"),
+                            money(num(w.get("price").unwrap_or(&Value::Null))),
+                            text(w, "category")
+                        ));
+                    }
+                }
+            }
+            if let Some(planned) = disc.get("planned").and_then(Value::as_array).filter(|v| !v.is_empty()) {
+                out.push_str("PLANNED_EXPENSES:\n");
+                for pl in planned.iter().take(20) {
+                    out.push_str(&format!(
+                        "- [{}] {} amount={} date={} ({})\n",
+                        short(&text(pl, "id")),
+                        text(pl, "name"),
+                        money(num(pl.get("amount").unwrap_or(&Value::Null))),
+                        text(pl, "date"),
+                        text(pl, "category")
+                    ));
+                }
+            }
+            if let Some(limits) = disc.get("category_limits").and_then(Value::as_object).filter(|m| !m.is_empty()) {
+                let month_start = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
+                let mut month_spent: BTreeMap<&str, f64> = BTreeMap::new();
+                for t in txs.iter().filter(|t| t.kind != "income" && t.date >= month_start && t.date <= today) {
+                    *month_spent.entry(t.category.as_str()).or_default() += t.amount;
+                }
+                let mut block = String::from("CATEGORY_LIMITS (this month spent / limit):\n");
+                for (cat_id, lim_v) in limits {
+                    let limit = num(lim_v);
+                    let spent = month_spent.get(cat_id.as_str()).copied().unwrap_or(0.0);
+                    let c = piggy_core::category::find_or_other(piggy_core::Kind::Expense, cat_id);
+                    block.push_str(&format!(
+                        "- {cat_id} ({}/{}): spent={} limit={} left={}\n",
+                        c.th,
+                        c.en,
+                        money(spent),
+                        money(limit),
+                        money(limit - spent)
+                    ));
+                }
+                out.push_str(&block);
+                summary.push_str(&block);
+            }
+            if let Some(mb) = disc.get("monthly_budgets").and_then(Value::as_object).filter(|m| !m.is_empty()) {
+                let mut block = String::from("MONTHLY_BUDGETS:\n");
+                for (m, v) in mb {
+                    block.push_str(&format!("- {m}: limit={}\n", money(num(v))));
+                }
+                out.push_str(&block);
+                summary.push_str(&block);
+            }
+            if let Some(ab) = disc.get("about").and_then(Value::as_object) {
+                let mut parts = vec![];
+                if let Some(o) = ab.get("occupation").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    parts.push(format!("occupation={}", o.trim()));
+                }
+                if let Some(lv) = ab.get("living").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    parts.push(format!("living={}", lv.trim()));
+                }
+                if let Some(mi) = ab.get("monthly_income").filter(|v| !v.is_null()) {
+                    let line = format!("monthly_income={}", money(num(mi)));
+                    summary.push_str(&line);
+                    summary.push('\n');
+                    parts.push(line);
+                }
+                if !parts.is_empty() {
+                    out.push_str(&format!("ABOUT: {}\n", parts.join(" ")));
+                }
+            }
+            if let Some(ch) = disc.get("challenge").filter(|v| v.is_object()) {
+                let cat = text(ch, "category");
+                out.push_str(&format!(
+                    "CHALLENGE: kind={} week={} target={}{}\n",
+                    text(ch, "kind"),
+                    text(ch, "week"),
+                    money(num(ch.get("target").unwrap_or(&Value::Null))),
+                    if cat.is_empty() { String::new() } else { format!(" category={cat}") }
+                ));
+            }
+            if let Some(ns) = disc.get("no_spend").and_then(Value::as_array) {
+                let ym = format!("{:04}-{:02}-", today.year(), today.month());
+                let cnt = ns.iter().filter_map(Value::as_str).filter(|d| d.starts_with(&ym)).count();
+                if cnt > 0 {
+                    out.push_str(&format!("NO_SPEND_DAYS_THIS_MONTH: {cnt}\n"));
+                }
+            }
         }
     }
-    if let Some(b) = d.brain.iter().find(|b| !text(b, "ai_text").is_empty()) {
-        out.push_str(&format!(
-            "LATEST_WEEKLY_BRAIN_SUMMARY (week {} to {}): {}\n",
-            text(b, "week_start"),
-            text(b, "through"),
-            cut(&text(b, "ai_text"), 1200)
-        ));
+    let rec_names: Vec<String> = active_rec.iter().map(|r| text(r, "name")).filter(|n| !n.is_empty()).collect();
+    let alerts = piggy_core::alerts::scan(&core_txs(&d.txs), &rec_names, today);
+    if !alerts.is_empty() {
+        let mut block = String::from("ANOMALY_ALERTS:\n");
+        for a in alerts.into_iter().take(5) {
+            match a {
+                piggy_core::alerts::Alert::Duplicate { a, b } => {
+                    let label = b.note.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&b.category);
+                    block.push_str(&format!("- duplicate_tx: [{}] {} {} on {} duplicates [{}]\n", short(&b.id), label, money(b.amount), b.date, short(&a.id)));
+                }
+                piggy_core::alerts::Alert::Unusual { tx, typical } => {
+                    let label = tx.note.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&tx.category);
+                    block.push_str(&format!("- unusual_tx: [{}] {} {} on {} (typical {} is ~{})\n", short(&tx.id), label, money(tx.amount), tx.date, tx.category, money(typical)));
+                }
+                piggy_core::alerts::Alert::Spike { category, this_week, usual } => {
+                    block.push_str(&format!("- weekly_spike: {} this_week={} vs usual={}/week\n", category, money(this_week), money(usual)));
+                }
+                piggy_core::alerts::Alert::Subscription { name, amount, months, category } => {
+                    block.push_str(&format!("- possible_subscription: \"{}\" {} ({}) for {} months — not in recurring yet\n", name, money(amount), category, months));
+                }
+            }
+        }
+        out.push_str(&block);
+        summary.push_str(&block);
+    }
+    if budget > 0 {
+        if let Some(b) = d.brain.iter().find(|b| !text(b, "ai_text").is_empty()) {
+            out.push_str(&format!(
+                "LATEST_WEEKLY_BRAIN_SUMMARY (week {} to {}): {}\n",
+                text(b, "week_start"),
+                text(b, "through"),
+                cut(&text(b, "ai_text"), 1200)
+            ));
+        }
+    }
+    (out, summary)
+}
+
+/// เขียน "ข้อมูลทั้งแอป" เป็นข้อความ — รายการล่าสุดแบบครบทุกบรรทัด เก่ากว่านั้นสรุปรายเดือน
+#[cfg(test)]
+pub fn ledger(d: &Data, today: NaiveDate, budget: usize) -> String {
+    ledger_with_summary(d, today, budget).0
+}
+
+/// ชื่อเพื่อนที่ผู้ใช้ตั้งเอง (กรองเฉพาะตัวละครในทีมและยาวไม่เกิน 24 ตัวอักษร)
+pub fn buddy_names(profile: &Value) -> BTreeMap<String, String> {
+    const KEYS: [&str; 10] = ["pig", "cat", "owl", "shiba", "rabbit", "squirrel", "sloth", "fox", "turtle", "raccoon"];
+    let mut out = BTreeMap::new();
+    if let Some(map) = profile.pointer("/discipline/buddy_names").and_then(Value::as_object) {
+        for (k, v) in map {
+            if KEYS.contains(&k.as_str()) {
+                if let Some(name) = v.as_str().map(str::trim).filter(|s| !s.is_empty() && s.chars().count() <= 24) {
+                    out.insert(k.clone(), name.to_string());
+                }
+            }
+        }
     }
     out
 }
@@ -323,23 +526,20 @@ pub fn parse_slip(raw: &str) -> Option<Slip> {
 
 /// ให้โมเดลที่มองเห็นรูป "อ่าน" อย่างเดียว (ยังไม่ต้องตอบผู้ใช้) — ได้ข้อมูลเป็นโครงสร้าง
 pub async fn read_image(ai: &Ai, model: &str, image: &str, today: NaiveDate, user_name: &str) -> Option<Slip> {
-    let who = if user_name.is_empty() { String::new() } else { format!(" The app user's name is \"{user_name}\".") };
+    let who = if user_name.is_empty() { String::new() } else { format!(" User: \"{user_name}\".") };
     let prompt = format!(
-        "You read ONE image a user sent inside a personal income/expense app in Thailand (bank/e-wallet transfer slips, QR payment slips, wallet top-up slips, shop receipts, price tags, screenshots).{who} \
-Reply with ONLY one JSON object, no markdown:\n\
-{{\"doc\":\"transfer_slip|payment_slip|topup_slip|receipt|price_tag|other\",\"amount\":number|null,\"date\":\"YYYY-MM-DD\"|null,\"time\":\"HH:MM\"|null,\"from\":\"sender name/account\"|null,\"to\":\"receiver/shop name\"|null,\"ref\":\"transaction/reference number\"|null,\"direction\":\"out|in|unknown\",\"summary\":\"one short Thai line describing the image\"}}\n\
-RULES: amount = the money actually paid or transferred (the main amount, NOT the fee, NOT 0.00). \
-Dates: convert Buddhist years (25xx) to Gregorian by subtracting 543; a 2-digit year like 69 means 2569 = 2026; Thai months ม.ค.=01 ก.พ.=02 มี.ค.=03 เม.ย.=04 พ.ค.=05 มิ.ย.=06 ก.ค.=07 ส.ค.=08 ก.ย.=09 ต.ค.=10 พ.ย.=11 ธ.ค.=12. Today is {today}. \
-direction: a slip the user saved is almost always money the user PAID OUT => \"out\" (paying a shop, QR payment, transferring to another person, topping up a wallet). \
-Use \"in\" ONLY if the image clearly shows money RECEIVED into the user's account (e.g. รับเงิน/ได้รับเงิน/เงินเข้า, or the receiver is the user). Receipts and price tags are \"out\". \
-Never guess digits you cannot read: use null."
+        "Read ONE Thai slip/receipt/price-tag image.{who} Reply with ONLY one JSON object, no markdown:\n\
+         {{\"doc\":\"transfer_slip|payment_slip|topup_slip|receipt|price_tag|other\",\"amount\":number|null,\"date\":\"YYYY-MM-DD\"|null,\"time\":\"HH:MM\"|null,\"from\":\"sender\"|null,\"to\":\"receiver/shop\"|null,\"ref\":\"ref\"|null,\"direction\":\"out|in|unknown\",\"summary\":\"one short Thai line\"}}\n\
+         RULES: amount = main paid/transferred amount (NOT fee, NOT 0.00). \
+         Dates: convert Buddhist 25xx -> -543; 2-digit 69 -> 2026; ม.ค.=01..ธ.ค.=12; today={today}. \
+         direction=\"out\" for payments/transfers/topups/receipts/price tags; \"in\" ONLY if clearly received money (รับเงิน/เงินเข้า or receiver is user). Use null if unreadable."
     );
     let input = serde_json::json!({
         "messages": [{"role": "user", "content": [
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": image}}
         ]}],
-        "max_tokens": 300,
+        "max_tokens": 220,
         "temperature": 0.0
     });
     let out: Value = match crate::usage::run(&ai, model, input).await {
@@ -355,21 +555,6 @@ Never guess digits you cannot read: use null."
         None => out.to_string(),
     };
     parse_slip(&raw)
-}
-
-/// ชื่อที่ผู้ใช้มักตั้งให้คู่โอนบนสลิปนี้ (จำจากรายการที่เคยจดจากสลิปของคู่โอนเดิม — ดู piggy_core::payee)
-pub fn payee_pick(profile: &Value, txs: &[Tx], slip: &Slip) -> Option<piggy_core::payee::Pick> {
-    let party = slip.counterparty()?;
-    let links: Vec<piggy_core::payee::PayeeLink> = profile
-        .get("discipline")
-        .and_then(|d| d.get("payees"))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
-    if links.is_empty() {
-        return None;
-    }
-    let entries = txs.iter().map(|t| piggy_core::payee::Entry { id: &t.id, income: t.kind == "income", note: &t.note, category: &t.category, date: t.date });
-    piggy_core::payee::pick(&links, party, slip.direction == "in", entries)
 }
 
 /// ผลการเทียบรูปกับสมุดบัญชี (โค้ดตัดสิน ไม่ใช่ AI)
@@ -410,6 +595,21 @@ pub fn fix_date(d: NaiveDate, today: NaiveDate) -> Option<NaiveDate> {
         today.year() - 1,              // ข้ามปี (ธ.ค. → ม.ค.)
     ];
     candidates.iter().filter_map(|y| d.with_year(*y)).find(|x| ok(*x))
+}
+
+/// ชื่อที่ผู้ใช้มักตั้งให้คู่โอนบนสลิปนี้ (จำจากรายการที่เคยจดจากสลิปของคู่โอนเดิม — ดู piggy_core::payee)
+pub fn payee_pick(profile: &Value, txs: &[Tx], slip: &Slip) -> Option<piggy_core::payee::Pick> {
+    let party = slip.counterparty()?;
+    let links: Vec<piggy_core::payee::PayeeLink> = profile
+        .get("discipline")
+        .and_then(|d| d.get("payees"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    if links.is_empty() {
+        return None;
+    }
+    let entries = txs.iter().map(|t| piggy_core::payee::Entry { id: &t.id, income: t.kind == "income", note: &t.note, category: &t.category, date: t.date });
+    piggy_core::payee::pick(&links, party, slip.direction == "in", entries)
 }
 
 /// เทียบรูปกับสมุดบัญชีด้วยโค้ด (แม่นกว่าให้ AI กวาดตาเอง)
@@ -483,16 +683,17 @@ pub fn core_txs(txs: &[Tx]) -> Vec<piggy_core::Tx> {
             note: (!t.note.is_empty()).then(|| t.note.clone()),
             date: t.date,
             created_at: None,
-            source_key: None,
+            source_key: (!t.source_key.is_empty()).then(|| t.source_key.clone()),
         })
         .collect()
 }
 
 /// ผลที่ "โค้ด" ตรวจให้จากข้อความของผู้ใช้ (ไม่ต้องให้ AI เดา):
-/// 1) ถามถึงช่วงเวลา (เมื่อวาน / อาทิตย์นี้ / เดือนที่แล้ว / วันที่ 9) → ยอดของช่วงนั้นแบบเป๊ะ
-/// 2) ถามว่า "จดไปยัง" / สั่ง "จด X บาท" → หาในสมุดว่ามีรายการนี้แล้วไหม
+/// 1) ถามถึงช่วงเวลา (เมื่อวาน / อาทิตย์นี้ / เดือนที่แล้ว / วันที่ 9) → ยอดของช่วงนั้นแบบเป๊ะ (รวมสินค้ายอดฮิตและรายการแพงสุด)
+/// 2) ถามว่า "จดไปยัง" / สั่ง "จด X บาท" → หาในสมุดว่ามีรายการนี้แล้วไหม (ตรวจครบทุกรายการ)
+/// 3) สั่งตั้งรายการประจำ → ตรวจว่ามีรายการประจำคล้ายกันอยู่แล้วไหม
 /// คืน (ข้อความให้ AI, ยอดที่ "จดแล้ว" ซึ่งห้ามเสนอจดซ้ำ)
-pub fn text_checks(question: &str, txs: &[Tx], today: NaiveDate) -> (String, Vec<f64>) {
+pub fn text_checks(question: &str, txs: &[Tx], recurring: &[Value], today: NaiveDate) -> (String, Vec<f64>) {
     let q = question.to_lowercase();
     let has = |ws: &[&str]| ws.iter().any(|w| q.contains(w));
     let mut out = String::new();
@@ -501,9 +702,31 @@ pub fn text_checks(question: &str, txs: &[Tx], today: NaiveDate) -> (String, Vec
     if let Some(span) = span {
         let r = piggy_core::lookup::report(&core_txs(txs), span, today);
         let tops: Vec<String> = r.top.iter().map(|(c, a)| format!("{c}={}", money(*a))).collect();
+        let mut items: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+        for t in r.items.iter().filter(|t| t.kind == piggy_core::Kind::Expense) {
+            if let Some(n) = t.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let e = items.entry(n.to_lowercase()).or_default();
+                e.0 += 1;
+                e.1 += t.amount;
+            }
+        }
+        let mut item_list: Vec<(String, (usize, f64))> = items.into_iter().collect();
+        item_list.sort_by(|a, b| b.1.1.partial_cmp(&a.1.1).unwrap_or(std::cmp::Ordering::Equal).then(b.1.0.cmp(&a.1.0)).then(a.0.cmp(&b.0)));
+        let top_items: Vec<String> = item_list.into_iter().take(6).map(|(n, (cnt, a))| format!("{n} x{cnt}={}", money(a))).collect();
+        let biggest = r
+            .biggest
+            .as_ref()
+            .map(|t| format!("{} {} on {}", t.note.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&t.category), money(t.amount), t.date));
         out.push_str(&format!(
-            "PERIOD_TOTALS (exact, computed by the app for {} to {}): spent={} income={} entries={} top_categories: {}\n",
-            r.from, r.to, money(r.spent), money(r.income), r.count, tops.join(", ")
+            "PERIOD_TOTALS (exact, computed by the app for {} to {}): spent={} income={} entries={} top_categories: {}{}{}\n",
+            r.from,
+            r.to,
+            money(r.spent),
+            money(r.income),
+            r.count,
+            tops.join(", "),
+            if top_items.is_empty() { String::new() } else { format!(" ; top_items: {}", top_items.join(", ")) },
+            biggest.map(|b| format!(" ; biggest: {b}")).unwrap_or_default()
         ));
     }
     // จำนวนเงินในข้อความ (ต้องมี บาท/฿ หรือเป็นเลขตัวเดียวในคำสั่งจด และไม่ใช่ "วันที่ 9")
@@ -516,7 +739,35 @@ pub fn text_checks(question: &str, txs: &[Tx], today: NaiveDate) -> (String, Vec
         };
         amounts = nums.into_iter().filter(|n| *n >= 1.0 && !dated(*n)).collect();
     }
-    let Some(&amount) = amounts.first() else { return (out, dup) };
+    let rec_add = has(&["ประจำ", "ทุกเดือน", "ทุกวันที่", "รายเดือน", "monthly", "recurring"])
+        && has(&["จด", "ตั้ง", "เพิ่ม", "บันทึก", "ใส่", "add", "set"])
+        && !has(&["ลบ", "เลิก", "แก้", "เปลี่ยน", "อีก", "ซ้ำ", "delete", "remove", "edit", "another"]);
+    if rec_add {
+        let rec_kind = if has(&["รายรับ", "เงินเดือน", "ได้เงิน", "เงินเข้า", "income"]) { "income" } else { "expense" };
+        for r in recurring.iter().filter(|r| r.get("active").and_then(Value::as_bool).unwrap_or(true)) {
+            if text(r, "kind") != rec_kind {
+                continue;
+            }
+            let r_amt = num(r.get("amount").unwrap_or(&Value::Null));
+            let r_name = text(r, "name");
+            let amt_hit = amounts.iter().any(|a| (r_amt - a).abs() < 0.01);
+            let name_hit = !r_name.is_empty() && q.contains(&r_name.to_lowercase());
+            if amt_hit || name_hit {
+                out.push_str(&format!(
+                    "RECURRING_DUPLICATE_CHECK: existing recurring [{}] \"{}\" {} on day {} — tell the user it already exists and offer edit_recurring instead of adding a duplicate.\n",
+                    short(&text(r, "id")),
+                    r_name,
+                    money(r_amt),
+                    r.get("day").map(|v| v.to_string()).unwrap_or_default()
+                ));
+                break;
+            }
+        }
+        return (out, dup);
+    }
+    if amounts.is_empty() {
+        return (out, dup);
+    }
     let asking = has(&["จดไปยัง", "จดยัง", "จดหรือยัง", "จดไปหรือยัง", "จดแล้วหรือ", "จดแล้วยัง", "จดไปแล้ว", "จดแล้วใช่", "บันทึกยัง", "บันทึกหรือยัง", "บันทึกแล้ว", "did i record", "already recorded"]);
     let command = !asking && has(&["จด", "บันทึก", "record", "log "]) && !has(&["อีก", "เพิ่ม", "ซ้ำ", "again", "another"]);
     if !asking && !command {
@@ -527,27 +778,29 @@ pub fn text_checks(question: &str, txs: &[Tx], today: NaiveDate) -> (String, Vec
         _ => None,
     };
     let kind = if has(&["รายรับ", "ได้เงิน", "เงินเข้า", "ได้ค่า", "income"]) { "income" } else { "expense" };
-    if asking {
-        let slip = Slip { doc: "receipt".into(), amount: Some(amount), date: day, direction: if kind == "income" { "in".into() } else { "out".into() }, summary: "amount from the user's message".into(), ..Default::default() };
-        let ch = slip_check(&slip, txs, today);
-        if matches!(ch.found, Found::Recorded | Found::Possible) {
-            dup.push(amount);
-        }
-        out.push_str(&format!("RECORD_CHECK (the user asks whether {} {} is recorded; searched every entry):\n{}", money(amount), day.map(|d| format!("on {d}")).unwrap_or_default(), ch.text.replace("IMAGE_READ:", "LOOKED_FOR:")));
-    } else {
-        // คำสั่งจด: ซ้ำก็ต่อเมื่อ "ยอดเท่ากัน วันเดียวกัน และชื่อรายการตรงกับที่พูด" (ของที่ซื้อทุกวันจะได้จดได้ตามปกติ)
-        let d = day.unwrap_or(today);
-        let same: Vec<&Tx> = txs
-            .iter()
-            .filter(|t| t.kind == kind && (t.amount - amount).abs() < 0.01 && t.date == d && (t.note.is_empty() || q.contains(&t.note.to_lowercase())))
-            .collect();
-        if let Some(t) = same.first() {
-            dup.push(amount);
-            out.push_str(&format!(
-                "DUPLICATE_CHECK: an entry that looks the same is ALREADY recorded: {}\n→ Tell the user it already looks recorded (name it) and ask if they really want to add another one. Do NOT prepare add_tx for {} now.\n",
-                line(t),
-                money(amount)
-            ));
+    for &amount in amounts.iter().take(5) {
+        if asking {
+            let slip = Slip { doc: "receipt".into(), amount: Some(amount), date: day, direction: if kind == "income" { "in".into() } else { "out".into() }, summary: "amount from the user's message".into(), ..Default::default() };
+            let ch = slip_check(&slip, txs, today);
+            if matches!(ch.found, Found::Recorded | Found::Possible) {
+                dup.push(amount);
+            }
+            out.push_str(&format!("RECORD_CHECK (the user asks whether {} {} is recorded; searched every entry):\n{}", money(amount), day.map(|d| format!("on {d}")).unwrap_or_default(), ch.text.replace("IMAGE_READ:", "LOOKED_FOR:")));
+        } else {
+            // คำสั่งจด: ซ้ำก็ต่อเมื่อ "ยอดเท่ากัน วันเดียวกัน และชื่อรายการตรงกับที่พูด" (ของที่ซื้อทุกวันจะได้จดได้ตามปกติ)
+            let d = day.unwrap_or(today);
+            let same: Vec<&Tx> = txs
+                .iter()
+                .filter(|t| t.kind == kind && (t.amount - amount).abs() < 0.01 && t.date == d && (t.note.is_empty() || q.contains(&t.note.to_lowercase())))
+                .collect();
+            if let Some(t) = same.first() {
+                dup.push(amount);
+                out.push_str(&format!(
+                    "DUPLICATE_CHECK: an entry that looks the same is ALREADY recorded: {}\n→ Tell the user it already looks recorded (name it) and ask if they really want to add another one. Do NOT prepare add_tx for {} now.\n",
+                    line(t),
+                    money(amount)
+                ));
+            }
         }
     }
     (out, dup)
@@ -566,6 +819,7 @@ mod tests {
             note: note.into(),
             date: NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap(),
             time: "12:05".into(),
+            source_key: String::new(),
         }
     }
 
@@ -623,19 +877,28 @@ mod tests {
     fn text_checks_answer_record_questions() {
         let today = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
         let txs = vec![tx("expense", 45.0, "ชานม", "2026-11-16"), tx("expense", 50.0, "ข้าวมันไก่", "2026-11-16"), tx("expense", 35.0, "ก๋วยเตี๋ยว", "2026-11-16"), tx("expense", 50.0, "ข้าวมันไก่", "2026-11-09")];
-        // ยอดเมื่อวานแบบเป๊ะ
-        let (t, _) = text_checks("เมื่อวานใช้เงินไปเท่าไหร่", &txs, today);
-        assert!(t.contains("spent=130"), "{t}");
+        let recs = vec![serde_json::json!({
+            "id": "r2bb0000-0000-4000-8000-000000000002", "kind": "expense", "name": "ค่าเน็ต", "amount": 299, "day": 5, "category": "bills", "active": true
+        })];
+        // ยอดเมื่อวานแบบเป๊ะ + top_items + biggest
+        let (t, _) = text_checks("เมื่อวานใช้เงินไปเท่าไหร่", &txs, &recs, today);
+        assert!(t.contains("spent=130") && t.contains("top_items:") && t.contains("biggest:"), "{t}");
         // ถามว่าจดหรือยัง: 70 ไม่มี / 50 วันที่ 9 มี
-        let (t, d) = text_checks("ค่าข้าว 70 บาทเมื่อวานจดไปยัง", &txs, today);
+        let (t, d) = text_checks("ค่าข้าว 70 บาทเมื่อวานจดไปยัง", &txs, &recs, today);
         assert!(t.contains("NOT_RECORDED") && d.is_empty(), "{t}");
-        let (t, d) = text_checks("ข้าวมันไก่ 50 บาทวันที่ 9 จดไปแล้วใช่ไหม", &txs, today);
+        let (t, d) = text_checks("ข้าวมันไก่ 50 บาทวันที่ 9 จดไปแล้วใช่ไหม", &txs, &recs, today);
         assert!(t.contains("ALREADY_RECORDED") && d == vec![50.0], "{t}");
         // สั่งจดของที่มีแล้ววันเดียวกัน → เตือน / ของซื้อประจำวันอื่น → จดได้ / "จดเพิ่ม" → ไม่ขวาง
-        let (t, d) = text_checks("เมื่อวานกินข้าวมันไก่ 50 จดให้หน่อย", &txs, today);
+        let (t, d) = text_checks("เมื่อวานกินข้าวมันไก่ 50 จดให้หน่อย", &txs, &recs, today);
         assert!(t.contains("DUPLICATE_CHECK") && d == vec![50.0], "{t}");
-        assert!(text_checks("จดชานม 45", &txs, today).1.is_empty());
-        assert!(text_checks("เมื่อวานกินข้าวมันไก่อีก 50 จดเพิ่มให้หน่อย", &txs, today).1.is_empty());
+        assert!(text_checks("จดชานม 45", &txs, &recs, today).1.is_empty());
+        assert!(text_checks("เมื่อวานกินข้าวมันไก่อีก 50 จดเพิ่มให้หน่อย", &txs, &recs, today).1.is_empty());
+        // ตรวจหลายยอดในคำสั่งเดียว
+        let (t, d) = text_checks("เมื่อวานจดชานม 45 บาท และข้าวมันไก่ 50 บาท", &txs, &recs, today);
+        assert_eq!(d, vec![45.0, 50.0], "{t}");
+        // ตั้งรายการประจำที่ซ้ำ
+        let (t, _) = text_checks("ตั้งค่าเน็ตรายเดือน 299 ทุกวันที่ 5", &txs, &recs, today);
+        assert!(t.contains("RECURRING_DUPLICATE_CHECK") && t.contains("[r2bb0000]"), "{t}");
     }
 
     #[test]
@@ -648,6 +911,58 @@ mod tests {
         let d = Data { txs, ..Default::default() };
         let l = ledger(&d, today, 120);
         assert!(l.contains("2026-11-16 12:05 | -57 | food | ข้าวมันไก่"), "{l}");
-        assert!(l.contains("2026-06: spent=") , "{l}");
+        assert!(l.contains("2026-06: spent="), "{l}");
+    }
+
+    #[test]
+    fn ledger_emits_recurring_summary_duplicates_structured_discipline_and_alerts() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
+        let txs = vec![
+            tx("expense", 50.0, "ข้าวมันไก่", "2026-11-16"),
+            tx("expense", 50.0, "ข้าวมันไก่", "2026-11-16"),
+            tx("expense", 45.0, "ชานม", "2026-11-15"),
+        ];
+        let recurring = vec![
+            serde_json::json!({"id": "a1111111-0000", "kind": "expense", "name": "ออมเป้าหมาย", "amount": 6000, "day": 1, "category": "other", "active": true}),
+            serde_json::json!({"id": "b2222222-0000", "kind": "expense", "name": "ออมเป้าหมาย", "amount": 6000, "day": 1, "category": "other", "active": true}),
+            serde_json::json!({"id": "c3333333-0000", "kind": "income", "name": "เงินเดือน", "amount": 19000, "day": 25, "category": "salary", "active": true}),
+        ];
+        let profile = serde_json::json!({
+            "discipline": {
+                "goals": [{"id": "g7ee0000-0000", "name": "หูฟัง", "target": 1500, "saved": 400, "deadline": "2026-12-31"}],
+                "wishlist": [{"id": "w8ff0000-0000", "name": "รองเท้า", "price": 2500, "category": "shopping", "status": "waiting"}],
+                "category_limits": {"food": 500},
+                "buddy_names": {"cat": "เหมียวน้อย", "bad": "ignored"}
+            }
+        });
+        let data = Data { txs, recurring, loans: vec![], profile, brain: vec![] };
+        let (l, sum) = ledger_with_summary(&data, today, 12_000);
+        assert!(l.contains("RECURRING_SUMMARY: monthly_fixed_cost=12000 monthly_recurring_income=19000 net_recurring=7000"), "{l}");
+        assert!(l.contains("RECURRING_DUPLICATES_WARNING:") && l.contains("extra 6000/month"), "{l}");
+        assert!(l.contains("SAVINGS_GOALS:") && l.contains("left=1100"), "{l}");
+        assert!(l.contains("WISHLIST (waiting):") && l.contains("[w8ff0000]"), "{l}");
+        assert!(l.contains("CATEGORY_LIMITS") && l.contains("spent=145 limit=500 left=355"), "{l}");
+        assert!(l.contains("ANOMALY_ALERTS:") && l.contains("duplicate_tx:"), "{l}");
+        assert!(sum.contains("monthly_fixed_cost=12000") && sum.contains("left=1100"), "{sum}");
+        let names = buddy_names(&data.profile);
+        assert_eq!(names.get("cat").map(String::as_str), Some("เหมียวน้อย"));
+        assert!(!names.contains_key("bad"));
+        // budget == 0 omits LEDGER lines
+        let council_ledger = ledger(&data, today, 0);
+        assert!(!council_ledger.contains("LEDGER (every entry"));
+        assert!(council_ledger.contains("RECURRING_SUMMARY:"));
+    }
+}
+
+#[cfg(test)]
+mod read_safety_tests {
+    use super::*;
+    #[test]
+    fn distinguishes_empty_ledger_from_unavailable_data() {
+        assert_eq!(parse_rows(200, "[]").unwrap().len(), 0);
+        assert!(parse_rows(503, "[]").is_err());
+        assert!(parse_rows(401, "{}").is_err());
+        assert!(parse_rows(200, "{bad json").is_err());
+        assert!(parse_rows(200, "null").is_err());
     }
 }

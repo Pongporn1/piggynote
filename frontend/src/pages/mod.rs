@@ -21,7 +21,7 @@ use crate::state::{use_app, AppState, Modal, Tab};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use piggy_core::category::{self, Category};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use piggy_core::brain::Mind;
 use piggy_core::budget::{self, DailyAverage};
 use piggy_core::discipline::{self as dis, CategoryStatus, Challenge, Mood, Progress, Streak};
@@ -123,7 +123,7 @@ fn TxEdit(tx: Tx, on_done: impl Fn() + Copy + Send + Sync + 'static) -> impl Int
     let st = use_app();
     let id = tx.id.clone();
     let kind = RwSignal::new(tx.kind);
-    let amount = RwSignal::new(format!("{}", tx.amount));
+    let amount = RwSignal::new(fmt_money_input(tx.amount));
     let cat = RwSignal::new(tx.category.clone());
     let note = RwSignal::new(tx.note.clone().unwrap_or_default());
     let date = RwSignal::new(tx.date.format("%Y-%m-%d").to_string());
@@ -187,7 +187,7 @@ fn TxEdit(tx: Tx, on_done: impl Fn() + Copy + Send + Sync + 'static) -> impl Int
             <label>{move || tr(st.lang.get(), "จำนวนเงิน", "Amount")}</label>
             <div class="money-input big">
                 <span>"฿"</span>
-                <input type="number" inputmode="decimal" step="0.01" min="0"
+                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
                     prop:value=move || amount.get() on:input=move |e| amount.set(event_target_value(&e))/>
             </div>
             <label>{move || tr(st.lang.get(), "หมวดหมู่", "Category")}</label>
@@ -357,12 +357,12 @@ fn step_line(l: Lang, s: &Step) -> (&'static str, &'static str, String) {
 pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
     let m = |v: f64| i18n::money(v.round());
     let head = match l {
-        Lang::Th => format!("ถ้าใช้เท่าเดิม จะขาดอีกราว {} ก่อนถึง {}", m(a.shortfall), i18n::date_short(l, a.target)),
-        Lang::En => format!("At this pace you'll be about {} short before {}", m(a.shortfall), i18n::date_short(l, a.target)),
+        Lang::Th => format!("อาจขาด ~{} ก่อน {}", m(a.shortfall), i18n::date_short(l, a.target)),
+        Lang::En => format!("~{} short before {}", m(a.shortfall), i18n::date_short(l, a.target)),
     };
     let pace = match l {
-        Lang::Th => format!("ต้องใช้ไม่เกินวันละ {} (ตอนนี้ราว {})", i18n::money(a.allowed_per_day.floor()), m(a.current_per_day)),
-        Lang::En => format!("Keep it under {}/day (now about {})", i18n::money(a.allowed_per_day.floor()), m(a.current_per_day)),
+        Lang::Th => format!("ควรใช้ ≤ {}/วัน (ตอนนี้ ~{})", i18n::money(a.allowed_per_day.floor()), m(a.current_per_day)),
+        Lang::En => format!("Aim ≤ {}/day (now ~{})", i18n::money(a.allowed_per_day.floor()), m(a.current_per_day)),
     };
     let (effort, effort_cls) = match a.effort {
         Effort::Easy => (tr(l, "ปรับนิดเดียวก็พอ", "A small tweak does it"), "chip ok"),
@@ -385,12 +385,12 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
     // ยอดรวมที่โชว์ = ผลรวมของตัวเลขแต่ละขั้นที่ปัดแล้ว (+฿14 +฿14 +฿12 = ฿40) ไม่งั้นจะเห็นผลรวมไม่ตรง (฿39)
     let covered_shown = if has_steps { a.steps.iter().map(|s| s.save_per_day().round()).sum::<f64>() } else { a.covered };
     let covered_line = match (a.still_short > 1.0, l) {
-        (false, Lang::Th) => format!("ทำครบ = ประหยัดวันละ {} พอถึง {} พอดี", m(covered_shown), i18n::date_short(l, a.target)),
-        (false, Lang::En) => format!("Do all of it = save {}/day — enough to reach {}", m(covered_shown), i18n::date_short(l, a.target)),
-        (true, Lang::Th) => format!("ทำครบได้วันละ {} — พอถึงราว {} ยังขาดวันละ {} (รวม {})",
-            m(covered_shown), i18n::date_short(l, a.reach), m(a.still_short), m(a.still_short * a.days as f64)),
-        (true, Lang::En) => format!("All of it saves {}/day — lasts until about {}, still {}/day short ({} in total)",
-            m(covered_shown), i18n::date_short(l, a.reach), m(a.still_short), m(a.still_short * a.days as f64)),
+        (false, Lang::Th) => format!("ทำครบประหยัด {}/วัน → พอถึง {}", m(covered_shown), i18n::date_short(l, a.target)),
+        (false, Lang::En) => format!("Done = save {}/day → reaches {}", m(covered_shown), i18n::date_short(l, a.target)),
+        (true, Lang::Th) => format!("ทำครบได้ {}/วัน → ถึง ~{} (ยังขาด {})",
+            m(covered_shown), i18n::date_short(l, a.reach), m(a.still_short * a.days as f64)),
+        (true, Lang::En) => format!("Done saves {}/day → until ~{} ({} short)",
+            m(covered_shown), i18n::date_short(l, a.reach), m(a.still_short * a.days as f64)),
     };
     let rescue = (!a.rescue.is_empty()).then(|| {
         let rows = a.rescue.iter().map(|r| {
@@ -469,12 +469,12 @@ pub fn projection_line(l: Lang, p: Projection) -> String {
     match (p, l) {
         // until = "วันสุดท้ายที่เงินยังพอใช้ทั้งวัน" (ไม่ใช่วันที่เงินเหลือ 0) → บอกให้ชัดว่าเริ่มไม่พอวันถัดไป
         (Projection::Until { until, .. }, Lang::Th) => format!(
-            "ถ้ายังใช้แบบนี้ต่อ เงินพอใช้ถึง {} แล้วจะเริ่มไม่พอตั้งแต่ {}",
+            "พอใช้ถึง {} (เริ่มไม่พอ {})",
             i18n::date_long(l, until),
             i18n::date_long(l, until + chrono::Duration::days(1))
         ),
         (Projection::Until { until, .. }, Lang::En) => format!(
-            "At this pace your money covers you through {} and runs short from {}",
+            "Lasts through {} (short from {})",
             i18n::date_long(l, until),
             i18n::date_long(l, until + chrono::Duration::days(1))
         ),
@@ -608,6 +608,96 @@ pub fn payday_modal(st: AppState, l: Lang, s: piggy_core::payday::Split) -> impl
     }
 }
 
+/// ป๊อปอัปเมื่อครบวันเป้าหมาย (หรือเลยมาแล้ว): ชวนตั้งวันเป้าหมายรอบใหม่ทันที
+pub fn goal_reached_modal(st: AppState, l: Lang, reached: NaiveDate) -> impl IntoView {
+    let today = st.clock.get_untracked().today;
+    let tomorrow = today + chrono::Duration::days(1);
+    let recs = st.recurring.get_untracked();
+    let mut suggested = plan::target_date(None, &recs, today);
+    if suggested <= today {
+        let (ny, nm) = if today.month() == 12 { (today.year() + 1, 1) } else { (today.year(), today.month() + 1) };
+        suggested = plan::pay_date(ny, nm, 31);
+    }
+    let date = RwSignal::new(suggested.format("%Y-%m-%d").to_string());
+    let saving = RwSignal::new(false);
+
+    let save_new = move |_| {
+        let l = st.lang.get_untracked();
+        let Ok(d) = NaiveDate::parse_from_str(&date.get_untracked(), "%Y-%m-%d") else {
+            st.notify(tr(l, "เลือกวันเป้าหมายใหม่ก่อนนะ", "Please pick a new goal date"));
+            return;
+        };
+        if d <= today {
+            st.notify(tr(l, "กรุณาเลือกวันที่ถัดจากวันนี้", "Please pick a date after today"));
+            return;
+        }
+        let Some(mut p) = st.profile.get_untracked() else { return };
+        p.goal_date = Some(d);
+        saving.set(true);
+        spawn_local(async move {
+            let l = st.lang.get_untracked();
+            match api::save_profile(st, &p).await {
+                Ok(saved) => {
+                    st.profile.set(Some(saved));
+                    st.persist_cache();
+                    st.modal.set(None);
+                    st.notify(match l {
+                        Lang::Th => format!("ตั้งเป้าหมายใหม่ถึง {} แล้ว", i18n::date_short(l, d)),
+                        Lang::En => format!("New goal set until {}", i18n::date_short(l, d)),
+                    });
+                }
+                Err(e) => {
+                    saving.set(false);
+                    st.notify(e);
+                }
+            }
+        });
+    };
+
+    let clear_goal = move |_| {
+        let Some(mut p) = st.profile.get_untracked() else { return };
+        p.goal_date = None;
+        saving.set(true);
+        spawn_local(async move {
+            let l = st.lang.get_untracked();
+            match api::save_profile(st, &p).await {
+                Ok(saved) => {
+                    st.profile.set(Some(saved));
+                    st.persist_cache();
+                    st.modal.set(None);
+                    st.notify(tr(l, "ล้างวันเป้าหมายแล้ว", "Goal date cleared"));
+                }
+                Err(e) => {
+                    saving.set(false);
+                    st.notify(e);
+                }
+            }
+        });
+    };
+
+    let title = match (reached == today, l) {
+        (true, Lang::Th) => "ครบวันเป้าหมายวันนี้แล้ว!".to_string(),
+        (true, Lang::En) => "Goal date reached today!".to_string(),
+        (false, Lang::Th) => format!("เลยวันเป้าหมาย ({}) แล้ว", i18n::date_short(l, reached)),
+        (false, Lang::En) => format!("Goal date ({}) has passed", i18n::date_short(l, reached)),
+    };
+    let min_date = tomorrow.format("%Y-%m-%d").to_string();
+
+    view! {
+        <span inner_html=icons::svg("flag", 58, category::MINT)></span>
+        <h3>{title}</h3>
+        <p class="muted">{tr(l, "ตั้งวันเป้าหมายรอบใหม่เพื่อคำนวณงบต่อวัน", "Set a new goal date to keep planning your daily budget.")}</p>
+        <div class="goal-modal-field">
+            <label>{tr(l, "อยากให้เงินพอใช้ถึงวันที่", "Make my money last until")}</label>
+            <input type="date" min=min_date prop:value=move || date.get() on:input=move |e| date.set(event_target_value(&e))/>
+        </div>
+        <div class="row">
+            <button class="btn" disabled=move || saving.get() on:click=clear_goal>{tr(l, "ล้างเป้าหมาย", "Clear goal")}</button>
+            <button class="btn primary" disabled=move || saving.get() on:click=save_new>{tr(l, "บันทึกวันใหม่", "Save new date")}</button>
+        </div>
+    }
+}
+
 /// แถบหัวของหน้าย่อย พร้อมปุ่มย้อนกลับ + ตัวละครประจำหน้า (ถ้าระบุ)
 #[component]
 pub fn SubHeader(
@@ -628,9 +718,44 @@ pub fn SubHeader(
     }
 }
 
-/// แปลงข้อความเป็นตัวเลขเงิน ("1,200" → 1200)
+/// แปลงข้อความเป็นตัวเลขเงิน ("1,200" → 1200, "๑๒๓.๕๐" → 123.5)
 pub fn parse_money(s: &str) -> Option<f64> {
-    s.replace([',', ' ', '฿'], "").parse::<f64>().ok().filter(|v| v.is_finite())
+    let normalized: String = s
+        .chars()
+        .filter_map(|c| match c {
+            '\u{0E50}'..='\u{0E59}' => char::from_u32('0' as u32 + (c as u32 - '\u{0E50}' as u32)),
+            '−' | '–' | '—' | '\u{2011}' => Some('-'),
+            '．' => Some('.'),
+            ',' | '฿' => None,
+            _ if c.is_whitespace() => None,
+            _ => Some(c),
+        })
+        .collect();
+    if normalized.is_empty() {
+        return None;
+    }
+    let v = normalized.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    let r = (v * 100.0).round() / 100.0;
+    Some(if r == 0.0 { 0.0 } else { r })
+}
+
+/// จัดรูปแบบตัวเลขสำหรับช่องกรอกเงิน (แสดงทศนิยม 2 ตำแหน่งเฉพาะเมื่อไม่ลงตัวเป็นบาทเต็ม)
+pub fn fmt_money_input(v: f64) -> String {
+    if !v.is_finite() {
+        return "0".into();
+    }
+    let cents = (v * 100.0).round() as i64;
+    if cents == 0 {
+        return "0".into();
+    }
+    let sign = if cents < 0 { "-" } else { "" };
+    let abs = cents.unsigned_abs();
+    let (whole, frac) = (abs / 100, abs % 100);
+    if frac == 0 {
+        format!("{sign}{whole}")
+    } else {
+        format!("{sign}{whole}.{frac:02}")
+    }
 }
 
 /// ข้อความเตือนงบรายหมวด เช่น "เครื่องดื่ม ใช้ไป 85% ของงบเดือนนี้"
@@ -648,4 +773,37 @@ pub fn category_alert_text(l: Lang, c: &CategoryStatus) -> String {
 /// สร้าง id สั้นๆ สำหรับรายการในก้อน JSON (เป้าออม / อยากได้)
 pub fn new_id() -> String {
     format!("{:x}{:x}", js_sys::Date::now() as u64, (js_sys::Math::random() * 1e9) as u64)
+}
+
+#[cfg(test)]
+mod money_input_tests {
+    use super::{fmt_money_input, parse_money};
+
+    #[test]
+    fn parses_decimal_thai_digits_and_formatted_money() {
+        assert_eq!(parse_money("1234.56"), Some(1234.56));
+        assert_eq!(parse_money("0.75"), Some(0.75));
+        assert_eq!(parse_money(".5"), Some(0.5));
+        assert_eq!(parse_money("-42.50"), Some(-42.5));
+        assert_eq!(parse_money("1,234.50"), Some(1234.5));
+        assert_eq!(parse_money("฿ 1,234.50"), Some(1234.5));
+        assert_eq!(parse_money("๑,๒๓๔.๕๐"), Some(1234.5));
+        assert_eq!(parse_money("−10.25"), Some(-10.25));
+        assert_eq!(parse_money("12.345"), Some(12.35));
+        assert_eq!(parse_money("-0.001"), Some(0.0));
+        assert_eq!(parse_money(""), None);
+        assert_eq!(parse_money("   "), None);
+        assert_eq!(parse_money("abc"), None);
+        assert_eq!(parse_money("NaN"), None);
+        assert_eq!(parse_money("inf"), None);
+    }
+
+    #[test]
+    fn formats_money_inputs_cleanly() {
+        assert_eq!(fmt_money_input(1234.0), "1234");
+        assert_eq!(fmt_money_input(1234.5), "1234.50");
+        assert_eq!(fmt_money_input(-12.3), "-12.30");
+        assert_eq!(fmt_money_input(-0.001), "0");
+        assert_eq!(fmt_money_input(f64::NAN), "0");
+    }
 }

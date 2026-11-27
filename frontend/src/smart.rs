@@ -171,16 +171,14 @@ pub fn BlankDayPrompt() -> impl IntoView {
                 i18n::date_long(l, day)
             };
             let q = match l {
-                Lang::Th => format!("{when} ยังไม่มีรายการเลย — ไม่ได้ใช้เงินจริง หรือลืมจดคะ?"),
-                Lang::En => format!("{when} has no entries — no spending, or forgot to log?"),
+                Lang::Th => format!("{when} ไม่มีรายการ — ไม่ได้ใช้เงิน หรือลืมจด?"),
+                Lang::En => format!("{when} has no entries — spent ฿0 or forgot?"),
             };
             return view! {
                 <div class="card blank-day pop">
                     <span class="bd-icon" inner_html=icons::svg("calendar", 34, "#ffe59a")></span>
                     <div class="bd-body">
                         <p>{q}</p>
-                        <p class="small muted">{tr(l, "ตอบนิดเดียว สมองหมูจะทายเงินได้แม่นขึ้น (วันที่ว่างไว้ สมองไม่รู้ว่าใช้ ฿0 จริงไหม)",
-                            "One tap helps the forecast — a blank day might be ฿0, or might be forgotten")}</p>
                         <div class="bd-actions">
                             <button class="btn small" on:click=move |_| set_no_spend(st, day, true)>{tr(l, "ไม่ได้ใช้เงินจริง", "Spent nothing")}</button>
                             <button class="btn small ghost" on:click=move |_| {
@@ -253,7 +251,7 @@ pub fn GuessChips(on_pick: Callback<piggy_core::guess::Guess>) -> impl IntoView 
             <div class="card guess-card">
                 <label>{tr(l, "เดาใจ: ตอนนี้น่าจะจด…", "Quick guess: logging one of these?")}</label>
                 <div class="guess-row">{chips}</div>
-                <p class="small muted">{tr(l, "แตะเดียวจดเลย (เดาจากเวลาที่คุณจดเป็นประจำ) แก้ทีหลังได้ในประวัติ", "One tap saves it (guessed from your usual times) — edit later in History")}</p>
+                <p class="small muted">{tr(l, "แตะเดียวจดเลย · แก้ได้ในประวัติ", "One tap to log · edit in History")}</p>
             </div>
         }
         .into_any()
@@ -462,7 +460,7 @@ fn today_helper(st: AppState, l: Lang, clock: &piggy_core::brain::Clock, tick: R
         }).collect_view();
         return Some(view! {
             <div class="card blank-day today pop">
-                <span class="bd-icon" inner_html=icons::svg("sparkle", 30, "#bdebd3")></span>
+                <span class="bd-icon">{crate::cast::sticker(crate::cast::Who::Rabbit, l, 40)}</span>
                 <div class="bd-body">
                     <p>{tr(l, "น้องต่ายจดของประจำให้แล้ววันนี้", "Bun logged your regulars today")}</p>
                     <ul class="miss-list">{rows}</ul>

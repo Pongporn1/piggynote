@@ -1,6 +1,6 @@
 //! หน้าวินัยการใช้เงิน: สตรีค + เหรียญ, ชาเลนจ์ประจำสัปดาห์, งบรายหมวด
 
-use super::{cat_name, category_alert_text, parse_money, snapshot, SubHeader};
+use super::{cat_name, category_alert_text, fmt_money_input, parse_money, snapshot, SubHeader};
 use chrono::{Datelike, Months};
 use crate::i18n::{self, money, tr, Lang};
 use crate::icons;
@@ -98,8 +98,8 @@ pub fn DisciplinePage() -> impl IntoView {
             let Some(s) = snap.streak else {
                 return view! {
                     <div class="card pop" style="--i:0">
-                        <p>{tr(l, "ตั้งงบต่อวันหรือวันเป้าหมายก่อน แล้วแอปจะนับสตรีควันที่ใช้ไม่เกินงบให้",
-                            "Set a daily budget or goal date first to start your in-budget streak")}</p>
+                        <p>{tr(l, "ตั้งงบหรือวันเป้าเพื่อเริ่มนับสตรีค",
+                            "Set a budget or goal to start a streak")}</p>
                         <button class="btn primary" on:click=move |_| st.tab.set(Tab::Settings)>{tr(l, "ไปตั้งค่า", "Go to Settings")}</button>
                     </div>
                 }.into_any();
@@ -228,7 +228,7 @@ pub fn DisciplinePage() -> impl IntoView {
                                 </div>
                                 <div>
                                     <label>{move || tr(st.lang.get(), "ไม่เกิน (บาท)", "Max (฿)")}</label>
-                                    <input type="number" inputmode="decimal" prop:value=move || ch_amount.get() on:input=move |e| ch_amount.set(event_target_value(&e))/>
+                                    <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" prop:value=move || ch_amount.get() on:input=move |e| ch_amount.set(event_target_value(&e))/>
                                 </div>
                             </div>
                         </Show>
@@ -245,8 +245,8 @@ pub fn DisciplinePage() -> impl IntoView {
                 let l = st.lang.get();
                 let snap = snapshot(st);
                 if snap.categories.is_empty() {
-                    return view! { <p class="muted small">{tr(l, "ยังไม่ได้ตั้ง ลองตั้งหมวดที่ชอบเผลอใช้ เช่น เครื่องดื่ม ขนม",
-                        "None yet — try the ones you overspend on, like drinks or snacks")}</p> }.into_any();
+                    return view! { <p class="muted small">{tr(l, "ตั้งงบหมวดที่คุมยาก เช่น เครื่องดื่ม ขนม",
+                        "Cap categories like drinks or snacks")}</p> }.into_any();
                 }
                 snap.categories.iter().map(|c| {
                     let cat = category::find_or_other(Kind::Expense, &c.category);
@@ -276,7 +276,7 @@ pub fn DisciplinePage() -> impl IntoView {
                     }).collect_view()}
                 </select>
                 <div class="money-input"><span>"฿"</span>
-                    <input type="number" inputmode="decimal" placeholder=move || tr(st.lang.get(), "ต่อเดือน", "per month")
+                    <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder=move || tr(st.lang.get(), "ต่อเดือน", "per month")
                         prop:value=move || lim_amount.get() on:input=move |e| lim_amount.set(event_target_value(&e))/>
                 </div>
             </div>
@@ -292,7 +292,7 @@ fn MonthlyBudget() -> impl IntoView {
     let draft = RwSignal::new(None::<String>);
     let limit = Memo::new(move |_| st.profile.with(|p| p.as_ref().and_then(|p| p.discipline.monthly_budgets.get(&selected.get()).copied())));
     let spent = Memo::new(move |_| st.txs.with(|txs| dis::monthly_spent(txs, selected.get(), st.clock.get().today)));
-    let amount_text = move || draft.get().unwrap_or_else(|| limit.get().map(|a| a.to_string()).unwrap_or_default());
+    let amount_text = move || draft.get().unwrap_or_else(|| limit.get().map(fmt_money_input).unwrap_or_default());
     let shift = move |next: bool| {
         let current = selected.get_untracked();
         let next = if next { current.checked_add_months(Months::new(1)) } else { current.checked_sub_months(Months::new(1)) };
@@ -363,7 +363,7 @@ fn MonthlyBudget() -> impl IntoView {
             }>
                 <label class="monthly-budget-amount">
                     <span>{move || tr(st.lang.get(), "งบรวม (บาท)", "Total budget (฿)")}</span>
-                    <input type="number" min="0.01" max="10000000" step="0.01" inputmode="decimal" required
+                    <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" required
                         prop:value=amount_text disabled=move || st.preferences_saving.get()
                         on:input=move |ev| draft.set(Some(event_target_value(&ev)))/>
                 </label>

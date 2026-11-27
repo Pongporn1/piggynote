@@ -87,7 +87,7 @@ pub fn OwlLookup() -> impl IntoView {
                 {move || sticker(Who::Owl, st.lang.get(), 64)}
                 <div>
                     <h3 class="hand">{move || tr(st.lang.get(), "ให้คุณฮูกค้นแฟ้ม", "Ask Mr. Hoot to check the files")}</h3>
-                    <p class="small muted">{move || tr(st.lang.get(), "ถามวันไหน เดือนไหน ปีไหนก็ได้ เช่น “วันที่ 3 พ.ย.” “ตุลาคม” “ปี 2568”", "Any day, month or year — e.g. “Nov 3”, “October”, “2025”")}</p>
+                    <p class="small muted">{move || tr(st.lang.get(), "ถามวัน เดือน หรือปี เช่น \"3 พ.ย.\" \"ตุลาคม\"", "Any date, month or year, e.g. \"Nov 3\"")}</p>
                 </div>
             </div>
             <form class="owl-ask" on:submit=move |ev| { ev.prevent_default(); ask(text.get_untracked()); }>
@@ -258,8 +258,8 @@ pub fn OwlAlerts() -> impl IntoView {
                                 Lang::En => format!("{} this week: {} — usually about {} a week", lookup::cat_label(category, th), money(*this_week), money(*usual)),
                             }, None, tr(l, "รับทราบ", "Got it")),
                             Alert::Subscription { name, amount, months, .. } => ("sub", match l {
-                                Lang::Th => format!("\"{name}\" {} จ่ายทุกเดือนมา {months} เดือนแล้ว ตั้งเป็นรายการประจำไว้ไหมครับ แอปจะได้ทายเงินแม่นขึ้น", money(*amount)),
-                                Lang::En => format!("\"{name}\" {} has been paid monthly for {months} months. Add it as a recurring bill for better forecasts?", money(*amount)),
+                                Lang::Th => format!("\"{name}\" {} จ่ายมา {months} เดือนติดกัน ตั้งเป็นรายการประจำไหม?", money(*amount)),
+                                Lang::En => format!("\"{name}\" {} paid {months} months in a row. Add as recurring?", money(*amount)),
                             }, None, tr(l, "รู้แล้ว", "Noted")),
                         };
                         let is_sub = icon == "sub";
