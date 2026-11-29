@@ -898,7 +898,14 @@ pub(crate) fn build_facts(st: AppState, l: Lang) -> String {
     let mut f = st.txs.with_untracked(|t| ask::facts(t, today));
     let snap = snapshot(st);
     f.push_str(&format!("\nmoney_in_hand_now={:.0}", snap.balance));
-    f.push_str(&format!("\nforecast_money_lasts_until: {}", projection(l, snap.projection)));
+    let explain_forecast = |p| match p {
+        Projection::Beyond { .. } if !snap.mind.as_ref().is_some_and(|m| m.has_forecast_history()) => projection(l, Projection::NeedData),
+        _ => projection(l, p),
+    };
+    f.push_str(&format!("\nforecast_from_cash_in_hand_only: {}", explain_forecast(snap.cash_projection)));
+    if snap.forecast_has_inflows {
+        f.push_str(&format!("\nforecast_if_scheduled_income_arrives: {}", explain_forecast(snap.projection)));
+    }
     if let Some((pace, _)) = snap.pace() {
         f.push_str(&format!("\nestimated_spending_per_day={pace:.0}"));
     }

@@ -229,9 +229,12 @@ pub struct Snapshot {
     pub spent_today: f64,
     pub avg: Option<DailyAverage>,
     pub projection: Projection,
+    pub cash_projection: Projection,
+    pub forecast_has_inflows: bool,
     /// งบวันนี้ (ตั้งเอง หรือคิดจากวันเป้าหมาย)
     pub today_budget: Option<f64>,
     pub goal_budget: Option<budget::GoalPlan>,
+    pub goal_depends_on_income: bool,
     /// คำแนะนำถ้าแนวโน้มจะไม่พอ
     pub advice: Option<Advice>,
     /// เงินที่แบ่งไว้ในกระปุกออม
@@ -297,14 +300,24 @@ pub fn snapshot(st: AppState) -> Snapshot {
         let avg = budget::daily_average(txs, today, budget::FORECAST_WINDOW_DAYS);
         // ถ้าสมองเรียนรู้แล้ว ใช้คำทำนายของสมอง (รู้จังหวะรายวัน + นิสัยล่าสุด) แทนค่าเฉลี่ยคงที่
         let mind = st.mind.get();
-        let projection = match &mind {
-            Some(m) => m.projection,
-            None => piggy_core::cash::Schedule::new(balance, today, today + chrono::Duration::days(365), txs, &recs, &loans, &profile.discipline.planned).project(avg.map(|a| a.per_day), spent_today),
+        let (projection, cash_projection, forecast_has_inflows) = match &mind {
+            Some(m) => (m.projection, m.cash_projection, m.has_future_inflows),
+            None => {
+                let forecast = piggy_core::cash::Schedule::new(balance, today, today + chrono::Duration::days(365), txs, &recs, &loans, &profile.discipline.planned);
+                let pace = avg.map(|a| a.per_day);
+                let has_inflows = forecast.has_future_inflows();
+                let with_income = forecast.project(pace, spent_today);
+                let cash_only = if has_inflows { forecast.without_future_income().project(pace, spent_today) } else { with_income };
+                (with_income, cash_only, has_inflows)
+            }
         };
         // วันที่อยากให้เงินพอ: เป้าหมาย / วันก่อนเงินเข้า / สิ้นเดือน
         let target = plan::target_date(profile.goal_date, &recs, today);
         let schedule = piggy_core::cash::Schedule::new(balance, today, target, txs, &recs, &loans, &profile.discipline.planned);
         let goal_budget = profile.goal_date.filter(|g| *g >= today).map(|_| schedule.allowance(spent_today));
+        let goal_depends_on_income = schedule.has_future_inflows() && goal_budget.is_some_and(|p| {
+            p.per_day > 0.0 && schedule.clone().without_future_income().assess(p.per_day.floor(), spent_today).first_gap.is_some()
+        });
         // งบจากวันเป้าหมาย ปัดลงเป็นบาทเต็ม (ปลอดภัยกว่า และไม่ดูแม่นเกินจริง)
         let today_budget = profile.daily_budget.or_else(|| goal_budget.map(|p| p.per_day.floor()));
         // โค้ชหมู: ถ้าแนวโน้มจะไม่พอ วางแผนเป็นขั้นๆ ว่าควรทำอะไร (ใช้จังหวะการใช้เงินจากสมองถ้ามี)
@@ -320,7 +333,8 @@ pub fn snapshot(st: AppState) -> Snapshot {
             let p = dis::challenge_progress(&c, txs, today, today_budget.unwrap_or(f64::MAX));
             (c, p)
         });
-        Snapshot { today, balance, spent_today, avg, projection, today_budget, goal_budget, advice, savings, streak, mood, categories, challenge, mind, target }
+        Snapshot { today, balance, spent_today, avg, projection, cash_projection, forecast_has_inflows, today_budget,
+            goal_budget, goal_depends_on_income, advice, savings, streak, mood, categories, challenge, mind, target }
     })
 }
 

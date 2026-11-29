@@ -762,6 +762,9 @@ pub struct Mind {
     pub used_prior: bool,
     /// เงินจะหมดวันไหน (เส้นกลาง)
     pub projection: Projection,
+    /// Same expected spending and bills, using only money already in hand.
+    pub cash_projection: Projection,
+    pub has_future_inflows: bool,
     /// ช่วงที่เป็นไปได้: (ถ้าใช้หนักมือ, ถ้าประหยัด) — None = ไม่มีช่วง (เช่น พอเกิน 1 ปี)
     pub range: Option<(NaiveDate, NaiveDate)>,
     /// ผลจำลองทุกรอบ: เงินอยู่ได้กี่วัน (เรียงน้อย→มาก; มากกว่า horizon = ไม่หมดเลย)
@@ -781,10 +784,14 @@ pub struct Mind {
 }
 
 impl Mind {
+    pub fn has_forecast_history(&self) -> bool {
+        self.learned.mape.is_some() && self.recorded_days * 2 >= self.learned.days
+    }
+
     /// โอกาส (0–100%) ที่เงินจะพอถึงวัน `target`
     pub fn chance_until(&self, today: NaiveDate, target: NaiveDate) -> Option<f64> {
         if self.lasted.is_empty() || today != self.as_of || target <= today || target > self.horizon
-            || self.learned.mape.is_none() || self.recorded_days * 2 < self.learned.days {
+            || !self.has_forecast_history() {
             return None;
         }
         let need = (target - today).num_days();
@@ -826,33 +833,41 @@ pub fn think(w: World) -> Option<Mind> {
     let horizon_days = w.horizon_days.clamp(1, 3650);
     let horizon = today + Duration::days(horizon_days);
     let schedule = crate::cash::Schedule::new(balance, today, horizon, txs, w.recs, w.loans, w.planned);
+    let has_future_inflows = schedule.has_future_inflows();
     let n = s.days.len();
     let unknown_recent: Vec<NaiveDate> = (n.saturating_sub(3)..n).filter(|i| !s.known[*i]).map(|i| s.date(i)).collect();
-    let (projection, range, lasted) = if balance + crate::cash::baht(schedule.event(today)) <= 0.0 {
-        (Projection::Broke, None, vec![])
+    let (projection, cash_projection, range, lasted) = if balance + crate::cash::baht(schedule.event(today)) <= 0.0 {
+        (Projection::Broke, Projection::Broke, None, vec![])
     } else if model.level() <= 0.0 {
-        (schedule.project(None, 0.0), None, vec![])
+        let projection = schedule.project(None, 0.0);
+        (projection, schedule.without_future_income().project(None, 0.0), None, vec![])
     } else {
         let h = horizon_days as usize;
         // เตรียมล่วงหน้า: เงินก้อนเข้า/ออก และยอดคาดการณ์ของแต่ละวัน (index 0 = พรุ่งนี้)
-        let cash: Vec<i64> = (1..=h).map(|i| schedule.event(today + Duration::days(i as i64))).collect();
         let dates: Vec<NaiveDate> = (1..=h).map(|i| today + Duration::days(i as i64)).collect();
+        let cash: Vec<i64> = dates.iter().map(|d| schedule.event(*d)).collect();
         let reg: Vec<f64> = dates.iter().map(|d| model.regular(*d)).collect();
         let known: Vec<f64> = dates.iter().map(|d| schedule.known_spending(*d)).collect();
         let lump_mean = model.lump_per_day();
         // เดินไปทีละวันจนเงินติดลบ → คืนจำนวนวันที่ยังพอ (h+1 = ไม่หมดในระยะที่จำลอง)
         // เริ่มจากหักส่วนที่น่าจะใช้อีกในวันนี้ก่อน (ถ้าแค่นั้นก็ไม่พอ = พอแค่วันนี้)
-        let walk = |today_factor: f64, spend: &mut dyn FnMut(usize) -> f64| -> i32 {
+        let walk = |flows: &[i64], today_factor: f64, spend: &mut dyn FnMut(usize) -> f64| -> i32 {
             let mut money = schedule.balance() + schedule.event(today) - crate::cash::satang(today_more * today_factor);
             if money < 0 { return -1; } // Tomorrow's salary cannot repair today's insolvency.
             for i in 0..h {
                 let extra = (spend(i) - known[i]).max(0.0);
-                money += cash[i] - crate::cash::satang(extra);
+                money += flows[i] - crate::cash::satang(extra);
                 if money < 0 { return i as i32; }
             }
             (h + 1) as i32
         };
-        let center = walk(1.0, &mut |i| reg[i] + lump_mean);
+        let center = walk(&cash, 1.0, &mut |i| reg[i] + lump_mean);
+        let cash_center = if has_future_inflows {
+            let bills_only: Vec<i64> = dates.iter().map(|d| schedule.event_without_future_income(*d)).collect();
+            walk(&bills_only, 1.0, &mut |i| reg[i] + lump_mean)
+        } else {
+            center
+        };
         let pool = residual_pool(&s, model);
         let (sd_start, sd_week) = level_noise(learned.spread, &pool);
         let (rate, lumps) = (model.lump_rate, model.lump_amounts.clone());
@@ -863,7 +878,7 @@ pub fn think(w: World) -> Option<Mind> {
             .map(|_| {
                 let mut level = (sd_start * rng.normal() - sd_start * sd_start / 2.0).exp();
                 let first = pool[rng.pick(pool.len())] * level;
-                walk(first, &mut |i| {
+                walk(&cash, first, &mut |i| {
                     if i > 0 && i % 7 == 0 {
                         level *= (sd_week * rng.normal() - sd_week * sd_week / 2.0).exp();
                     }
@@ -874,15 +889,17 @@ pub fn think(w: World) -> Option<Mind> {
             .collect();
         lasted.sort_unstable();
         let date = |d: i32| today + Duration::days(d.max(0) as i64);
-        let projection = if center > h as i32 {
-            Projection::Beyond { horizon }
-        } else {
-            Projection::Until { until: date(center), days: center.max(0) as i64 }
+        let project = |days: i32| {
+            if days > h as i32 {
+                Projection::Beyond { horizon }
+            } else {
+                Projection::Until { until: date(days), days: days.max(0) as i64 }
+            }
         };
         // ช่วง 80%: ตัดกรณีสุดโต่ง 10% หัวท้ายทิ้ง
         let (lo, hi) = (lasted[SIMS / 10].min(center), lasted[SIMS * 9 / 10].max(center));
         let range = (center <= h as i32 && hi <= h as i32 && hi > lo).then(|| (date(lo), date(hi)));
-        (projection, range, lasted)
+        (project(center), project(cash_center), range, lasted)
     };
     Some(Mind {
         per_day,
@@ -890,6 +907,8 @@ pub fn think(w: World) -> Option<Mind> {
         today_more,
         used_prior: prior.is_some(),
         projection,
+        cash_projection,
+        has_future_inflows,
         range,
         lasted,
         horizon,

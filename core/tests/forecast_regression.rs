@@ -80,6 +80,41 @@ fn tomorrow_income_must_not_rescue_insolvency_today() {
 }
 
 #[test]
+fn cash_on_hand_does_not_last_a_year_just_because_income_is_scheduled() {
+    let today = d("2026-11-29");
+    let mut txs = (1..=6).map(|i| expense(today - Duration::days(i), 40.0)).collect::<Vec<_>>();
+    txs.push(expense(today, 110.0));
+    let recs = [salary(30, 2_000.0), Recurring {
+        id: "internet".into(), kind: Kind::Expense, name: "internet".into(), category: "bills".into(), ..salary(1, 302.0)
+    }];
+    let forecast = brain::think(brain::World {
+        txs: &txs, clock: brain::Clock { today, minute: 19 * 60 + 46, tz_offset_min: 420 },
+        balance: 107.0, recs: &recs, loans: &[], planned: &[], about: &About::default(), no_spend: &[], horizon_days: 365,
+    }).unwrap();
+    assert!(forecast.has_future_inflows);
+    assert!(!forecast.has_forecast_history());
+    assert!(matches!(forecast.projection, plan::Projection::Beyond { .. }));
+    assert_eq!(forecast.cash_projection, plan::Projection::Until { until: d("2026-11-30"), days: 1 });
+    let goal = cash::Schedule::new(107.0, today, d("2026-11-30"), &txs, &recs, &[], &[]);
+    assert_eq!(goal.allowance(110.0).per_day, 217.0);
+    assert_eq!(goal.without_future_income().allowance(110.0).per_day, 107.0);
+}
+
+#[test]
+fn ignoring_future_income_still_counts_a_bill_on_the_same_day() {
+    let today = d("2026-11-29");
+    let tomorrow = d("2026-11-30");
+    let recs = [salary(30, 2_000.0), Recurring {
+        id: "bill".into(), kind: Kind::Expense, name: "bill".into(), category: "bills".into(), ..salary(30, 302.0)
+    }];
+    let flow = cash::Schedule::new(107.0, today, tomorrow, &[], &recs, &[], &[]);
+    assert_eq!(flow.event(tomorrow), 169_800);
+    let cash_only = flow.without_future_income();
+    assert_eq!(cash_only.event(tomorrow), -30_200);
+    assert_eq!(cash_only.assess(0.0, 0.0).first_gap, Some(tomorrow));
+}
+
+#[test]
 fn future_dated_income_must_not_inflate_cash_on_hand() {
     let today=d("2026-11-16");
     let tx=Tx{kind:Kind::Income,category:"salary".into(),..expense(today+Duration::days(10),1000.0)};

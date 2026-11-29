@@ -71,83 +71,71 @@ fn Dashboard() -> impl IntoView {
             };
             view! { <p class="forecast-note">{text}</p> }
         });
-        let forecast_card = match snap.projection {
+                let reliable_forecast = snap.mind.as_ref().is_some_and(|m| m.has_forecast_history());
+        let forecast_card = match snap.cash_projection {
             Projection::Broke => view! {
-                <div class="big red">{tr(l, "เงินหมดแล้ว", "You're out of money")}</div>
+                <div class="big red">{tr(l, "เงินที่ใช้ได้หมดแล้ว", "No spendable cash left")}</div>
                 <p class="muted">{tr(l, "จดรายรับเพิ่ม หรือแก้ยอดในตั้งค่า", "Add income or update balance in Settings")}</p>
             }.into_any(),
             Projection::NeedData => view! {
-                <p class="muted">{tr(l, "จดรายจ่าย 2–3 วัน เพื่อเริ่มพยากรณ์",
-                    "Log 2–3 days to start forecasting")}</p>
+                <div class="label">{tr(l, "จากเงินที่มีตอนนี้", "Based on cash in hand")}</div>
+                <p class="muted">{tr(l, "ข้อมูลรายจ่ายยังไม่พอคาดว่าเงินจะอยู่ได้ถึงเมื่อไร",
+                    "There isn't enough spending history to tell how long your cash will last")}</p>
             }.into_any(),
-            Projection::Beyond { .. } => {
-                // ระยะยาวพอ แต่ช่วงก่อนเงินเข้าอาจตึง → บอกโอกาสที่จะพอถึงวันเป้าหมายด้วย
-                let chance = snap.chance().map(|c| {
-                    let t = match l {
-                        i18n::Lang::Th => format!("พอถึง {}: {:.0}%", i18n::date_short(l, snap.target), c),
-                        i18n::Lang::En => format!("{:.0}% to {}", c, i18n::date_short(l, snap.target)),
-                    };
-                    view! { <p class="small muted odds">{t}</p> }
-                });
-                view! {
-                    <div class="big">{tr(l, "พอใช้เกิน 1 ปี", "Lasts over 1 year")}</div>
-                    <p class="small muted">{tr(l, "รวมรายการประจำแล้ว", "Incl. recurring")}</p>
-                    {chance}
-                }.into_any()
-            }
+            Projection::Beyond { .. } if !reliable_forecast => view! {
+                <div class="label">{tr(l, "จากเงินที่มีตอนนี้", "Based on cash in hand")}</div>
+                <p class="muted">{tr(l, "ข้อมูลรายจ่ายยังไม่พอประเมินระยะยาว", "Spending history is too limited for a long-term estimate")}</p>
+            }.into_any(),
+            Projection::Beyond { horizon } => view! {
+                <div class="label">{tr(l, "จากเงินที่มีตอนนี้", "Based on cash in hand")}</div>
+                <div class="big">{tr(l, "คาดว่าพออย่างน้อยถึง ", "Estimated to cover through ")}<span class="hl">{i18n::date_long(l, horizon)}</span></div>
+            }.into_any(),
             Projection::Until { until, days } => {
-                let (per_day, learned) = snap.pace().unwrap_or((0.0, 0));
-                let basis = match l {
-                    i18n::Lang::Th => format!("เฉลี่ย ~{}/วัน ({} วัน)", money(per_day.round()), learned),
-                    i18n::Lang::En => format!("~{}/day ({}d)", money(per_day.round()), learned),
+                let short_from = match l {
+                    i18n::Lang::Th if days == 0 => "เงินที่มีอาจเริ่มไม่พอภายในพรุ่งนี้".to_string(),
+                    i18n::Lang::En if days == 0 => "Cash may start running short by tomorrow".to_string(),
+                    i18n::Lang::Th => format!("คาดว่าจะเริ่มไม่พอ {}", i18n::date_short(l, until + chrono::Duration::days(1))),
+                    i18n::Lang::En => format!("May run short from {}", i18n::date_short(l, until + chrono::Duration::days(1))),
                 };
-                // days == 0 แปลว่าเงินพอใช้ "เต็มวัน" ได้แค่วันนี้ (ไม่ใช่เงินเหลือ 0 วันนี้)
-                // → อธิบายเป็นตัวเลข: วันนี้น่าจะใช้อีกเท่าไร แล้วจะเหลือเท่าไรสำหรับพรุ่งนี้
-                let tomorrow = today + chrono::Duration::days(1);
-                let rest_today = (per_day - snap.spent_today).max(0.0);
-                let after_today = (snap.balance - rest_today).max(0.0);
-                let left = match l {
-                    i18n::Lang::Th => if days == 0 {
-                        format!("วันนี้น่าจะใช้อีก ~{} เหลือ {} ไม่พอพรุ่งนี้ ({})",
-                            money(rest_today.round()), money(after_today.round()), i18n::date_short(l, tomorrow))
-                    } else {
-                        format!("อีก ~{days} วัน · ไม่พอ {}", i18n::date_short(l, until + chrono::Duration::days(1)))
-                    },
-                    i18n::Lang::En => if days == 0 {
-                        format!("~{} more today, {} left — short tomorrow ({})",
-                            money(rest_today.round()), money(after_today.round()), i18n::date_short(l, tomorrow))
-                    } else {
-                        format!("~{days} days · short {}", i18n::date_short(l, until + chrono::Duration::days(1)))
-                    },
-                };
-                let until_label = match (days == 0, l) {
-                    (true, i18n::Lang::Th) => format!("{} (วันนี้)", i18n::date_long(l, until)),
-                    (true, i18n::Lang::En) => format!("{} (today)", i18n::date_long(l, until)),
-                    _ => i18n::date_long(l, until),
-                };
-                // ช่วงที่เป็นไปได้ (ใช้หนักมือ ↔ ประหยัด) + โอกาสที่เงินจะพอถึงวันเป้าหมาย
-                let range = snap.mind.as_ref().and_then(|m| m.range).map(|(lo, hi)| match l {
-                    i18n::Lang::Th => format!("ช่วง {}–{}", i18n::date_short(l, lo), i18n::date_short(l, hi)),
-                    i18n::Lang::En => format!("{}–{}", i18n::date_short(l, lo), i18n::date_short(l, hi)),
-                });
-                let chance = snap.chance().map(|c| match l {
-                    i18n::Lang::Th => format!("พอถึง {} {:.0}%", i18n::date_short(l, snap.target), c),
-                    i18n::Lang::En => format!("{:.0}% to {}", c, i18n::date_short(l, snap.target)),
-                });
-                let odds = match (range, chance) {
-                    (Some(r), Some(c)) => Some(format!("{r} · {c}")),
-                    (r, c) => r.or(c),
-                }.map(|t| view! { <p class="small muted odds">{t}</p> });
-                let goal_note = profile.goal_date.filter(|g| *g >= today).map(|g| goal_compare(l, until, g));
+                let until_label = if days == 0 { tr(l, "วันนี้", "today").to_string() } else { i18n::date_long(l, until) };
                 view! {
-                    <div class="label">{basis}</div>
-                    <div class="big">{tr(l, "พอใช้ถึง ", "Lasts until ")}<span class="hl">{until_label}</span></div>
-                    <div class="sub">{left}</div>
-                    {odds}
-                    {goal_note}
+                    <div class="label">{tr(l, "จากเงินที่มีตอนนี้", "Based on cash in hand")}</div>
+                    <div class="big">{tr(l, "คาดว่าพอใช้ถึง ", "Estimated to last until ")}<span class="hl">{until_label}</span></div>
+                    <div class="sub">{short_from}</div>
                 }.into_any()
             }
         };
+        let planned_forecast = (snap.forecast_has_inflows && snap.projection != snap.cash_projection).then(|| {
+            let text = match (snap.projection, l) {
+                (Projection::Until { until, .. }, i18n::Lang::Th) => format!("ถ้าเงินเข้าตามกำหนด คาดว่าพอถึง {}", i18n::date_long(l, until)),
+                (Projection::Until { until, .. }, i18n::Lang::En) => format!("If income arrives as scheduled, estimated to last until {}", i18n::date_long(l, until)),
+                (Projection::Beyond { horizon }, i18n::Lang::Th) if reliable_forecast => format!("ถ้าเงินเข้าตามกำหนด คาดว่าพอถึงอย่างน้อย {}", i18n::date_long(l, horizon)),
+                (Projection::Beyond { horizon }, i18n::Lang::En) if reliable_forecast => format!("If income arrives as scheduled, estimated to cover through {}", i18n::date_long(l, horizon)),
+                _ => tr(l, "มีเงินรอเข้าตามกำหนด · ข้อมูลยังไม่พอประเมินระยะยาว",
+                    "Income is scheduled · spending history is too limited for a long-term estimate").to_string(),
+            };
+            view! { <p class="small muted">{text}</p> }
+        });
+        let odds = if reliable_forecast {
+            let range = snap.mind.as_ref().and_then(|m| m.range).map(|(lo, hi)| {
+                format!("{} {}–{}", tr(l, "ช่วงที่คาด", "Estimated range"), i18n::date_short(l, lo), i18n::date_short(l, hi))
+            });
+            let chance = snap.chance().map(|c| match l {
+                i18n::Lang::Th => format!("พอถึง {} {:.0}%", i18n::date_short(l, snap.target), c),
+                i18n::Lang::En => format!("{:.0}% to {}", c, i18n::date_short(l, snap.target)),
+            });
+            range.into_iter().chain(chance).reduce(|a, b| format!("{a} · {b}")).map(|text| {
+                let condition = snap.forecast_has_inflows.then(|| tr(l, "ถ้าเงินเข้าตามกำหนด · ", "If income arrives as scheduled · "));
+                view! { <p class="small muted odds">{condition}{text}</p> }
+            })
+        } else {
+            None
+        };
+        let goal_note = match (snap.projection, profile.goal_date.filter(|g| *g >= today)) {
+            (Projection::Until { until, .. }, Some(goal)) => Some(goal_compare(l, until, goal)),
+            _ => None,
+        };
+
         // รายรับครั้งถัดไป
         let next_income = recs
             .iter()
@@ -296,7 +284,7 @@ fn Dashboard() -> impl IntoView {
                     }
                 } else {
                     view! {
-                        <b>{tr(l, "ใช้ได้วันละ ", "You can spend ")}<span class="hl">{money(p.per_day.floor())}</span>{tr(l, "", "/day")}</b>
+                        <b>{tr(l, "กรอบใช้จ่ายวันละ ", "Daily allowance ")}<span class="hl">{money(p.per_day.floor())}</span></b>
                     }.into_any()
                 };
                 view! {
@@ -305,6 +293,13 @@ fn Dashboard() -> impl IntoView {
                         <div class="sum-main">
                             <span>{line}</span>
                             {amount}
+                            {(p.days > 1).then(|| view! {
+                                <small class="muted">{if snap.goal_depends_on_income {
+                                    tr(l, "รวมที่จ่ายไปแล้ววันนี้ · ใช้ได้ถ้าเงินเข้าตามกำหนด", "Includes today's spending and assumes income arrives as scheduled")
+                                } else {
+                                    tr(l, "รวมที่จ่ายไปแล้ววันนี้", "Includes today's spending")
+                                }}</small>
+                            })}
                         </div>
                     </div>
                 }
@@ -394,7 +389,7 @@ fn Dashboard() -> impl IntoView {
         let summary = view! {
             // ③ สรุป: พอใช้ถึง + เป้าหมาย + วันนี้ + เงินเข้า + นัดคืนเงิน
             <div class="card summary pop" style="--i:2">
-                <div class="sum-block">{forecast_card}{forecast_quality}</div>
+                <div class="sum-block">{forecast_card}{forecast_quality}{planned_forecast}{odds}{goal_note}</div>
                 {goal_row}
                 <div class="sum-block today-block">{today_card}{today_more}</div>
                 {next_income}

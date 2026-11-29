@@ -32,6 +32,7 @@ pub struct Schedule {
     pub target: NaiveDate,
     balance: i64,
     events: BTreeMap<NaiveDate, i64>,
+    future_inflows: BTreeMap<NaiveDate, i64>,
     /// Known future manual spending replaces that part of predicted daily spending.
     known_daily: BTreeMap<NaiveDate, i64>,
 }
@@ -46,10 +47,10 @@ pub struct Assessment {
 impl Schedule {
     pub fn new(balance: f64, today: NaiveDate, target: NaiveDate, txs: &[Tx], recs: &[Recurring], loans: &[Loan], planned: &[Planned]) -> Self {
         let target = target.max(today);
-        let mut s = Self { today, target, balance: satang(balance), events: BTreeMap::new(), known_daily: BTreeMap::new() };
+        let mut s = Self { today, target, balance: satang(balance), events: BTreeMap::new(), future_inflows: BTreeMap::new(), known_daily: BTreeMap::new() };
         let keys: HashSet<&str> = txs.iter().filter_map(|t| t.source_key.as_deref()).collect();
         for t in txs.iter().filter(|t| t.date > today && t.date <= target) {
-            *s.events.entry(t.date).or_default() += signed(t.kind, t.amount);
+            s.add_flow(t.date, signed(t.kind, t.amount));
             if t.kind == Kind::Expense && !t.is_auto() {
                 *s.known_daily.entry(t.date).or_default() += satang(t.amount);
             }
@@ -59,7 +60,7 @@ impl Schedule {
             let mut date = plan::next_pay_date(r, today);
             while date <= max_rec_target {
                 if !keys.contains(plan::source_key(&r.id, date).as_str()) {
-                    *s.events.entry(date).or_default() += signed(r.kind, r.amount);
+                    s.add_flow(date, signed(r.kind, r.amount));
                 }
                 let next = plan::next_pay_date(r, date);
                 if next <= date {
@@ -74,7 +75,7 @@ impl Schedule {
         }
         for l in loans.iter().filter(|l| l.date > today && l.date <= target) {
             let a = satang(l.amount) - satang(l.paid);
-            *s.events.entry(l.date).or_default() += if l.direction == LoanDir::Borrow { a } else { -a };
+            s.add_flow(l.date, if l.direction == LoanDir::Borrow { a } else { -a });
         }
         for l in loans.iter().filter(|l| !l.settled && l.direction == LoanDir::Borrow) {
             if let Some(date) = l.due_date {
@@ -83,6 +84,26 @@ impl Schedule {
             }
         }
         s
+    }
+
+    fn add_flow(&mut self, day: NaiveDate, amount: i64) {
+        *self.events.entry(day).or_default() += amount;
+        if day > self.today && amount > 0 {
+            *self.future_inflows.entry(day).or_default() += amount;
+        }
+    }
+
+    pub fn has_future_inflows(&self) -> bool { !self.future_inflows.is_empty() }
+
+    pub fn without_future_income(mut self) -> Self {
+        for (day, amount) in std::mem::take(&mut self.future_inflows) {
+            *self.events.entry(day).or_default() -= amount;
+        }
+        self
+    }
+
+    pub(crate) fn event_without_future_income(&self, day: NaiveDate) -> i64 {
+        self.event(day) - self.future_inflows.get(&day).copied().unwrap_or(0)
     }
 
     pub fn days(&self) -> i64 { (self.target - self.today).num_days() + 1 }
