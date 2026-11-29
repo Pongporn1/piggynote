@@ -186,17 +186,15 @@ pub async fn run(st: AppState, a: Action, ask_open: Option<crate::cast::AskOpen>
     match a {
         Action::AddTx { kind, amount, category, note, date } => {
             let tx = NewTx { kind, amount, category, note, date: date.unwrap_or(today) };
-            let (saved, queued) = api::add_tx_or_queue(st, &tx).await?;
-            let saved_id = saved.id.clone();
+            let has_payee = slip_payee.is_some();
+            let (saved, queued) = api::add_tx_with_payee(st, &tx, slip_payee).await?;
             st.txs.update(|v| {
                 v.insert(0, saved);
                 sort_txs(v);
             });
             st.persist_cache();
-            if !queued {
-                if let Some(payee) = slip_payee {
-                    crate::smart::remember_payees(st, vec![(payee, saved_id)]).await;
-                }
+            if has_payee && !queued {
+                api::sync_payees(st).await;
             }
             Ok(if queued { tr(l, "เก็บไว้ในเครื่องก่อน จะส่งเมื่อมีเน็ต", "Saved offline, will sync").into() } else { tr(l, "จดแล้ว", "Recorded").into() })
         }

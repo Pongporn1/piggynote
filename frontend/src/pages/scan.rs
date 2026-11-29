@@ -306,17 +306,10 @@ pub fn ScanPage() -> impl IntoView {
         spawn_local(async move {
             let mut done: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut ok_tx = 0usize;
-            let mut remembered_pairs: Vec<(String, String)> = Vec::new();
             for (key, raw_payee, tx) in txs {
                 // จดแบบเดียวกับหน้า Add — ออฟไลน์เข้าคิวในเครื่อง เน็ตกลับมาค่อยส่ง ไม่ทำให้ข้อมูลที่สแกนมาหาย
-                match api::add_tx_or_queue(st, &tx).await {
-                    Ok((saved, queued)) => {
-                        if !queued {
-                            // ผูก "ชื่อบนสลิป ↔ รายการที่จด" ไว้เติมชื่อ/หมวดเดิมครั้งหน้า (ดู piggy_core::payee)
-                            if let Some(payee) = raw_payee {
-                                remembered_pairs.push((payee, saved.id.clone()));
-                            }
-                        }
+                match api::add_tx_with_payee(st, &tx, raw_payee).await {
+                    Ok((saved, _)) => {
                         st.txs.update(|v| {
                             v.insert(0, saved);
                             v.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
@@ -339,10 +332,7 @@ pub fn ScanPage() -> impl IntoView {
                 }
             }
             st.persist_cache();
-            // บันทึกความจำชื่อผู้รับลงโปรไฟล์ (ข้ามเครื่อง) — รายการที่ยังค้างในเครื่องจะผูกตอนส่งสำเร็จ
-            if !remembered_pairs.is_empty() {
-                crate::smart::remember_payees(st, remembered_pairs).await;
-            }
+            api::sync_payees(st).await;
             saving.set(false);
             let leftover = saveable.len() - done.len();
             if leftover == 0 {
@@ -350,7 +340,7 @@ pub fn ScanPage() -> impl IntoView {
                 st.tab.set(Tab::Home);
             } else {
                 // คงใบที่ยังไม่ได้เก็บไว้บนหน้าสแกน (เช่น ให้ยืมตอนออฟไลน์) — แก้/กดบันทึกซ้ำได้
-                items.update(|v| v.retain(|it| !saveable.contains(&it.key) || done.contains(&it.key)));
+                items.update(|v| v.retain(|it| !done.contains(&it.key)));
             }
             let snap = super::snapshot(st);
             if snap.over_today() && !was_over {

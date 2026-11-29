@@ -22,6 +22,7 @@ const SESSION_KEY: &str = "piggynote.session";
 const CACHE_KEY: &str = "piggynote.cache";
 const CONFIG_KEY: &str = "piggynote.config";
 const QUEUE_KEY: &str = "piggynote.queue";
+const PAYEE_QUEUE_KEY: &str = "piggynote.payee_queue";
 const BRAIN_KEY: &str = "piggynote.brain";
 const AVATAR_KEY: &str = "piggynote.avatar";
 /// สัปดาห์ที่ขอให้เซิร์ฟเวอร์สรุปล่าสุด + เวลาที่ขอ (กันขอซ้ำทุกครั้งที่เปิดแอปตอน AI ล่ม)
@@ -267,6 +268,7 @@ async fn refresh(cfg: &Config, s: &Session) -> Result<Session, String> {
 thread_local! {
     /// เลขรุ่นของ session — เพิ่มขึ้นทุกครั้งที่ออกจากระบบ/ล้างเครื่อง กันคำขอ refresh/reload ที่ค้างอยู่คืนชีพ session เก่า
     static SESSION_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static SYNCING_PAYEES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// กำลังต่ออายุ token อยู่ไหม (กันสองคำขอต่ออายุพร้อมกันด้วย refresh_token ตัวเดียวกัน
     /// ซึ่ง Supabase อาจมองว่าถูกขโมยแล้วตัดการล็อกอินทิ้ง)
     static REFRESHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -441,8 +443,8 @@ pub async fn add_tx(st: AppState, tx: &NewTx) -> Result<Tx, String> {
 /// แก้ไขรายการ — รายการที่ยังรอส่ง (จดตอนไม่มีเน็ต) แก้ในคิวในเครื่อง
 pub async fn update_tx(st: AppState, id: &str, tx: &NewTx) -> Result<Tx, String> {
     if id.starts_with(LOCAL_PREFIX) {
-        let mut q = load_queue();
-        let item = q.iter_mut().find(|t| t.id == id).ok_or_else(|| "not found".to_string())?;
+        let mut q = queued_entries();
+        let item = &mut q.iter_mut().find(|entry| entry.tx.id == id).ok_or_else(|| "not found".to_string())?.tx;
         item.kind = tx.kind;
         item.amount = (tx.amount * 100.0).round() / 100.0;
         item.category = tx.category.clone();
@@ -458,8 +460,8 @@ pub async fn update_tx(st: AppState, id: &str, tx: &NewTx) -> Result<Tx, String>
 pub async fn delete_tx(st: AppState, id: &str) -> Result<(), String> {
     // รายการที่ยังรอส่ง (จดตอนไม่มีเน็ต) → ลบจากคิวในเครื่องอย่างเดียว
     if id.starts_with(LOCAL_PREFIX) {
-        let mut q = load_queue();
-        q.retain(|t| t.id != id);
+        let mut q = queued_entries();
+        q.retain(|entry| entry.tx.id != id);
         save_queue(&q);
         st.pending.set(q.len());
         return Ok(());
@@ -474,10 +476,21 @@ pub async fn delete_tx(st: AppState, id: &str) -> Result<(), String> {
 
 const LOCAL_PREFIX: &str = "local-";
 
+#[derive(Deserialize, Serialize)]
+struct QueuedTx {
+    #[serde(flatten)]
+    tx: Tx,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slip_payee: Option<String>,
+}
+
 pub fn load_queue() -> Vec<Tx> {
+    queued_entries().into_iter().map(|entry| entry.tx).collect()
+}
+fn queued_entries() -> Vec<QueuedTx> {
     LocalStorage::get(QUEUE_KEY).unwrap_or_default()
 }
-fn save_queue(q: &[Tx]) {
+fn save_queue(q: &[QueuedTx]) {
     if q.is_empty() {
         LocalStorage::delete(QUEUE_KEY);
     } else {
@@ -488,10 +501,22 @@ fn save_queue(q: &[Tx]) {
 /// จดรายการ: ส่งขึ้นเซิร์ฟเวอร์ — ถ้าไม่มีเน็ต เก็บไว้ในเครื่องก่อน
 /// คืน (รายการ, เก็บไว้ในเครื่องหรือเปล่า)
 pub async fn add_tx_or_queue(st: AppState, tx: &NewTx) -> Result<(Tx, bool), String> {
+    add_tx_with_payee(st, tx, None).await
+}
+
+pub async fn add_tx_with_payee(st: AppState, tx: &NewTx, slip_payee: Option<String>) -> Result<(Tx, bool), String> {
+    let gen = SESSION_GEN.with(std::cell::Cell::get);
     // มีรายการรอส่งอยู่แล้ว → ต่อคิวไปเลย จะได้ส่งตามลำดับที่จด
-    if load_queue().is_empty() {
-        match add_tx(st, tx).await {
-            Ok(t) => return Ok((t, false)),
+    if queued_entries().is_empty() {
+        let result = add_tx(st, tx).await;
+        if SESSION_GEN.with(std::cell::Cell::get) != gen {
+            return Err("session expired".into());
+        }
+        match result {
+            Ok(t) => {
+                stage_payee(slip_payee.as_deref(), &t.id);
+                return Ok((t, false));
+            }
             Err(e) if e != "offline" => return Err(e),
             Err(_) => {}
         }
@@ -506,8 +531,8 @@ pub async fn add_tx_or_queue(st: AppState, tx: &NewTx) -> Result<(Tx, bool), Str
         created_at: js_sys::Date::new_0().to_iso_string().as_string(),
         source_key: None,
     };
-    let mut q = load_queue();
-    q.push(local.clone());
+    let mut q = queued_entries();
+    q.push(QueuedTx { tx: local.clone(), slip_payee });
     save_queue(&q);
     st.pending.set(q.len());
     st.offline.set(true);
@@ -531,10 +556,10 @@ fn should_retry_queue_err(err: &str) -> bool {
 
 /// ส่งรายการที่รออยู่ขึ้นเซิร์ฟเวอร์ คืนจำนวนที่ส่งสำเร็จ
 pub async fn flush_queue(st: AppState) -> usize {
+    let gen = SESSION_GEN.with(std::cell::Cell::get);
     let mut sent = 0;
     loop {
-        let q = load_queue();
-        let Some(local) = q.first().cloned() else { break };
+        let Some(QueuedTx { tx: local, slip_payee }) = queued_entries().into_iter().next() else { break };
         let new = NewTx {
             kind: local.kind,
             amount: local.amount,
@@ -543,12 +568,20 @@ pub async fn flush_queue(st: AppState) -> usize {
             date: local.date,
         };
         let result = add_tx(st, &new).await;
+        if SESSION_GEN.with(std::cell::Cell::get) != gen {
+            return sent;
+        }
         if result.as_ref().is_err_and(|e| should_retry_queue_err(e)) {
             break; // ปัญหาชั่วคราว (เน็ตหลุด/เซิร์ฟเวอร์ยุ่ง/เซสชันหมด) → เก็บไว้ในคิวลองส่งใหม่
         }
         // อ่านคิวใหม่อีกรอบ (ระหว่างรอ ผู้ใช้อาจลบรายการนี้ทิ้งไปแล้ว)
-        let mut q = load_queue();
-        q.retain(|t| t.id != local.id);
+        let mut q = queued_entries();
+        if let Ok(saved) = result.as_ref() {
+            if q.iter().any(|entry| entry.tx.id == local.id) {
+                stage_payee(slip_payee.as_deref(), &saved.id);
+            }
+        }
+        q.retain(|entry| entry.tx.id != local.id);
         save_queue(&q);
         match result {
             Ok(saved) => {
@@ -566,11 +599,65 @@ pub async fn flush_queue(st: AppState) -> usize {
             }
         }
     }
-    st.pending.set(load_queue().len());
+    st.pending.set(queued_entries().len());
     if sent > 0 {
         st.persist_cache();
     }
     sent
+}
+
+fn pending_payees() -> Vec<piggy_core::payee::PayeeLink> {
+    LocalStorage::get(PAYEE_QUEUE_KEY).unwrap_or_default()
+}
+
+fn save_pending_payees(links: &[piggy_core::payee::PayeeLink]) {
+    if links.is_empty() {
+        LocalStorage::delete(PAYEE_QUEUE_KEY);
+    } else {
+        let _ = LocalStorage::set(PAYEE_QUEUE_KEY, links);
+    }
+}
+
+fn stage_payee(payee: Option<&str>, id: &str) {
+    let Some(payee) = payee else { return };
+    let mut links = pending_payees();
+    if piggy_core::payee::remember(&mut links, payee, id) {
+        save_pending_payees(&links);
+    }
+}
+
+/// เก็บชื่อผู้รับรอไว้จนกว่าโปรไฟล์จะบันทึกสำเร็จ แล้วค่อยเอาออกจากคิว
+pub async fn sync_payees(st: AppState) {
+    if SYNCING_PAYEES.with(|r| r.replace(true)) {
+        return;
+    }
+    let gen = SESSION_GEN.with(std::cell::Cell::get);
+    loop {
+        let pending = pending_payees();
+        if pending.is_empty() {
+            break;
+        }
+        let Some(mut profile) = st.profile.get_untracked() else { break };
+        let learn = |p: &mut Profile| {
+            for link in &pending {
+                piggy_core::payee::insert(&mut p.discipline.payees, link.clone());
+            }
+        };
+        learn(&mut profile);
+        if save_profile(st, &profile).await.is_err() || SESSION_GEN.with(std::cell::Cell::get) != gen {
+            break;
+        }
+        st.profile.update(|p| {
+            if let Some(p) = p {
+                learn(p);
+            }
+        });
+        let mut remaining = pending_payees();
+        remaining.retain(|link| !pending.contains(link));
+        save_pending_payees(&remaining);
+        st.persist_cache();
+    }
+    SYNCING_PAYEES.with(|r| r.set(false));
 }
 
 // ───────────────────────── แจ้งเตือนบนมือถือ ─────────────────────────
@@ -828,6 +915,9 @@ pub async fn reload(st: AppState) {
 async fn reload_inner(st: AppState) {
     let gen = SESSION_GEN.with(std::cell::Cell::get);
     let flushed = flush_queue(st).await;
+    if SESSION_GEN.with(std::cell::Cell::get) != gen {
+        return;
+    }
     let added = sync_recurring(st).await.unwrap_or(0);
     let p = fetch_profile(st).await;
     let t = fetch_txs(st).await;
@@ -856,6 +946,7 @@ async fn reload_inner(st: AppState) {
             st.loans.set(l);
             st.offline.set(st.pending.get_untracked() > 0);
             st.phase.set(Phase::Ready);
+            leptos::task::spawn_local(sync_payees(st));
             // ข้อมูลตรงกับเซิร์ฟเวอร์แล้ว → จดของประจำที่ถึงเวลาได้ (ดู smart::run_autos)
             crate::smart::mark_synced();
             crate::smart::run_autos(st);
@@ -912,7 +1003,7 @@ pub struct ChatReply {
     /// ฟองของแต่ละตัวละคร (ตัวหลักก่อน แล้วแขกรับเชิญ / ทีมในสภากระปุก)
     #[serde(default)]
     pub turns: Vec<ChatTurn>,
-    /// ผู้รับบนสลิปที่อ่านได้ (ยอด + ชื่อ) — ผูกกับรายการที่กดจด เพื่อจำชื่อที่ชอบตั้งให้ผู้รับเดิม
+    /// ผู้รับบนสลิปที่ตรงกับการ์ดจดรายการตามยอด ประเภท และวันที่
     #[serde(default)]
     pub slips: Vec<SlipPayee>,
 }
@@ -921,6 +1012,12 @@ pub struct ChatReply {
 pub struct SlipPayee {
     pub amount: f64,
     pub payee: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<piggy_core::Kind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<chrono::NaiveDate>,
+    #[serde(default)]
+    pub remembered: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -1023,6 +1120,21 @@ mod tests {
     }
 
     #[test]
+    fn slip_payee_survives_queue_round_trip_and_legacy_entries_still_load() {
+        let legacy = r#"[{"id":"local-1","kind":"expense","amount":40,"category":"food","note":"ร้านข้าว","date":"2026-11-29"}]"#;
+        let mut queue: Vec<QueuedTx> = serde_json::from_str(legacy).unwrap();
+        assert_eq!(queue[0].tx.id, "local-1");
+        assert_eq!(queue[0].slip_payee, None);
+        queue[0].slip_payee = Some("น.ส. สมมติ ก".into());
+        let json = serde_json::to_string(&queue).unwrap();
+        let queued: Vec<QueuedTx> = serde_json::from_str(&json).unwrap();
+        assert_eq!(queued[0].tx, queue[0].tx);
+        assert_eq!(queued[0].slip_payee, queue[0].slip_payee);
+        let plain: Vec<Tx> = serde_json::from_str(&json).unwrap();
+        assert_eq!(plain[0], queue[0].tx);
+    }
+
+    #[test]
     fn ui_pref_allowlist_protects_user_data_keys() {
         assert!(is_ui_pref_key("piggynote.theme"));
         assert!(is_ui_pref_key("piggynote.lang"));
@@ -1031,6 +1143,7 @@ mod tests {
             "piggynote.session",
             "piggynote.cache",
             "piggynote.queue",
+            PAYEE_QUEUE_KEY,
             "piggynote.avatar",
             "piggynote.brain",
             "piggynote.brain_asked",

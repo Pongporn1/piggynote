@@ -412,16 +412,13 @@ fn AutoLogCard() -> impl IntoView {
     }
 }
 
-/// การ์ด "จำชื่อจากสลิป": ผู้รับที่โอนซ้ำและแอปจำชื่อที่ผู้ใช้ชอบตั้งไว้ (โชว์เฉพาะตอนมี) — กดลืมได้ทีละชื่อ
+/// การ์ด "จำชื่อจากสลิป": ดูชื่อที่แอปจำไว้และกดลืมได้ทีละชื่อ
 #[component]
 fn PayeeMemoryCard() -> impl IntoView {
     let st = use_app();
     move || {
         let l = st.lang.get();
         let links = st.profile.with(|p| p.as_ref().map(|p| p.discipline.payees.clone()).unwrap_or_default());
-        if links.is_empty() {
-            return ().into_any();
-        }
         let items = st.txs.with(|txs| {
             let entries = txs.iter().map(|t| piggy_core::payee::Entry {
                 id: &t.id,
@@ -432,9 +429,7 @@ fn PayeeMemoryCard() -> impl IntoView {
             });
             piggy_core::payee::summary(&links, entries)
         });
-        if items.is_empty() {
-            return ().into_any();
-        }
+        let empty = items.is_empty();
         let rows = items.into_iter().map(|m| {
             let label = match l {
                 i18n::Lang::Th => format!("{} → {} ({} ครั้ง)", m.raw, m.note, m.times),
@@ -460,8 +455,16 @@ fn PayeeMemoryCard() -> impl IntoView {
         view! {
             <div class="card">
                 <h3 class="hand">{tr(l, "จำชื่อผู้รับจากสลิป", "Remembered slip payees")}</h3>
-                <p class="muted small">{tr(l, "เวลาสแกนหรือส่งสลิปโอนให้ที่เดิม แอปจะเติมชื่อที่คุณใช้บ่อยที่สุดให้อัตโนมัติ (แก้ชื่อในประวัติก็อัปเดตตามเอง)", "When you scan or send a slip to the same payee, the app fills in your most-used name automatically (editing a note in History updates it too)")}</p>
-                <ul class="miss-list">{rows}</ul>
+                {if empty {
+                    view! {
+                        <p class="muted small">{tr(l, "ยังไม่มีชื่อที่จำไว้ ลองสแกนสลิป เปลี่ยนชื่อรายการ แล้วกดบันทึก ครั้งถัดไปแอปจะเติมชื่อและหมวดให้เมื่ออ่านเจอผู้รับเดิม", "No remembered names yet. Scan a slip, rename the entry, then save it. Next time the app recognises the payee, it fills in the name and category.")}</p>
+                    }.into_any()
+                } else {
+                    view! {
+                        <p class="muted small">{tr(l, "เวลาสแกนหรือส่งสลิปโอนให้ที่เดิม แอปจะเติมชื่อที่คุณใช้บ่อยที่สุดให้อัตโนมัติ (แก้ชื่อในประวัติก็อัปเดตตามเอง)", "When you scan or send a slip to the same payee, the app fills in your most-used name automatically (editing a note in History updates it too)")}</p>
+                        <ul class="miss-list">{rows}</ul>
+                    }.into_any()
+                }}
             </div>
         }.into_any()
     }

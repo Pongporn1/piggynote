@@ -1124,14 +1124,20 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>) 
     let st = use_app();
     let chat = expect_context::<Chat>();
     let ask_open = use_context::<crate::cast::AskOpen>();
-    // จับคู่การ์ด AddTx กับผู้รับบนสลิป (จับตามยอดเงิน ทีละใบไม่ใช้ซ้ำ)
-    let mut unused = slips;
-    let payees: Vec<Option<String>> = actions
+    // ข้อความเก่ามีแค่ยอด จับคู่ได้ถ้าทั้งยอดในสลิปและยอดในการ์ดมีเพียงรายการเดียว
+    let payees: Vec<Option<api::SlipPayee>> = actions
         .iter()
         .map(|a| {
-            let Action::AddTx { amount, .. } = a else { return None };
-            let pos = unused.iter().position(|s| (s.amount - *amount).abs() < 0.01)?;
-            Some(unused.remove(pos).payee)
+            let Action::AddTx { amount, kind, date, .. } = a else { return None };
+            let matches = |s: &&api::SlipPayee| {
+                (s.amount - *amount).abs() < 0.01 && match s.kind {
+                    Some(k) => k == *kind && s.date == *date,
+                    None => actions.iter().filter(|a| matches!(a, Action::AddTx { amount: x, .. } if (x - amount).abs() < 0.01)).count() == 1,
+                }
+            };
+            let mut candidates = slips.iter().filter(matches);
+            let found = candidates.next()?;
+            candidates.next().is_none().then(|| found.clone())
         })
         .collect();
     // การ์ดที่มาจากสลิป: ให้แก้ชื่อได้ทันทีบนการ์ดก่อนกดยืนยัน (แล้วแอปจะจำชื่อนี้ไว้ให้ครั้งหน้า)
@@ -1157,7 +1163,7 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>) 
                 *note = (!n.is_empty()).then_some(n);
             }
         }
-        Some((a, payee))
+        Some((a, payee.map(|s| s.payee)))
     };
     let run = move |i: usize| {
         let Some((a, payee)) = prepare(i) else { return };
@@ -1196,12 +1202,7 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>) 
                     let cls = format!("agent-card{}{}", if danger { " danger" } else { "" }, match &s { Card::Done(_) => " done", Card::Cancelled => " cancelled", Card::Failed(_) => " failed", _ => "" });
                     let boss = crate::agent::owner(a);
                     let show_edit = matches!(s, Card::Pending | Card::Failed(_)) && note_sig.is_some();
-                    let remembered = show_edit && payee.as_deref().is_some_and(|raw| {
-                        note_sig.is_some_and(|sig| {
-                            let cur = sig.get_untracked();
-                            !cur.trim().is_empty() && piggy_core::payee::key(&cur) != piggy_core::payee::key(raw)
-                        })
-                    });
+                    let remembered = show_edit && payee.is_some_and(|s| s.remembered);
                     view! {
                         <div class=cls>
                             <span class="agent-boss" title=boss.display_name(st, l)>{sticker(boss, l, 30)}</span>

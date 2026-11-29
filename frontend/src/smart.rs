@@ -537,26 +537,3 @@ pub fn pick_payee(st: AppState, raw_payee: &str, income: bool) -> Option<piggy_c
         piggy_core::payee::pick(&links, raw_payee, income, entries)
     })
 }
-
-/// ผูก "(ชื่อผู้รับบนสลิป, id รายการที่เพิ่งจด)" เก็บลงโปรไฟล์ — ครั้งหน้าโอนให้ที่เดิมจะได้เติมชื่อให้อัตโนมัติ
-pub async fn remember_payees(st: AppState, pairs: Vec<(String, String)>) {
-    if pairs.is_empty() {
-        return;
-    }
-    let Some(mut p) = st.profile.get_untracked() else { return };
-    let mut changed = false;
-    for (payee, id) in pairs {
-        if piggy_core::payee::remember(&mut p.discipline.payees, &payee, &id) {
-            changed = true;
-        }
-    }
-    if !changed {
-        return;
-    }
-    st.profile.set(Some(p.clone()));
-    st.persist_cache();
-    if let Ok(saved) = api::save_profile(st, &p).await {
-        st.profile.set(Some(saved));
-        st.persist_cache();
-    }
-}

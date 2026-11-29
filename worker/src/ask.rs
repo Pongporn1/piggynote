@@ -951,10 +951,11 @@ OUTPUT FORMAT: the reply is one or more TURNS. Each turn starts with a tag [who:
         let (text, acts) = piggy_core::agent::extract(&fix_action_tags(raw.trim()));
         let text = clean_prose(&text);
         let mut acts: Vec<piggy_core::agent::Action> = acts.into_iter().filter_map(|a| piggy_core::agent::check(a, today).ok()).collect();
+        // กรองรายการซ้ำจากข้อความก่อน แล้วให้ผลตรวจของรูปตัดสินการ์ดของสลิป
+        acts.retain(|a| !matches!(a, piggy_core::agent::Action::AddTx { amount, .. } if dup_amounts.iter().any(|d| (d - amount).abs() < 0.01))
+            || matching_missing_photo(a, &checks, today).is_some());
         guard_photo_actions(&mut acts, &checks, today);
         apply_payee_memory(&mut acts, &checks, &picks, &question, today);
-        // จดแล้ว (โค้ดเช็กเจอ) → ไม่เสนอการ์ดจดซ้ำ
-        acts.retain(|a| !matches!(a, piggy_core::agent::Action::AddTx { amount, .. } if dup_amounts.iter().any(|d| (d - amount).abs() < 0.01)));
         if !allow_dup_rec {
             acts.retain(|a| match a {
                 piggy_core::agent::Action::AddRecurring { kind, name, amount, day, .. } => {
@@ -1032,39 +1033,81 @@ OUTPUT FORMAT: the reply is one or more TURNS. Each turn starts with a tag [who:
     let (mood, reply) = turns.first().map(|t| (t.1, t.2.clone())).unwrap_or(("neutral", String::new()));
     let turns_json: Vec<serde_json::Value> = turns.iter().map(|(w, m, t)| serde_json::json!({"who": w, "mood": m, "text": t})).collect();
     let checked = serde_json::json!({ "unverified_first": first_unknown, "retried": retried, "removed": still });
-    // คู่โอนบนสลิป (ต่อยอดเงิน) — แอปผูกกับรายการที่ผู้ใช้กดจด เพื่อจำชื่อที่ชอบตั้งให้คู่โอนเดิม
-    let slips: Vec<serde_json::Value> = checks
+    // ส่งคู่โอนเฉพาะการ์ดที่ตรงกับสลิปที่ยังไม่ได้จด
+    let slips: Vec<serde_json::Value> = actions
         .iter()
-        .flatten()
-        .filter(|c| c.slip.is_money_doc())
-        .filter_map(|c| Some(serde_json::json!({ "amount": c.slip.amount?, "payee": c.slip.counterparty()? })))
+        .filter_map(|a| slip_payee_for_action(a, &checks, &picks, today))
         .collect();
     json_response(200, serde_json::to_string(&serde_json::json!({
         "reply": reply, "mood": mood, "turns": turns_json, "actions": actions, "model": if via_backup { "backup" } else { route }, "model_id": if via_backup { "gemini" } else { used }, "photo": photo_note, "checked": checked, "slips": slips
     }))?)
 }
 
-/// การ์ดจากรูปให้ตรงกับคำตัดสินของโค้ดเสมอ (ไม่ขึ้นกับว่า AI จะพูดถูกไหม):
-/// - จดแล้ว / น่าจะจดแล้ว → ทิ้งการ์ด "จด" ที่ยอดเท่ากับรูปนั้น (กันจดซ้ำ)
-/// - ยังไม่จด → ต้องมีการ์ด "จด" ของรูปนั้น ถ้า AI ไม่ได้เตรียม แอปเติมให้เอง
+fn photo_kind(ch: &crate::context::Check) -> piggy_core::Kind {
+    if ch.kind == "income" { piggy_core::Kind::Income } else { piggy_core::Kind::Expense }
+}
+
+fn photo_amount_matches(ch: &crate::context::Check, amount: f64) -> bool {
+    ch.slip.amount.is_some_and(|x| (x - amount).abs() < 0.01)
+}
+
+fn photo_matches_action(ch: &crate::context::Check, action: &piggy_core::agent::Action, today: chrono::NaiveDate) -> bool {
+    use piggy_core::agent::Action;
+    matches!(action, Action::AddTx { kind, amount, date, .. }
+        if *kind == photo_kind(ch) && photo_amount_matches(ch, *amount)
+            && ch.slip.date.is_none_or(|d| date.unwrap_or(today) == d))
+}
+
+fn matching_missing_photo(action: &piggy_core::agent::Action, checks: &[Option<crate::context::Check>], today: chrono::NaiveDate) -> Option<usize> {
+    let mut matches = checks.iter().enumerate().filter(|(_, ch)| {
+        ch.as_ref().is_some_and(|ch| ch.found == crate::context::Found::Missing && photo_matches_action(ch, action, today))
+    });
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index)
+}
+
+fn slip_payee_for_action(
+    action: &piggy_core::agent::Action,
+    checks: &[Option<crate::context::Check>],
+    picks: &[Option<piggy_core::payee::Pick>],
+    today: chrono::NaiveDate,
+) -> Option<serde_json::Value> {
+    let piggy_core::agent::Action::AddTx { kind, amount, note, date, .. } = action else { return None };
+    let index = matching_missing_photo(action, checks, today)?;
+    let payee = checks[index].as_ref()?.slip.counterparty()?;
+    let remembered = picks.get(index).and_then(Option::as_ref).is_some_and(|p| note.as_ref() == Some(&p.note));
+    Some(serde_json::json!({ "amount": amount, "kind": kind, "date": date, "payee": payee, "remembered": remembered }))
+}
+
+/// เอาการ์ดของสลิปที่จดแล้วออก แล้วเติมการ์ดให้สลิปที่ยังไม่จด
 fn guard_photo_actions(actions: &mut Vec<piggy_core::agent::Action>, checks: &[Option<crate::context::Check>], today: chrono::NaiveDate) {
     use crate::context::Found;
     use piggy_core::agent::Action;
-    let same = |a: &Action, x: f64| matches!(a, Action::AddTx { amount, .. } if (amount - x).abs() < 0.01);
-    for ch in checks.iter().flatten() {
+    let (blocked, missing): (Vec<_>, Vec<_>) = checks.iter().flatten().filter(|ch| ch.found != Found::NotMoney)
+        .partition(|ch| matches!(ch.found, Found::Recorded | Found::Possible));
+    actions.retain(|a| {
+        let Action::AddTx { kind, amount, .. } = a else { return true };
+        if blocked.iter().any(|ch| photo_matches_action(ch, a, today)) {
+            return false;
+        }
+        if missing.iter().any(|ch| photo_matches_action(ch, a, today)) {
+            return true;
+        }
+        // ถ้าการ์ดจาก AI ขัดกับวันที่ในรูป ให้ใช้ข้อมูลจากรูปสร้างการ์ดด้านล่าง
+        !missing.iter().any(|ch| photo_kind(ch) == *kind && photo_amount_matches(ch, *amount))
+            && !blocked.iter().any(|ch| photo_amount_matches(ch, *amount))
+    });
+    for ch in missing {
         let Some(x) = ch.slip.amount else { continue };
-        match ch.found {
-            Found::Recorded | Found::Possible => actions.retain(|a| !same(a, x)),
-            Found::Missing if !actions.iter().any(|a| same(a, x)) => {
-                let s = &ch.slip;
-                let note = s.counterparty().map(String::from).or_else(|| (!s.summary.is_empty()).then(|| s.summary.clone()));
-                let kind = if ch.kind == "income" { piggy_core::model::Kind::Income } else { piggy_core::model::Kind::Expense };
-                let a = Action::AddTx { kind, amount: x, category: "other".into(), note, date: s.date };
+        if !actions.iter().any(|a| photo_matches_action(ch, a, today)) {
+            let s = &ch.slip;
+            let note = s.counterparty().map(String::from).or_else(|| (!s.summary.is_empty()).then(|| s.summary.clone()));
+            let a = Action::AddTx { kind: photo_kind(ch), amount: x, category: "other".into(), note, date: s.date };
+            if !blocked.iter().any(|ch| photo_matches_action(ch, &a, today)) {
                 if let Ok(a) = piggy_core::agent::check(a, today) {
                     actions.push(a);
                 }
             }
-            _ => {}
         }
     }
     actions.truncate(8);
@@ -1097,29 +1140,24 @@ fn apply_payee_memory(
 ) {
     use piggy_core::agent::Action;
     let q = question.trim().to_lowercase();
-    for (ch, p) in checks.iter().zip(picks) {
-        let (Some(ch), Some(p)) = (ch, p) else { continue };
-        let Some(x) = ch.slip.amount else { continue };
+    for a in actions {
+        let Some(i) = matching_missing_photo(a, checks, today) else { continue };
+        let (Some(ch), Some(Some(p))) = (&checks[i], picks.get(i)) else { continue };
         let raw_key = ch.slip.counterparty().map(piggy_core::payee::key).unwrap_or_default();
-        for a in actions.iter_mut() {
-            let Action::AddTx { kind, amount, category, note, date } = a else { continue };
-            if (*amount - x).abs() >= 0.01 {
-                continue;
-            }
-            // ถ้าผู้ใช้พิมพ์ชื่อเองในข้อความรอบนี้ และ AI ใส่ชื่อนั้นมาให้ → เคารพชื่อที่ผู้ใช้ขอ
-            let user_override = !q.is_empty()
-                && note.as_deref().is_some_and(|n| {
-                    let nt = n.trim();
-                    !nt.is_empty() && piggy_core::payee::key(nt) != raw_key && q.contains(&nt.to_lowercase())
-                });
-            if user_override {
-                continue;
-            }
-            let cat = if piggy_core::category::find(*kind, &p.category).is_some() { p.category.clone() } else { category.clone() };
-            let fixed = Action::AddTx { kind: *kind, amount: *amount, category: cat, note: Some(p.note.clone()), date: *date };
-            if let Ok(fixed) = piggy_core::agent::check(fixed, today) {
-                *a = fixed;
-            }
+        let Action::AddTx { kind, amount, category, note, date } = a else { continue };
+        // ถ้าผู้ใช้พิมพ์ชื่อเองในข้อความรอบนี้ และ AI ใส่ชื่อนั้นมาให้ → เคารพชื่อที่ผู้ใช้ขอ
+        let user_override = !q.is_empty()
+            && note.as_deref().is_some_and(|n| {
+                let nt = n.trim();
+                !nt.is_empty() && piggy_core::payee::key(nt) != raw_key && q.contains(&nt.to_lowercase())
+            });
+        if user_override {
+            continue;
+        }
+        let cat = if piggy_core::category::find(*kind, &p.category).is_some() { p.category.clone() } else { category.clone() };
+        let fixed = Action::AddTx { kind: *kind, amount: *amount, category: cat, note: Some(p.note.clone()), date: *date };
+        if let Ok(fixed) = piggy_core::agent::check(fixed, today) {
+            *a = fixed;
         }
     }
 }
@@ -1533,12 +1571,36 @@ mod tests {
         super::guard_photo_actions(&mut acts, &checks, today);
         super::apply_payee_memory(&mut acts, &checks, &picks, "", today);
         assert!(matches!(&acts[..], [Action::AddTx { amount, note: Some(n), category, .. }] if *amount == 40.0 && n == "ก๋วยเตี๋ยวหอ4" && category == "food"), "{acts:?}");
+        assert_eq!(super::slip_payee_for_action(&acts[0], &checks, &picks, today).unwrap()["remembered"], true);
         // ถ้าผู้ใช้พิมพ์ขอชื่ออื่นในข้อความรอบนี้ → เคารพชื่อที่ผู้ใช้ขอ
         let mut custom = vec![Action::AddTx { kind: piggy_core::model::Kind::Expense, amount: 40.0, category: "drink".into(), note: Some("ชานม".into()), date: Some(d(11, 16)) }];
         super::apply_payee_memory(&mut custom, &checks, &picks, "รอบนี้ซื้อชานมนะ", today);
         assert!(matches!(&custom[..], [Action::AddTx { note: Some(n), category, .. }] if n == "ชานม" && category == "drink"), "{custom:?}");
+        assert_eq!(super::slip_payee_for_action(&custom[0], &checks, &picks, today).unwrap()["remembered"], false);
         // ไม่มีความจำ → ใช้ชื่อบนสลิปเหมือนเดิม
         assert!(payee_pick(&serde_json::json!({}), &txs, &slip).is_none());
+    }
+
+    #[test]
+    fn matching_slip_payee_uses_the_date_and_ignores_recorded_slips() {
+        use crate::context::{slip_check, Slip, Tx};
+        use piggy_core::agent::Action;
+        let d = |day| chrono::NaiveDate::from_ymd_opt(2026, 11, day).unwrap();
+        let today = d(29);
+        let txs = vec![Tx { id: "recorded".into(), kind: "expense".into(), amount: 40.0, category: "other".into(), note: "Old purchase".into(), date: d(1), time: String::new(), source_key: String::new() }];
+        let check = |day, name: &str| Some(slip_check(&Slip { doc: "transfer_slip".into(), amount: Some(40.0), date: Some(d(day)), direction: "out".into(), to: Some(name.into()), ..Default::default() }, &txs, today));
+        let checks = vec![check(25, "New shop"), check(1, "Old shop"), check(28, "Another shop")];
+        let mut actions = vec![Action::AddTx { kind: piggy_core::Kind::Expense, amount: 40.0, category: "other".into(), note: None, date: Some(d(24)) }];
+        super::guard_photo_actions(&mut actions, &checks, today);
+        let payees: Vec<_> = actions.iter().filter_map(|a| super::slip_payee_for_action(a, &checks, &[], today)).collect();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(payees, vec![
+            serde_json::json!({"kind": "expense", "amount": 40.0, "date": "2026-11-25", "payee": "New shop", "remembered": false}),
+            serde_json::json!({"kind": "expense", "amount": 40.0, "date": "2026-11-28", "payee": "Another shop", "remembered": false}),
+        ]);
+        // สลิปสองใบแยกกันไม่ได้จากยอด วัน และประเภท → อย่าผูกชื่อผู้รับผิดคน
+        let ambiguous = vec![check(25, "New shop"), check(25, "Another shop")];
+        assert!(super::slip_payee_for_action(&actions[0], &ambiguous, &[], today).is_none());
     }
 
     #[test]

@@ -102,10 +102,15 @@ pub fn remember(links: &mut Vec<PayeeLink>, payee: &str, id: &str) -> bool {
     if p.chars().count() < 2 || id.is_empty() || id.len() > MAX_ID || id.starts_with("local-") || id.chars().any(char::is_control) {
         return false;
     }
-    if links.iter().any(|l| l.id == id) {
+    insert(links, PayeeLink { p, id: id.to_string(), raw: clean_raw(payee) })
+}
+
+/// ใส่ลิงก์ที่รับการตรวจจาก `remember` แล้ว เช่นรายการที่รอซิงก์ในเครื่อง
+pub fn insert(links: &mut Vec<PayeeLink>, link: PayeeLink) -> bool {
+    if links.iter().any(|l| l.id == link.id) {
         return false;
     }
-    links.push(PayeeLink { p, id: id.to_string(), raw: clean_raw(payee) });
+    links.push(link);
     let extra = links.len().saturating_sub(MAX_LINKS);
     links.drain(..extra);
     true
