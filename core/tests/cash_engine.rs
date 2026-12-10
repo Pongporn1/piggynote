@@ -214,3 +214,34 @@ fn loans_move_cash_only_when_money_really_moves() {
     assert!(paid_for_expense(&NewLoan { direction: LoanDir::Lend, ..nl.clone() }, "ตัดผม", "other".into()).is_none());
     assert!(paid_for_expense(&nl, "  ", "other".into()).is_none());
 }
+
+#[test]
+fn settled_and_overpaid_loans_never_corrupt_balance() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 15).unwrap();
+    let profile = Profile { start_balance: 1000.0, ..Default::default() };
+    let loans = vec![
+        Loan {
+            id: "l1".into(),
+            direction: LoanDir::Borrow,
+            person: "A".into(),
+            amount: 100.0,
+            paid: 99.996, // settled via 0.005 tolerance
+            date: chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+            due_date: None,
+            note: None,
+            settled: true,
+        },
+        Loan {
+            id: "l2".into(),
+            direction: LoanDir::Lend,
+            person: "B".into(),
+            amount: 50.0,
+            paid: 60.0, // overpaid should clamp to 0, not invert
+            date: chrono::NaiveDate::from_ymd_opt(2026, 11, 2).unwrap(),
+            due_date: None,
+            note: None,
+            settled: false,
+        },
+    ];
+    assert_eq!(cash::balance_as_of(&profile, &[], &loans, 0.0, today), 1000.0);
+}

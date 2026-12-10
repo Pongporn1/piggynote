@@ -114,7 +114,7 @@ pub fn AddPage() -> impl IntoView {
                     }
                 }
                 Err(e) => {
-                    saving.set(false);
+                    saving.try_set(false);
                     st.notify(e);
                 }
             }
@@ -184,7 +184,7 @@ pub fn AddPage() -> impl IntoView {
                 }
             }
             st.persist_cache();
-            saving.set(false);
+            saving.try_set(false);
             if ok > 0 {
                 st.tab.set(Tab::Home);
                 st.notify(match l {

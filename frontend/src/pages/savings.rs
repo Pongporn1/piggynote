@@ -27,6 +27,7 @@ pub fn SavingsPage() -> impl IntoView {
     // กำลังหยอด/ถอนของเป้าไหน และจำนวนเท่าไหร่
     let active = RwSignal::new(None::<String>);
     let amt = RwSignal::new(String::new());
+    let buying = RwSignal::new(false);
 
     let add_goal = move |_| {
         let l = st.lang.get_untracked();
@@ -61,15 +62,25 @@ pub fn SavingsPage() -> impl IntoView {
             st.notify(tr(l, "ใส่จำนวนเงินก่อนนะ", "Please enter an amount"));
             return;
         };
-        if sign > 0.0 && a > super::snapshot(st).balance {
+        if sign > 0.0 && a > super::snapshot(st).balance + 0.005 {
             st.notify(tr(l, "เงินในมือไม่พอ", "Not enough money on hand"));
             return;
+        }
+        if sign < 0.0 {
+            let current_saved = st.profile.with_untracked(|p| {
+                p.as_ref().and_then(|p| p.discipline.goals.iter().find(|g| g.id == id)).map(|g| g.saved).unwrap_or(0.0)
+            });
+            if a > current_saved + 0.005 {
+                st.notify(tr(l, "เงินในกระปุกนี้ไม่พอถอน", "Not enough saved in this goal"));
+                return;
+            }
         }
         let mut done = false;
         st.update_discipline(|d| {
             if let Some(g) = d.goals.iter_mut().find(|g| g.id == id) {
-                g.saved = (g.saved + sign * a).clamp(0.0, 100_000_000.0);
-                done = sign > 0.0 && g.saved >= g.target;
+                let next_c = piggy_core::cash::satang(g.saved) + if sign > 0.0 { piggy_core::cash::satang(a) } else { -piggy_core::cash::satang(a) };
+                g.saved = piggy_core::cash::baht(next_c).clamp(0.0, 100_000_000.0);
+                done = sign > 0.0 && g.saved + 0.005 >= g.target;
             }
         });
         active.set(None);
@@ -83,21 +94,26 @@ pub fn SavingsPage() -> impl IntoView {
         });
     };
 
-    // ครบเป้าแล้วซื้อของ: เอาเป้าออก (เงินกลับเข้ามือ) แล้วบันทึกเป็นรายจ่าย
+    // ครบเป้าแล้วซื้อของ: บันทึกเป็นรายจ่ายให้สำเร็จก่อน แล้วค่อยเอาเป้าออก (กันเป้าหายถ้ารายจ่ายบันทึกไม่ผ่าน)
     let complete = move |g: SavingsGoal| {
+        if buying.get_untracked() {
+            return;
+        }
+        buying.set(true);
         let tx = NewTx { kind: Kind::Expense, amount: g.saved, category: "shopping".into(), note: Some(g.name.clone()), date: i18n::today() };
         let id = g.id.clone();
-        st.update_discipline(move |d| d.goals.retain(|x| x.id != id));
         spawn_local(async move {
             // เข้าคิวในเครื่องเมื่อออฟไลน์ — การซื้อต้องถูกจดแม้ไม่มีเน็ต
             match api::add_tx_or_queue(st, &tx).await {
                 Ok((saved, _queued)) => {
                     st.txs.update(|v| v.insert(0, saved));
+                    st.update_discipline(move |d| d.goals.retain(|x| x.id != id));
                     st.persist_cache();
                     st.notify(tr(st.lang.get_untracked(), "ยินดีด้วย! บันทึกการซื้อแล้ว", "Congrats! Purchase recorded"));
                 }
                 Err(e) => st.notify(e),
             }
+            buying.try_set(false);
         });
     };
 
@@ -129,8 +145,8 @@ pub fn SavingsPage() -> impl IntoView {
                     <p>{tr(l, "ยังไม่มีเป้า ลองตั้งเป้าของที่อยากได้ด้านล่าง", "No goals yet — add one below")}</p></div> }.into_any();
             }
             goals.into_iter().enumerate().map(|(i, g)| {
-                let pct = g.saved / g.target;
-                let reached = g.saved >= g.target;
+                let pct = if g.target > 0.0 { g.saved / g.target } else { 1.0 };
+                let reached = g.saved + 0.005 >= g.target;
                 let per_day = dis::goal_per_day(&g, today).map(|p| match l {
                     Lang::Th => format!("ออมวันละ {} ถึงจะทัน {}", money(p.ceil()), i18n::date_short(l, g.deadline.unwrap_or(today))),
                     Lang::En => format!("Save {}/day to make {}", money(p.ceil()), i18n::date_short(l, g.deadline.unwrap_or(today))),
