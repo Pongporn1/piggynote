@@ -224,7 +224,8 @@ pub struct Report {
 
 pub fn report(txs: &[Tx], span: Span, today: NaiveDate) -> Report {
     let (from, to) = span.bounds();
-    let mut items: Vec<Tx> = txs.iter().filter(|t| t.date >= from && t.date <= to).cloned().collect();
+    let upper = if from <= today { to.min(today) } else { to };
+    let mut items: Vec<Tx> = txs.iter().filter(|t| t.date >= from && t.date <= upper).cloned().collect();
     items.sort_by(|a, b| b.date.cmp(&a.date));
     let spent_c: i64 = items.iter().filter(|t| t.kind == Kind::Expense).map(|t| cash::satang(t.amount)).sum();
     let income_c: i64 = items.iter().filter(|t| t.kind == Kind::Income).map(|t| cash::satang(t.amount)).sum();
@@ -420,5 +421,19 @@ mod tests {
         assert!(f.contains("previous_month: spent=300"), "{f}");
         assert!(f.contains("in progress"), "{f}");
         assert!(month_facts(&txs, 2026, 5, today, true).is_none());
+    }
+
+    #[test]
+    fn report_excludes_future_entries_for_in_progress_span() {
+        let tx = |id: &str, k: Kind, a: f64, c: &str, dt: NaiveDate| Tx { id: id.into(), kind: k, amount: a, category: c.into(), note: None, date: dt, created_at: None, source_key: None };
+        let today = d(2026, 11, 10);
+        let txs = vec![
+            tx("1", Kind::Expense, 100.0, "food", d(2026, 11, 2)),
+            tx("2", Kind::Expense, 5000.0, "shopping", d(2026, 11, 25)),
+        ];
+        let m = report(&txs, Span::Month(2026, 11), today);
+        assert_eq!(m.spent, 100.0);
+        assert_eq!(m.count, 1);
+        assert!((m.per_day - 10.0).abs() < 1e-9);
     }
 }

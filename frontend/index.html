@@ -69,14 +69,14 @@
     (function () {
       if (!document.getAnimations) return;
       var IDLE_MS = 8000, KEEP = ".center-screen, .work-face, .work-dots, .work-orb, .typing, .chat-status";
-      var paused = false, scrolling = false, idleT = 0, scrollT = 0, queued = false, mine = [], mo = null;
+      var paused = false, scrolling = false, idleT = 0, scrollT = 0, queued = false, mine = new Set(), mo = null;
       function loops() {
         return document.getAnimations().filter(function (a) {
           var e = a.effect, t = e && e.getTiming && e.getTiming(), el = e && e.target;
           return t && t.iterations === Infinity && a.playState === "running" && !(el && el.closest && el.closest(KEEP));
         });
       }
-      function pauseLoops() { loops().forEach(function (a) { a.pause(); mine.push(a); }); }
+      function pauseLoops() { loops().forEach(function (a) { a.pause(); mine.add(a); }); }
       function setPaused(p) {
         if (p === paused) return;
         paused = p;
@@ -91,7 +91,7 @@
           mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
         } else {
           if (mo) mo.disconnect();
-          var list = mine; mine = [];
+          var list = mine; mine = new Set();
           list.forEach(function (a) { if (a.playState === "paused") a.play(); });
         }
       }
