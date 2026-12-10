@@ -2,7 +2,7 @@
 //!
 //! ทุกครั้งที่จดจากสลิป แอปจะผูก "ชื่อผู้รับบนสลิป" กับ id ของรายการที่จด (`PayeeLink`)
 //! ชื่อที่ผู้ใช้ตั้งจริงจึงอ่านจากโน้ตของรายการนั้นตอนนี้เสมอ — แก้ชื่อทีหลังในประวัติ แอปก็จำชื่อใหม่ให้เอง
-//! ครั้งหน้าที่โอนให้ที่เดิม จะเติมชื่อที่ใช้บ่อยที่สุด (เสมอกัน = ล่าสุด) และหมวดของชื่อนั้นให้อัตโนมัติ
+//! ครั้งหน้าที่โอนให้ที่เดิม จะเติมชื่อและหมวดที่เหมาะสมที่สุดให้อัตโนมัติ (ถ่วงน้ำหนักความแม่นของชื่อ ความล่าสุด และยอดเงิน)
 //!
 //! เก็บในโปรไฟล์ (`discipline.payees`) จึงใช้ได้ทุกเครื่อง และ Worker ใช้เติมการ์ด "จด" จากรูปได้ด้วย
 
@@ -10,8 +10,10 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// เก็บการผูกล่าสุดไม่เกินเท่านี้ (เก่าสุดถูกตัดทิ้งก่อน)
+/// เก็บการผูกล่าสุดไม่เกินเท่านี้
 pub const MAX_LINKS: usize = 300;
+/// เก็บต่อผู้รับหนึ่งรายไม่เกินเท่านี้ — กันร้านที่ใช้บ่อย (เช่น 7-Eleven) ดันชื่อผู้รับอื่นหลุดจากหน่วยความจำ
+pub const MAX_PER_PAYEE: usize = 12;
 /// ความยาวสูงสุดของกุญแจชื่อผู้รับ (ตัวอักษร)
 pub const MAX_KEY: usize = 60;
 /// ความยาวสูงสุดของ id รายการ
@@ -56,34 +58,335 @@ pub struct Entry<'a> {
     pub note: &'a str,
     pub category: &'a str,
     pub date: NaiveDate,
+    /// ยอดเงินของรายการ (0.0 = ไม่ระบุ) — ใช้ช่วยแยกกรณีผู้รับคนเดียวกันแต่จ่ายหลายอย่าง เช่น ค่าหอ ฿4,500 vs ค่าข้าว ฿60
+    pub amount: f64,
 }
 
-const TITLES: [&str; 15] = ["นางสาว", "น.ส.", "นส.", "นาย", "นาง", "ด.ช.", "ด.ญ.", "คุณ", "mrs.", "mrs ", "mr.", "mr ", "ms.", "ms ", "miss "];
+/// คำนำหน้าป้ายสลิป / ธนาคาร / คำนำหน้าชื่อบุคคล / นิติบุคคล (เรียงจากยาวไปสั้นเพื่อไม่ให้ตัดผิด)
+const NOISE_PREFIXES: &[&str] = &[
+    // ป้ายบนสลิป / พร้อมเพย์
+    "โอนเงินให้",
+    "โอนให้",
+    "ชำระเงินให้",
+    "ชำระให้",
+    "จ่ายให้",
+    "รับเงินจาก",
+    "ผู้รับเงิน",
+    "ผู้รับ",
+    "ไปยัง",
+    "พร้อมเพย์",
+    "promptpay",
+    "recipient:",
+    "payee:",
+    "from:",
+    "to:",
+    // ชื่อธนาคารที่ OCR มักติดมาหน้าชื่อผู้รับ
+    "ธนาคารทหารไทยธนชาต",
+    "ธนาคารกรุงศรีอยุธยา",
+    "ธนาคารไทยพาณิชย์",
+    "ธนาคารกสิกรไทย",
+    "ธนาคารกรุงไทย",
+    "ธนาคารกรุงเทพ",
+    "ธนาคารกรุงศรี",
+    "ธนาคารออมสิน",
+    "ไทยพาณิชย์",
+    "กสิกรไทย",
+    "ทรูมันนี่",
+    "truemoney",
+    "k plus",
+    "kplus",
+    "kbank",
+    "scb ",
+    "bbl ",
+    "ktb ",
+    "ttb ",
+    "bay ",
+    "gsb ",
+    // คำนำหน้านิติบุคคล
+    "ห้างหุ้นส่วนจำกัด",
+    "บริษัท",
+    "บมจ.",
+    "บมจ ",
+    "บจก.",
+    "บจก ",
+    "หจก.",
+    "หจก ",
+    // คำนำหน้าบุคคล
+    "นางสาว",
+    "น.ส.",
+    "นส.",
+    "นาย",
+    "นาง",
+    "ด.ช.",
+    "ด.ญ.",
+    "คุณ",
+    "mrs.",
+    "mrs ",
+    "mr.",
+    "mr ",
+    "ms.",
+    "ms ",
+    "miss ",
+    "khun ",
+    "k.",
+    "k ",
+];
 
-/// ทำชื่อผู้รับให้เป็นรูปแบบเดียวกัน: ตัวเล็ก ตัดคำนำหน้า (นาย/นางสาว/Mr. …) ตัดช่องว่าง เครื่องหมาย และ *** ที่ธนาคารปิดไว้
+/// คำลงท้ายนิติบุคคล
+const NOISE_SUFFIXES: &[&str] = &[
+    "จำกัด (มหาชน)",
+    "จำกัด(มหาชน)",
+    "(มหาชน)",
+    "จำกัด",
+    "มหาชน",
+    "(ประเทศไทย)",
+    "(thailand)",
+    "co., ltd.",
+    "co.,ltd.",
+    "co. ltd.",
+    "co., ltd",
+    "co. ltd",
+    "co ltd",
+    "ltd.",
+    "ltd",
+    "inc.",
+    "inc",
+    "plc.",
+    "plc",
+];
+
+fn is_mask_token(tok: &str) -> bool {
+    if tok.is_empty() {
+        return true;
+    }
+    let clean: String = tok.chars().filter(|c| !matches!(c, '-' | '.' | '_' | '/' | '(' | ')')).collect();
+    if clean.is_empty() {
+        return true;
+    }
+    // โทเค็นที่เป็นตัวปิดบังล้วน เช่น xxx, xxxxx, ***, ••• หรือ "x."
+    if clean.chars().all(|c| matches!(c, 'x' | '*' | '•' | '●' | '×')) {
+        return clean.chars().count() >= 2 || tok.ends_with('.') || tok == "x";
+    }
+    // เลขบัญชีหรือเบอร์ที่ถูกปิดบางส่วน เช่น xxx-x-x1234-x, 081-xxx-1234, x1234
+    let has_mask = clean.chars().any(|c| matches!(c, 'x' | '*' | '•' | '●' | '×'));
+    let all_mask_or_digit = clean.chars().all(|c| c.is_ascii_digit() || matches!(c, 'x' | '*' | '•' | '●' | '×'));
+    if has_mask && all_mask_or_digit && clean.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    false
+}
+
+fn is_thai_phone_or_acct(tok: &str) -> bool {
+    let digits: String = tok.chars().filter(char::is_ascii_digit).collect();
+    let non_sep = tok.chars().filter(|c| !matches!(c, '-' | ' ' | '.')).count();
+    digits.len() >= 9 && digits.len() == non_sep
+}
+
+/// ตัดตัวปิดบัง `xxx` / `***` ที่ติดท้ายคำ (เช่น "สมชายxxxxx" หรือ "ส***") แต่ไม่แตะคำอังกฤษปกติที่มี x เดียวเช่น "max"
+fn strip_attached_mask(tok: &str) -> &str {
+    let mut s = tok.trim_end_matches(|c| matches!(c, '*' | '•' | '●' | '×' | '_'));
+    let x_tail = s.chars().rev().take_while(|&c| c == 'x').count();
+    if x_tail >= 3 {
+        let keep = s.len().saturating_sub(x_tail);
+        if s[..keep].chars().count() >= 2 {
+            s = &s[..keep];
+        }
+    }
+    s
+}
+
+/// ทำชื่อผู้รับให้เป็นรูปแบบเดียวกัน: ตัวเล็ก ตัดคำนำหน้า (นาย/นางสาว/บจก./พร้อมเพย์/ชื่อธนาคาร…) ตัดคำลงท้ายนิติบุคคล ตัดตัวปิดบัง xxx/*** และเลขบัญชี
 pub fn key(name: &str) -> String {
     let mut s = name.trim().to_lowercase();
-    for t in TITLES {
-        if let Some(rest) = s.strip_prefix(t) {
-            if rest.trim().chars().count() >= 2 {
-                s = rest.to_string();
+    // วนตัดคำนำหน้าหลายชั้น เช่น "พร้อมเพย์ นาย ..." หรือ "ธนาคารกสิกรไทย บจก. ..."
+    loop {
+        let trimmed = s.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '·' | '•' | '/' | '|'));
+        if trimmed.len() != s.len() {
+            s = trimmed.to_string();
+        }
+        let mut stripped = false;
+        for pre in NOISE_PREFIXES {
+            if let Some(rest) = s.strip_prefix(pre) {
+                let rest_trim = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '.'));
+                if rest_trim.chars().count() >= 2 {
+                    s = rest_trim.to_string();
+                    stripped = true;
+                    break;
+                }
             }
+        }
+        if !stripped {
             break;
         }
     }
-    s.chars()
-        .filter(|c| c.is_alphanumeric() || ('\u{0e01}'..='\u{0e4e}').contains(c))
-        .take(MAX_KEY)
+    // วนตัดคำลงท้ายนิติบุคคล เช่น "จำกัด (มหาชน)", "Co., Ltd."
+    loop {
+        let trimmed = s.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';'));
+        if trimmed.len() != s.len() {
+            s = trimmed.to_string();
+        }
+        let mut stripped = false;
+        for suf in NOISE_SUFFIXES {
+            if let Some(rest) = s.strip_suffix(suf) {
+                let rest_trim = rest.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | '-'));
+                if rest_trim.chars().count() >= 2 {
+                    s = rest_trim.to_string();
+                    stripped = true;
+                    break;
+                }
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    // แยกโทเค็นเพื่อคัดทิ้งตัวปิดบัง (xxx, xxxxx, xxx-x-x1234-x) และเลขพร้อมเพย์ที่ติดท้ายชื่อ
+    let raw_tokens: Vec<&str> = s
+        .split(|c: char| c.is_whitespace() || matches!(c, '/' | '|' | ',' | ';' | ':' | '(' | ')' | '[' | ']'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let has_non_numeric = raw_tokens.iter().any(|t| !is_mask_token(t) && !is_thai_phone_or_acct(t));
+    let mut out = String::new();
+    for tok in raw_tokens {
+        if is_mask_token(tok) {
+            continue;
+        }
+        if has_non_numeric && is_thai_phone_or_acct(tok) {
+            continue;
+        }
+        let clean_tok = strip_attached_mask(tok);
+        for c in clean_tok.chars() {
+            if c.is_alphanumeric() || ('\u{0e01}'..='\u{0e4e}').contains(&c) {
+                out.push(c);
+                if out.chars().count() >= MAX_KEY {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// กุญแจที่ใช้งานจริงของลิงก์ — รี-นอร์มัลไลซ์จาก `raw` ด้วยเสมอ เพื่อให้ข้อมูลเก่าในโปรไฟล์ได้ประโยชน์จากกฎใหม่ทันที
+fn effective_key(link: &PayeeLink) -> String {
+    if !link.raw.is_empty() {
+        let k = key(&link.raw);
+        if k.chars().count() >= 2 {
+            return k;
+        }
+    }
+    let k = key(&link.p);
+    if k.chars().count() >= 2 { k } else { link.p.clone() }
+}
+
+/// ตัดชื่อสาขา / รหัสสาขา 3+ หลักท้ายชื่อ และคำว่า "ร้าน" ด้านหน้า (เฉพาะเมื่อส่วนที่เหลือยาวพอ) สำหรับเทียบข้ามสาขา
+fn branch_base(k: &str) -> &str {
+    let mut s = k;
+    if let Some(rest) = s.strip_prefix("ร้าน") {
+        if rest.chars().count() >= 4 {
+            s = rest;
+        }
+    }
+    if let Some(idx) = s.find("สาขา") {
+        let head = &s[..idx];
+        if head.chars().count() >= 4 {
+            s = head;
+        }
+    }
+    // ตัดรหัสสาขาตัวเลขท้ายชื่อ 3 หลักขึ้นไป เช่น 7eleven12345 -> 7eleven, cafeamazon0412 -> cafeamazon
+    let trailing_digits = s.chars().rev().take_while(char::is_ascii_digit).count();
+    if trailing_digits >= 3 {
+        let keep_bytes = s.len().saturating_sub(trailing_digits);
+        let head = &s[..keep_bytes];
+        if head.chars().count() >= 4 && head.chars().any(|c| !c.is_ascii_digit()) {
+            s = head;
+        }
+    }
+    s
+}
+
+/// โครงพยัญชนะภาษาไทย (ตัดสระลอย/วรรณยุกต์ที่ Vision OCR มักอ่านตกหรือสลับ เช่น ่ ้ ๊ ๋ ์ ั ิ ี ึ ื ุ ู)
+fn thai_skeleton(k: &str) -> String {
+    k.chars()
+        .filter(|&c| !matches!(c, '\u{0e31}' | '\u{0e34}'..='\u{0e3a}' | '\u{0e47}'..='\u{0e4e}'))
         .collect()
 }
 
-/// ผู้รับคนเดียวกันไหม — เท่ากันเป๊ะ หรือฝั่งหนึ่งถูกตัดท้าย (เช่น "สมชาย ใ" กับ "สมชาย ใจดี") โดยส่วนที่ตรงยาวพอ
-fn same(a: &str, b: &str) -> bool {
-    if a == b {
-        return true;
+/// ระยะแก้ไข (Levenshtein) แบบจำกัดเพดาน `max_d` (เร็วและไม่เปลืองหน่วยความจำ)
+fn bounded_edit_distance(a: &[char], b: &[char], max_d: usize) -> usize {
+    let (m, n) = (a.len(), b.len());
+    if m.abs_diff(n) > max_d {
+        return max_d + 1;
     }
-    let (short, long) = if a.chars().count() <= b.chars().count() { (a, b) } else { (b, a) };
-    short.chars().count() >= 4 && long.starts_with(short)
+    let mut prev: Vec<usize> = (0..=n).collect();
+    let mut curr = vec![0usize; n + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        let mut row_min = curr[0];
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            let v = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+            curr[j + 1] = v;
+            if v < row_min {
+                row_min = v;
+            }
+        }
+        if row_min > max_d {
+            return max_d + 1;
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[n]
+}
+
+/// คะแนนความตรงกันของกุญแจผู้รับ 2 ตัว (0 = ไม่ตรง, 60–100 = ตรงตามระดับความมั่นใจ)
+fn match_score(a: &str, b: &str) -> u32 {
+    if a.is_empty() || b.is_empty() {
+        return 0;
+    }
+    if a == b {
+        return 100;
+    }
+    let (ba, bb) = (branch_base(a), branch_base(b));
+    if ba == bb && ba.chars().count() >= 4 {
+        return 92;
+    }
+    // ตรงแบบตัดท้าย (เช่น "สมชายใ" กับ "สมชายใจดี")
+    let prefix_match = |x: &str, y: &str| {
+        let (short, long) = if x.chars().count() <= y.chars().count() { (x, y) } else { (y, x) };
+        short.chars().count() >= 4 && long.starts_with(short)
+    };
+    if prefix_match(a, b) {
+        return 86;
+    }
+    if prefix_match(ba, bb) {
+        return 82;
+    }
+    // ตรงเมื่อตัดวรรณยุกต์/สระลอย (กัน OCR อ่านไม้เอก/ไม้โท/สระอิ-อีเพี้ยน)
+    let (sa, sb) = (thai_skeleton(ba), thai_skeleton(bb));
+    if sa == sb && sa.chars().count() >= 4 {
+        return 80;
+    }
+    if prefix_match(&sa, &sb) {
+        return 75;
+    }
+    // กัน OCR พิมพ์ผิด 1–2 ตัวอักษร (วัดความยาวจากโครงพยัญชนะไม่นับวรรณยุกต์ เพื่อไม่ให้ "ร้านA" ไปชน "ร้านB")
+    let ca: Vec<char> = ba.chars().collect();
+    let cb: Vec<char> = bb.chars().collect();
+    let min_skel = sa.chars().count().min(sb.chars().count());
+    let diff = ca.len().abs_diff(cb.len());
+    if min_skel >= 6 && diff <= 1 && bounded_edit_distance(&ca, &cb, 1) <= 1 {
+        return 68;
+    }
+    if min_skel >= 9 && diff <= 2 && bounded_edit_distance(&ca, &cb, 2) <= 2 {
+        return 62;
+    }
+    0
+}
+
+/// ผู้รับคนเดียวกันไหม (ใช้กับกุญแจที่ผ่าน `key()` แล้ว)
+fn same(a: &str, b: &str) -> bool {
+    match_score(a, b) >= 60
 }
 
 fn clean_raw(payee: &str) -> String {
@@ -106,30 +409,81 @@ pub fn remember(links: &mut Vec<PayeeLink>, payee: &str, id: &str) -> bool {
 }
 
 /// ใส่ลิงก์ที่รับการตรวจจาก `remember` แล้ว เช่นรายการที่รอซิงก์ในเครื่อง
-pub fn insert(links: &mut Vec<PayeeLink>, link: PayeeLink) -> bool {
+/// จำกัดไม่เกิน `MAX_PER_PAYEE` ต่อผู้รับ และเวลาเต็ม `MAX_LINKS` จะตัดลิงก์เก่าของผู้รับที่มีหลายรายการก่อน
+pub fn insert(links: &mut Vec<PayeeLink>, mut link: PayeeLink) -> bool {
     if links.iter().any(|l| l.id == link.id) {
         return false;
     }
+    // รี-นอร์มัลไลซ์กุญแจถ้าเป็นลิงก์ค้างจากคิวเก่า
+    let norm = effective_key(&link);
+    if norm.chars().count() >= 2 {
+        link.p = norm;
+    }
+    let new_group = branch_base(&link.p).to_string();
     links.push(link);
-    let extra = links.len().saturating_sub(MAX_LINKS);
-    links.drain(..extra);
+
+    // 1) จำกัดไม่เกิน MAX_PER_PAYEE ต่อผู้รับ 1 ราย (ลบลิงก์เก่าสุดของผู้รับนั้นออกก่อน)
+    let group_positions: Vec<usize> = links
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| branch_base(&effective_key(l)) == new_group)
+        .map(|(i, _)| i)
+        .collect();
+    if group_positions.len() > MAX_PER_PAYEE {
+        let drop_cnt = group_positions.len() - MAX_PER_PAYEE;
+        for &idx in group_positions[..drop_cnt].iter().rev() {
+            links.remove(idx);
+        }
+    }
+
+    // 2) ถ้าเกิน MAX_LINKS ให้ตัดลิงก์เก่าสุดของผู้รับที่มีมากกว่า 1 ลิงก์ก่อน เพื่อไม่ให้ผู้รับรายเดียวที่โอนนานๆ ทีหายไป
+    while links.len() > MAX_LINKS {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for l in links.iter() {
+            *counts.entry(branch_base(&effective_key(l)).to_string()).or_default() += 1;
+        }
+        let drop_idx = links
+            .iter()
+            .position(|l| counts.get(branch_base(&effective_key(l))).copied().unwrap_or(0) > 1)
+            .unwrap_or(0);
+        links.remove(drop_idx);
+    }
     true
 }
 
 /// ชื่อที่ผู้ใช้มักตั้งให้ผู้รับนี้ (ไม่นับโน้ตที่ยังเป็นชื่อเดิมบนสลิป) — None = ยังไม่เคยตั้งชื่อเอง
 pub fn pick<'a>(links: &[PayeeLink], payee: &str, income: bool, entries: impl IntoIterator<Item = Entry<'a>>) -> Option<Pick> {
+    pick_with_amount(links, payee, income, None, entries)
+}
+
+/// เหมือน [`pick`] แต่รับยอดเงินบนสลิปด้วย เพื่อแยกกรณีผู้รับคนเดียวกันแต่จ่ายหลายอย่าง (เช่น ค่าหอ ฿4,500 vs ค่าข้าว ฿60)
+pub fn pick_with_amount<'a>(
+    links: &[PayeeLink],
+    payee: &str,
+    income: bool,
+    slip_amount: Option<f64>,
+    entries: impl IntoIterator<Item = Entry<'a>>,
+) -> Option<Pick> {
     let k = key(payee);
     if k.chars().count() < 2 {
         return None;
     }
-    let matched: HashMap<&str, &str> = links.iter().filter(|l| same(&l.p, &k)).map(|l| (l.id.as_str(), l.p.as_str())).collect();
+    // id รายการ → (กุญแจผู้รับที่นอร์มัลไลซ์แล้ว, คะแนนความตรงกัน)
+    let mut matched: HashMap<&str, (String, u32)> = HashMap::new();
+    for l in links {
+        let lk = effective_key(l);
+        let score = match_score(&lk, &k);
+        if score >= 60 {
+            matched.insert(l.id.as_str(), (lk, score));
+        }
+    }
     if matched.is_empty() {
         return None;
     }
-    // ชื่อ (ตัวเล็ก) → (ชื่อที่แสดงล่าสุด, จำนวนครั้ง, วันล่าสุด, หมวด → จำนวน)
-    let mut groups: HashMap<String, (String, usize, NaiveDate, HashMap<String, usize>)> = HashMap::new();
+    // เก็บรายการที่ผ่านเงื่อนไขก่อน เพื่อหาวันล่าสุดสำหรับคำนวณน้ำหนักความสดใหม่ (recency)
+    let mut valid: Vec<(Entry<'a>, u32)> = Vec::new();
     for e in entries {
-        let Some(&link_key) = matched.get(e.id) else {
+        let Some((link_key, score)) = matched.get(e.id) else {
             continue;
         };
         let note = e.note.trim();
@@ -138,19 +492,59 @@ pub fn pick<'a>(links: &[PayeeLink], payee: &str, income: bool, entries: impl In
         }
         let nk = key(note);
         // ข้ามรายการที่ผู้ใช้ไม่ได้แก้ชื่อ (ยังเป็นชื่อเดียวกับบนสลิปเดิมหรือสลิปนี้)
-        if nk == k || nk == link_key {
+        if nk == k || nk == *link_key {
             continue;
         }
-        let g = groups.entry(note.to_lowercase()).or_insert_with(|| (note.to_string(), 0, e.date, HashMap::new()));
-        g.1 += 1;
-        if e.date >= g.2 {
-            g.0 = note.to_string();
-            g.2 = e.date;
-        }
-        *g.3.entry(e.category.to_string()).or_default() += 1;
+        valid.push((e, *score));
     }
-    let (_, (note, times, _, cats)) = groups.into_iter().max_by(|a, b| (a.1 .1, a.1 .2, &b.0).cmp(&(b.1 .1, b.1 .2, &a.0)))?;
-    let category = cats.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))?.0;
+    let newest_date = valid.iter().map(|(e, _)| e.date).max()?;
+
+    // ชื่อ (ตัวเล็ก) → (ชื่อที่แสดงล่าสุด, จำนวนครั้ง, คะแนนรวม, วันล่าสุด, หมวด → (คะแนน, จำนวน))
+    let mut groups: HashMap<String, (String, usize, f64, NaiveDate, HashMap<String, (f64, usize)>)> = HashMap::new();
+    let slip_amt = slip_amount.filter(|a| a.is_finite() && *a > 0.0);
+    for (e, score) in valid {
+        let note = e.note.trim();
+        let quality = f64::from(score) / 100.0;
+        let age_days = (newest_date - e.date).num_days().max(0) as f64;
+        // รายการล่าสุดน้ำหนัก 1.0 · เก่า 3 เดือน ~0.5 · เก่า 1 ปี ~0.2
+        let recency = 1.0 / (1.0 + age_days / 90.0);
+        let amount_boost = match (slip_amt, e.amount) {
+            (Some(sa), ea) if ea.is_finite() && ea > 0.0 => {
+                let diff = (sa - ea).abs();
+                let rel = diff / sa.max(ea);
+                if diff < 1.0 || rel <= 0.02 {
+                    3.5
+                } else if rel <= 0.15 {
+                    1.6
+                } else {
+                    1.0
+                }
+            }
+            _ => 1.0,
+        };
+        let weight = quality * recency * amount_boost;
+        let g = groups.entry(note.to_lowercase()).or_insert_with(|| (note.to_string(), 0, 0.0, e.date, HashMap::new()));
+        g.1 += 1;
+        g.2 += weight;
+        if e.date >= g.3 {
+            g.0 = note.to_string();
+            g.3 = e.date;
+        }
+        let c = g.4.entry(e.category.to_string()).or_insert((0.0, 0));
+        c.0 += weight;
+        c.1 += 1;
+    }
+    let (_, (note, times, _, _, cats)) = groups.into_iter().max_by(|a, b| {
+        a.1 .2
+            .total_cmp(&b.1 .2)
+            .then(a.1 .1.cmp(&b.1 .1))
+            .then(a.1 .3.cmp(&b.1 .3))
+            .then(b.0.cmp(&a.0))
+    })?;
+    let category = cats
+        .into_iter()
+        .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0).then(a.1 .1.cmp(&b.1 .1)).then(b.0.cmp(&a.0)))?
+        .0;
     Some(Pick { note, category, times })
 }
 
@@ -160,16 +554,17 @@ pub fn summary<'a>(links: &[PayeeLink], entries: impl IntoIterator<Item = Entry<
     // รวมกุญแจที่เป็นผู้รับคนเดียวกัน (เลือกตัวแทนที่ยาวกว่า/ล่าสุดไว้แสดง)
     let mut reps: Vec<(String, String)> = Vec::new();
     for l in links {
-        let disp = if l.raw.is_empty() { l.p.clone() } else { l.raw.clone() };
-        if let Some(slot) = reps.iter_mut().find(|(k, _)| same(k, &l.p)) {
-            if l.p.chars().count() >= slot.0.chars().count() {
-                slot.0 = l.p.clone();
+        let lk = effective_key(l);
+        let disp = if l.raw.is_empty() { lk.clone() } else { l.raw.clone() };
+        if let Some(slot) = reps.iter_mut().find(|(k, _)| same(k, &lk)) {
+            if lk.chars().count() >= slot.0.chars().count() {
+                slot.0 = lk;
             }
             if !l.raw.is_empty() && l.raw.chars().count() >= slot.1.chars().count() {
                 slot.1 = disp;
             }
         } else {
-            reps.push((l.p.clone(), disp));
+            reps.push((lk, disp));
         }
     }
     let mut out = Vec::new();
@@ -185,7 +580,9 @@ pub fn summary<'a>(links: &[PayeeLink], entries: impl IntoIterator<Item = Entry<
 
 /// ลืมความจำของผู้รับนี้ทั้งหมด
 pub fn forget(links: &mut Vec<PayeeLink>, payee_key: &str) {
-    links.retain(|l| !same(&l.p, payee_key));
+    let target = key(payee_key);
+    let target = if target.chars().count() >= 2 { target } else { payee_key.to_string() };
+    links.retain(|l| !same(&effective_key(l), &target));
 }
 
 /// ตรวจก่อนบันทึกโปรไฟล์
@@ -217,8 +614,16 @@ mod tests {
         NaiveDate::from_ymd_opt(2026, 11, day).unwrap()
     }
 
+    fn d_ymd(y: i32, m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
     fn e<'a>(id: &'a str, note: &'a str, category: &'a str, day: u32) -> Entry<'a> {
-        Entry { id, income: false, note, category, date: d(day) }
+        Entry { id, income: false, note, category, date: d(day), amount: 0.0 }
+    }
+
+    fn e_amt<'a>(id: &'a str, note: &'a str, category: &'a str, date: NaiveDate, amount: f64) -> Entry<'a> {
+        Entry { id, income: false, note, category, date, amount }
     }
 
     #[test]
@@ -227,7 +632,29 @@ mod tests {
         assert_eq!(key("น.ส. วรรณา ส***"), "วรรณาส");
         assert_eq!(key("MR. Somchai J"), "somchaij");
         assert_eq!(key("Ms Somying"), "somying");
+        assert_eq!(key("นาย สมชาย xxxxx"), "สมชาย");
+        assert_eq!(key("K. SOMCHAI X."), "somchai");
+        assert_eq!(key("พร้อมเพย์ นาย สมชาย ใจดี 081-xxx-1234"), "สมชายใจดี");
+        assert_eq!(key("ธนาคารกสิกรไทย น.ส. วรรณา ส xxx-x-x1234-x"), "วรรณาส");
+        assert_eq!(key("บริษัท ซีพี ออลล์ จำกัด (มหาชน)"), key("บจก. ซีพี ออลล์ จำกัด"));
+        assert_eq!(key("MAXVALU"), "maxvalu");
         assert!(same(&key("นาย สมชาย ใ"), &key("สมชาย ใจดี")));
+        assert!(!same(&key("ร้านA"), &key("ร้านB")));
+    }
+
+    #[test]
+    fn matches_cross_branch_ocr_typos_and_thai_diacritics() {
+        // ข้ามสาขา 7-Eleven / Cafe Amazon
+        assert!(same(&key("7-ELEVEN 12345"), &key("7-ELEVEN 67890")));
+        assert!(same(&key("CAFE AMAZON 0412"), &key("CAFE AMAZON สาขา มช.")));
+        assert!(same(&key("ร้านป้าแดง"), &key("ป้าแดง")));
+        // OCR อ่านสระ/วรรณยุกต์เพี้ยน
+        assert!(same(&key("นาย สมชาย ใจดี"), &key("นาย สมชาย ใจดื")));
+        assert!(same(&key("ก๋วยเตี๋ยวหอ4"), &key("กวยเตียวหอ4")));
+        // OCR พิมพ์ผิด 1 ตัวในชื่อยาว
+        assert!(same(&key("นางสาว วรรณา สุดสวย"), &key("นางสาว วรรณนา สุดสวย")));
+        // ชื่อคนละคนต้องไม่ชนกัน
+        assert!(!same(&key("นาย สมชาย ใจดี"), &key("นาย สมศักดิ์ ใจดี")));
         assert!(!same(&key("ร้านA"), &key("ร้านB")));
     }
 
@@ -251,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn remembers_shortened_or_extended_names_but_skips_unedited_masks() {
+    fn remembers_shortened_or_extended_names_and_cross_branch_chains() {
         let mut links = vec![];
         remember(&mut links, "7-ELEVEN 12345", "t1");
         remember(&mut links, "นาย สมชาย ใจดี", "t2");
@@ -261,13 +688,67 @@ mod tests {
             e("t2", "สมชาย ค่าหอ", "bill", 2),
             e("t3", "น.ส. วรรณา ส", "other", 3),
         ];
-        // ย่อชื่อร้านหรือต่อท้ายชื่อคน → จำได้
+        // ย่อชื่อร้านหรือต่อท้ายชื่อคน → จำได้ ทั้งสาขาเดิมและสาขาใหม่
         let p1 = pick(&links, "7-ELEVEN 12345", false, txs).unwrap();
         assert_eq!((p1.note.as_str(), p1.category.as_str()), ("7-Eleven", "snack"));
+        let p1_other_branch = pick(&links, "7-ELEVEN 67890", false, txs).unwrap();
+        assert_eq!((p1_other_branch.note.as_str(), p1_other_branch.category.as_str()), ("7-Eleven", "snack"));
         let p2 = pick(&links, "นาย สมชาย ใจดี", false, txs).unwrap();
         assert_eq!((p2.note.as_str(), p2.category.as_str()), ("สมชาย ค่าหอ", "bill"));
         // ชื่อเดิมที่ไม่ได้แก้จากสลิป KBank ("น.ส. วรรณา ส") ต้องไม่โผล่ไปทับสลิป SCB ("นางสาว วรรณา สุดสวย")
         assert!(pick(&links, "นางสาว วรรณา สุดสวย", false, txs).is_none());
+    }
+
+    #[test]
+    fn legacy_saved_links_benefit_from_new_normalization() {
+        // ลิงก์เก่าที่เคยบันทึกไว้ก่อนอัปเกรด (มี xxxxx และชื่อธนาคารติดอยู่ใน p)
+        let links = vec![
+            PayeeLink { p: "สมชายxxxxx".into(), id: "t1".into(), raw: "นาย สมชาย xxxxx".into() },
+            PayeeLink { p: "ธนาคารกสิกรไทยวรรณาส".into(), id: "t2".into(), raw: "".into() },
+        ];
+        let txs = [
+            e("t1", "ค่าหอพัก", "bill", 1),
+            e("t2", "ก๋วยเตี๋ยวหอ4", "food", 2),
+        ];
+        let p1 = pick(&links, "นาย สมชาย ใจดี", false, txs).unwrap();
+        assert_eq!((p1.note.as_str(), p1.category.as_str()), ("ค่าหอพัก", "bill"));
+        let p2 = pick(&links, "น.ส. วรรณา ส", false, txs).unwrap();
+        assert_eq!((p2.note.as_str(), p2.category.as_str()), ("ก๋วยเตี๋ยวหอ4", "food"));
+    }
+
+    #[test]
+    fn prefers_recent_renames_and_matching_amounts() {
+        let mut links = vec![];
+        // เปลี่ยนชื่อเรียกเมื่อเร็วๆ นี้ ควรชนะชื่อเก่าเมื่อ 9 เดือนก่อน
+        for (i, id) in ["o1", "o2", "o3"].iter().enumerate() {
+            remember(&mut links, "นาย วิทยา ดี", id);
+            let _ = i;
+        }
+        remember(&mut links, "นาย วิทยา ดี", "n1");
+        let txs_recent = [
+            e_amt("o1", "ข้าวแกง", "food", d_ymd(2026, 1, 10), 50.0),
+            e_amt("o2", "ข้าวแกง", "food", d_ymd(2026, 1, 15), 50.0),
+            e_amt("o3", "ข้าวแกง", "food", d_ymd(2026, 1, 20), 50.0),
+            e_amt("n1", "ข้าวหมูแดง", "food", d_ymd(2026, 11, 20), 55.0),
+        ];
+        let pr = pick(&links, "นาย วิทยา ดี", false, txs_recent).unwrap();
+        assert_eq!(pr.note, "ข้าวหมูแดง");
+
+        // ผู้รับคนเดียวกันแต่จ่าย 2 แบบ: ค่าข้าว ฿60 (3 ครั้ง) vs ค่าหอ ฿4,500 (1 ครั้ง)
+        let mut links2 = vec![];
+        for id in ["a1", "a2", "a3", "b1"] {
+            remember(&mut links2, "นาย สมชาย ใจดี", id);
+        }
+        let txs_amt = [
+            e_amt("a1", "ข้าวเที่ยง", "food", d(10), 60.0),
+            e_amt("a2", "ข้าวเที่ยง", "food", d(12), 60.0),
+            e_amt("a3", "ข้าวเที่ยง", "food", d(14), 60.0),
+            e_amt("b1", "ค่าหอ", "bill", d(1), 4500.0),
+        ];
+        let rent = pick_with_amount(&links2, "นาย สมชาย ใจดี", false, Some(4500.0), txs_amt).unwrap();
+        assert_eq!((rent.note.as_str(), rent.category.as_str()), ("ค่าหอ", "bill"));
+        let lunch = pick_with_amount(&links2, "นาย สมชาย ใจดี", false, Some(60.0), txs_amt).unwrap();
+        assert_eq!((lunch.note.as_str(), lunch.category.as_str()), ("ข้าวเที่ยง", "food"));
     }
 
     #[test]
@@ -293,14 +774,25 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_newest_links_and_validates() {
+    fn caps_per_payee_without_evicting_other_payees_and_validates() {
         let mut links = vec![];
-        for i in 0..(MAX_LINKS + 5) {
-            remember(&mut links, "ร้านป้าแดง", &format!("id{i}"));
+        // ผู้รับที่โอนนานๆ ที (เช่น ค่าหอ) ต้องไม่โดน 7-Eleven ดันหลุด
+        remember(&mut links, "นาย สมชาย เจ้าของหอ", "rent1");
+        for i in 0..50 {
+            remember(&mut links, &format!("7-ELEVEN {:05}", 10000 + i), &format!("s{i}"));
         }
-        assert_eq!(links.len(), MAX_LINKS);
-        assert_eq!(links[0].id, "id5");
-        assert!(validate(&links).is_ok());
+        assert!(links.iter().any(|l| l.id == "rent1"), "rare payee must survive frequent merchant");
+        let seven_count = links.iter().filter(|l| branch_base(&l.p) == "7eleven").count();
+        assert_eq!(seven_count, MAX_PER_PAYEE);
+
+        // เติมผู้รับไม่ซ้ำเกิน MAX_LINKS → ต้องไม่เกิน MAX_LINKS และผ่าน validate
+        let mut many = vec![];
+        for i in 0..(MAX_LINKS + 5) {
+            remember(&mut many, &format!("ร้านค้าหมายเลข {i} กขค"), &format!("id{i}"));
+        }
+        assert_eq!(many.len(), MAX_LINKS);
+        assert_eq!(many[0].id, "id5");
+        assert!(validate(&many).is_ok());
         assert!(validate(&[PayeeLink { p: String::new(), id: "x".into(), raw: String::new() }]).is_err());
         assert!(validate(&[PayeeLink { p: "abc".into(), id: "x".into(), raw: "bad\nraw".into() }]).is_err());
     }
