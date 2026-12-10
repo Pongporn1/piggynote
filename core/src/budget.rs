@@ -11,32 +11,38 @@ pub const FORECAST_WINDOW_DAYS: i64 = 14;
 
 /// All-entry ledger total (including future entries). For cash now use cash::balance_as_of.
 pub fn balance(profile: &Profile, txs: &[Tx]) -> f64 {
-    profile.start_balance + net(txs)
+    crate::cash::baht(crate::cash::satang(profile.start_balance) + net_satang(txs))
+}
+
+fn net_satang(txs: &[Tx]) -> i64 {
+    txs.iter()
+        .map(|t| match t.kind {
+            Kind::Income => crate::cash::satang(t.amount),
+            Kind::Expense => -crate::cash::satang(t.amount),
+        })
+        .sum()
 }
 
 /// รายรับรวม − รายจ่ายรวม
 pub fn net(txs: &[Tx]) -> f64 {
-    txs.iter()
-        .map(|t| match t.kind {
-            Kind::Income => t.amount,
-            Kind::Expense => -t.amount,
-        })
-        .sum()
+    crate::cash::baht(net_satang(txs))
 }
 
 /// เวลาผู้ใช้พิมพ์ "ตอนนี้ฉันมีเงิน X" เราไม่ลบประวัติเก่า
 /// แต่ย้อนคิดว่ายอดตั้งต้นควรเป็นเท่าไหร่ เพื่อให้เงินคงเหลือออกมาเป็น X พอดี
 pub fn start_balance_for(desired_now: f64, txs: &[Tx]) -> f64 {
-    desired_now - net(txs)
+    crate::cash::baht(crate::cash::satang(desired_now) - net_satang(txs))
 }
 
 /// รวมรายจ่ายของวันหนึ่ง
 /// (ไม่นับรายจ่ายประจำที่ลงอัตโนมัติ เช่น ค่าหอ — ไม่ใช่ "การใช้เงินรายวัน" และไม่ควรทำให้เกินงบวันนั้น)
 pub fn spent_on(txs: &[Tx], day: NaiveDate) -> f64 {
-    txs.iter()
+    let total: i64 = txs
+        .iter()
         .filter(|t| t.kind == Kind::Expense && t.date == day && !t.is_auto())
-        .map(|t| t.amount)
-        .sum()
+        .map(|t| crate::cash::satang(t.amount))
+        .sum();
+    crate::cash::baht(total)
 }
 
 /// วันแรกที่มีรายจ่าย
@@ -63,12 +69,12 @@ pub fn daily_average(txs: &[Tx], today: NaiveDate, window: i64) -> Option<DailyA
         return None; // มีแต่รายการในอนาคต
     }
     let days = (today - start).num_days() + 1;
-    let total: f64 = txs
+    let total_c: i64 = txs
         .iter()
         .filter(|t| t.kind == Kind::Expense && !t.is_auto() && t.date >= start && t.date <= today)
-        .map(|t| t.amount)
+        .map(|t| crate::cash::satang(t.amount))
         .sum();
-    Some(DailyAverage { per_day: total / days as f64, days })
+    Some(DailyAverage { per_day: crate::cash::baht(total_c) / days as f64, days })
 }
 
 /// ผลพยากรณ์ว่าเงินจะพอใช้ถึงวันไหน
@@ -177,20 +183,23 @@ pub fn stats(txs: &[Tx], today: NaiveDate, range: Range, category_name: impl Fn(
         .filter(|t| t.kind == Kind::Expense && !t.is_auto() && t.date >= from && t.date <= today)
         .collect();
 
-    let total: f64 = in_range.iter().map(|t| t.amount).sum();
+    let total_c: i64 = in_range.iter().map(|t| crate::cash::satang(t.amount)).sum();
+    let total = crate::cash::baht(total_c);
 
-    // รวมยอดรายวันและรายหมวด
-    let mut by_day: HashMap<NaiveDate, f64> = HashMap::new();
-    let mut by_cat: HashMap<String, f64> = HashMap::new();
+    // รวมยอดรายวันและรายหมวด (ใช้หน่วยสตางค์กันเศษทศนิยม)
+    let mut by_day_c: HashMap<NaiveDate, i64> = HashMap::new();
+    let mut by_cat_c: HashMap<String, i64> = HashMap::new();
     for t in &in_range {
-        *by_day.entry(t.date).or_default() += t.amount;
-        *by_cat.entry(t.category.clone()).or_default() += t.amount;
+        let c = crate::cash::satang(t.amount);
+        *by_day_c.entry(t.date).or_default() += c;
+        *by_cat_c.entry(t.category.clone()).or_default() += c;
     }
+    let by_day: HashMap<NaiveDate, f64> = by_day_c.into_iter().map(|(d, c)| (d, crate::cash::baht(c))).collect();
     let max_day = by_day
         .iter()
         .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
         .map(|(d, v)| (*d, *v));
-    let mut by_category: Vec<(String, f64)> = by_cat.into_iter().collect();
+    let mut by_category: Vec<(String, f64)> = by_cat_c.into_iter().map(|(k, c)| (k, crate::cash::baht(c))).collect();
     by_category.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
 
     // กราฟ: สัปดาห์ = 7 แท่งเสมอ, นอกนั้น = 30 แท่ง
@@ -221,23 +230,34 @@ pub fn stats(txs: &[Tx], today: NaiveDate, range: Range, category_name: impl Fn(
     }
 
     // ซื้ออะไรบ่อย: จับกลุ่มด้วยโน้ต (ตัวพิมพ์เล็ก/ใหญ่ถือว่าเหมือนกัน) ถ้าไม่มีโน้ตใช้ชื่อหมวด
-    let mut groups: HashMap<String, TopItem> = HashMap::new();
+    let mut groups: HashMap<String, (TopItem, i64)> = HashMap::new();
     for t in &in_range {
         let label = match t.note.as_deref().map(str::trim) {
             Some(n) if !n.is_empty() => n.to_string(),
             _ => category_name(&t.category),
         };
         let key = label.to_lowercase();
-        let e = groups.entry(key).or_insert_with(|| TopItem {
-            label,
-            category: t.category.clone(),
-            count: 0,
-            total: 0.0,
+        let e = groups.entry(key).or_insert_with(|| {
+            (
+                TopItem {
+                    label,
+                    category: t.category.clone(),
+                    count: 0,
+                    total: 0.0,
+                },
+                0,
+            )
         });
-        e.count += 1;
-        e.total += t.amount;
+        e.0.count += 1;
+        e.1 += crate::cash::satang(t.amount);
     }
-    let mut top_items: Vec<TopItem> = groups.into_values().collect();
+    let mut top_items: Vec<TopItem> = groups
+        .into_values()
+        .map(|(mut item, c)| {
+            item.total = crate::cash::baht(c);
+            item
+        })
+        .collect();
     top_items.sort_by(|a, b| {
         b.count.cmp(&a.count).then(b.total.total_cmp(&a.total)).then(a.label.cmp(&b.label))
     });
@@ -290,16 +310,29 @@ pub struct MonthSummary {
     pub per_day: f64,
     /// รายจ่ายเดือนก่อน — ไว้เทียบ (None ถ้าเดือนก่อนไม่มีข้อมูลเลย)
     pub prev_expense: Option<f64>,
+    /// จำนวนวันของเดือนก่อนที่ใช้เทียบ (สำหรับเดือนที่ยังไม่จบจะเทียบเป็นค่าเฉลี่ยต่อวัน)
+    pub prev_days: Option<i64>,
+    /// เดือนนี้จบสมบูรณ์แล้วหรือยัง (today >= วันสิ้นเดือน)
+    pub complete: bool,
 }
 
 impl MonthSummary {
     /// เหลือเก็บ (รับ − จ่าย)
     pub fn saved(&self) -> f64 {
-        self.income - self.expense
+        crate::cash::baht(crate::cash::satang(self.income) - crate::cash::satang(self.expense))
     }
     /// เปลี่ยนจากเดือนก่อนกี่ % (+ = ใช้มากขึ้น)
+    /// ถ้าเดือนนี้จบแล้วเทียบยอดรวมทั้งเดือน; ถ้ายังไม่จบเทียบอัตราใช้จ่ายต่อวันกับเดือนก่อน
     pub fn change_pct(&self) -> Option<f64> {
-        self.prev_expense.filter(|p| *p > 0.0).map(|p| (self.expense - p) / p * 100.0)
+        let prev = self.prev_expense.filter(|p| *p > 0.0)?;
+        if self.complete {
+            Some((self.expense - prev) / prev * 100.0)
+        } else {
+            let p_days = self.prev_days.filter(|d| *d > 0)? as f64;
+            let cur_rate = self.expense / self.days.max(1) as f64;
+            let prev_rate = prev / p_days;
+            (prev_rate > 0.0).then(|| (cur_rate - prev_rate) / prev_rate * 100.0)
+        }
     }
 }
 
@@ -314,45 +347,61 @@ pub fn prev_month(year: i32, month: u32) -> (i32, u32) {
     if month <= 1 { (year.saturating_sub(1), 12) } else { (year, month.min(12) - 1) }
 }
 
-/// สรุปเดือนหนึ่ง — คืน None ถ้าเดือนนั้นไม่มีรายการเลย
+/// สรุปเดือนหนึ่ง — คืน None ถ้าเดือนนั้นไม่มีรายการเลย (ไม่นับรายการลงวันอนาคตเกิน `today`)
 pub fn month_summary(txs: &[Tx], year: i32, month: u32, today: NaiveDate) -> Option<MonthSummary> {
     let (first, last) = month_bounds(year, month)?;
     if first > today {
         return None;
     }
-    let inside: Vec<&Tx> = txs.iter().filter(|t| t.date >= first && t.date <= last).collect();
+    let end = last.min(today);
+    let complete = today >= last;
+    let inside: Vec<&Tx> = txs.iter().filter(|t| t.date >= first && t.date <= end).collect();
     if inside.is_empty() {
         return None;
     }
-    let (mut income, mut expense, mut fixed) = (0.0, 0.0, 0.0);
-    let mut by_cat: HashMap<String, f64> = HashMap::new();
-    let mut spend_days: HashMap<NaiveDate, f64> = HashMap::new();
+    let (mut income_c, mut expense_c, mut fixed_c) = (0i64, 0i64, 0i64);
+    let mut by_cat_c: HashMap<String, i64> = HashMap::new();
+    let mut spend_days: HashMap<NaiveDate, i64> = HashMap::new();
     for t in &inside {
+        let c = crate::cash::satang(t.amount);
         match t.kind {
-            Kind::Income => income += t.amount,
+            Kind::Income => income_c += c,
             Kind::Expense => {
-                expense += t.amount;
-                *by_cat.entry(t.category.clone()).or_default() += t.amount;
+                expense_c += c;
+                *by_cat_c.entry(t.category.clone()).or_default() += c;
                 if t.is_auto() {
-                    fixed += t.amount;
-                } else if t.date <= today {
-                    *spend_days.entry(t.date).or_default() += t.amount;
+                    fixed_c += c;
+                } else {
+                    *spend_days.entry(t.date).or_default() += c;
                 }
             }
         }
     }
-    // เริ่มนับจากวันแรกที่จด ถ้าเริ่มใช้แอปกลางเดือน
-    let start = txs.iter().map(|t| t.date).min().unwrap_or(first).max(first);
-    let end = last.min(today);
+    // เริ่มนับจากวันแรกที่จด (ไม่นับวันอนาคต) ถ้าเริ่มใช้แอปกลางเดือน
+    let first_seen = txs.iter().filter(|t| t.date <= today).map(|t| t.date).min().unwrap_or(first);
+    let start = first_seen.max(first).min(end);
     let days = ((end - start).num_days() + 1).max(1);
     let no_spend_days = (0..days).filter(|i| !spend_days.contains_key(&(start + Duration::days(*i)))).count() as i64;
-    let mut top: Vec<(String, f64)> = by_cat.into_iter().collect();
+    let mut top: Vec<(String, f64)> = by_cat_c.into_iter().map(|(k, c)| (k, crate::cash::baht(c))).collect();
     top.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     let (py, pm) = prev_month(year, month);
-    let prev_expense = month_bounds(py, pm).and_then(|(pf, pl)| {
-        let v: Vec<&Tx> = txs.iter().filter(|t| t.date >= pf && t.date <= pl).collect();
-        (!v.is_empty()).then(|| v.iter().filter(|t| t.kind == Kind::Expense).map(|t| t.amount).sum())
-    });
+    let (prev_expense, prev_days) = match month_bounds(py, pm) {
+        Some((pf, pl)) => {
+            let v: Vec<&Tx> = txs.iter().filter(|t| t.date >= pf && t.date <= pl).collect();
+            if v.is_empty() {
+                (None, None)
+            } else {
+                let sum_c: i64 = v.iter().filter(|t| t.kind == Kind::Expense).map(|t| crate::cash::satang(t.amount)).sum();
+                let p_start = first_seen.max(pf).min(pl);
+                let p_days = ((pl - p_start).num_days() + 1).max(1);
+                (Some(crate::cash::baht(sum_c)), Some(p_days))
+            }
+        }
+        None => (None, None),
+    };
+    let income = crate::cash::baht(income_c);
+    let expense = crate::cash::baht(expense_c);
+    let fixed = crate::cash::baht(fixed_c);
     Some(MonthSummary {
         year,
         month,
@@ -362,8 +411,10 @@ pub fn month_summary(txs: &[Tx], year: i32, month: u32, today: NaiveDate) -> Opt
         top,
         days,
         no_spend_days,
-        per_day: (expense - fixed) / days as f64,
+        per_day: crate::cash::baht(expense_c - fixed_c) / days as f64,
         prev_expense,
+        prev_days,
+        complete,
     })
 }
 
@@ -531,5 +582,31 @@ mod tests {
         assert!(csv.contains("\"ข้าว, ไข่\""));
         assert!(csv.contains(",'=SUM(A1),"));
         assert!(csv.contains("housing,3000.00,,yes"));
+    }
+
+    #[test]
+    fn month_summary_excludes_future_entries_and_uses_satang_and_fair_pace() {
+        let today = d("2026-11-10");
+        let txs = vec![
+            // Previous full month (Oct 2026: 31 days) -> 3100 total = 100/day
+            exp("2026-10-01", 3100.0, "food", None),
+            // Current month up to today (Nov 1..10: 10 days) -> 1000 total = 100/day (0% change!)
+            exp("2026-11-01", 499.90, "food", None),
+            exp("2026-11-05", 500.10, "food", None),
+            // Future-dated entries inside Nov 2026 must NOT inflate current summary
+            exp("2026-11-25", 9000.0, "shopping", None),
+            inc("2026-11-28", 50000.0),
+        ];
+        let m = month_summary(&txs, 2026, 11, today).unwrap();
+        assert!(!m.complete);
+        assert_eq!(m.income, 0.0);
+        assert_eq!(m.expense, 1000.0);
+        assert_eq!(m.days, 10);
+        assert_eq!(m.per_day, 100.0);
+        assert!(m.change_pct().unwrap().abs() < 1e-9);
+        // Satang precision: 0.1 + 0.2 == 0.3 exact
+        let pennies = vec![exp("2026-11-10", 0.1, "food", None), exp("2026-11-10", 0.2, "food", None)];
+        assert_eq!(spent_on(&pennies, today), 0.3);
+        assert_eq!(net(&pennies), -0.3);
     }
 }

@@ -84,11 +84,20 @@ pub fn App() -> impl IntoView {
             spawn_local(api::reload(st));
         }
     });
+    let last_vis_reload = StoredValue::new(0.0f64);
     listen_document("visibilitychange", move || {
-        st.clock.set(crate::i18n::clock());
+        let prev_day = st.clock.get_untracked().today;
+        let now_clock = crate::i18n::clock();
+        st.clock.set(now_clock);
         let visible = web_sys::window().and_then(|w| w.document()).is_some_and(|d| !d.hidden());
         if visible && st.phase.get_untracked() == Phase::Ready {
-            spawn_local(api::reload(st));
+            let now_ms = js_sys::Date::now();
+            let day_changed = now_clock.today != prev_day;
+            let has_pending = st.pending.get_untracked() > 0;
+            if day_changed || has_pending || now_ms - last_vis_reload.get_value() >= 30_000.0 {
+                last_vis_reload.set_value(now_ms);
+                spawn_local(api::reload(st));
+            }
         }
     });
 
@@ -254,7 +263,6 @@ fn Main() -> impl IntoView {
         <main class="view">
             {move || {
                 let tab = st.tab.get();
-                st.hide.track(); // กดซ่อน/แสดงเงิน → วาดหน้าใหม่ทั้งหน้า
                 // เปลี่ยนหน้า → เลื่อนขึ้นบนสุด + เล่นแอนิเมชันเลื่อนเข้าตามทิศของปุ่ม
                 // (กดซ่อนเงิน = หน้าเดิม ไม่ต้องเล่น)
                 let enter = match prev_tab.get_value() {
