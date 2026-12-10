@@ -171,7 +171,7 @@ pub fn ScanPage() -> impl IntoView {
                                 if let Some(m) = &m_str {
                                     it.raw_payee.try_set(Some(m.clone()));
                                     // ผู้รับคนนี้เคยจดแล้ว → เติมชื่อ+หมวดที่ผู้ใช้ใช้จริง ("ป้าแดง") ไม่ใช่ชื่อเต็มบนสลิป
-                                    if let Some(pick) = crate::smart::pick_payee(st, m, false) {
+                                    if let Some(pick) = crate::smart::pick_payee(st, m, false, g.total) {
                                         it.merchant.try_set(pick.note);
                                         if category::find(Kind::Expense, &pick.category).is_some() {
                                             it.category.try_set(pick.category);
@@ -489,7 +489,10 @@ fn ReceiptCard(it: Item, all_items: RwSignal<Vec<Item>>) -> impl IntoView {
                         } else {
                             tr(st.lang.get(), "ร้าน / โน้ต", "Shop / note")
                         }
-                        prop:value=move || merchant.get() on:input=move |e| merchant.set(event_target_value(&e))/>
+                        prop:value=move || merchant.get() on:input=move |e| {
+                            merchant.set(event_target_value(&e));
+                            remembered.set(None);
+                        }/>
                     <div class="money-input"><span>"฿"</span>
                         <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="0"
                             prop:value=move || amount.get() on:input=move |e| {
