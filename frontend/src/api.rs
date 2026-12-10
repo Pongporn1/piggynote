@@ -67,6 +67,69 @@ fn now_ms() -> f64 {
     js_sys::Date::now()
 }
 
+/// RAII guard รีเซ็ต Cell<bool> กลับเป็น false เสมอแม้เกิด panic หรือ return ก่อนจบ
+struct FlagGuard(&'static std::thread::LocalKey<std::cell::Cell<bool>>);
+impl Drop for FlagGuard {
+    fn drop(&mut self) {
+        self.0.with(|f| f.set(false));
+    }
+}
+
+/// ส่งคำขอ HTTP พร้อม AbortController timeout กันเน็ตค้าง (zombie connection บนมือถือ)
+async fn send_with_timeout(b: RequestBuilder, body: Option<&str>, timeout_ms: i32) -> Result<gloo_net::http::Response, String> {
+    use wasm_bindgen::JsCast;
+    let ctrl = web_sys::AbortController::new().ok();
+    let b = if let Some(ref c) = ctrl { b.abort_signal(Some(&c.signal())) } else { b };
+    let req = match body {
+        Some(text) => b.body(text.to_string()),
+        None => b.build(),
+    }
+    .map_err(|e| e.to_string())?;
+
+    let mut timer: Option<(i32, wasm_bindgen::closure::Closure<dyn FnMut()>)> = None;
+    if let (Some(c), Some(w)) = (ctrl.clone(), web_sys::window()) {
+        let cb = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+            c.abort();
+        });
+        if let Ok(id) = w.set_timeout_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), timeout_ms) {
+            timer = Some((id, cb));
+        }
+    }
+
+    let res = req.send().await.map_err(|_| "offline".to_string());
+    if let (Some((id, _cb)), Some(w)) = (timer, web_sys::window()) {
+        w.clear_timeout_with_handle(id);
+    }
+    res
+}
+
+fn timeout_for_path(path: &str) -> i32 {
+    if path.starts_with("/api/ask/")
+        || path.starts_with("/api/receipts/")
+        || path.starts_with("/api/ai/")
+        || path.starts_with("/api/brain/refresh")
+    {
+        45_000
+    } else {
+        15_000
+    }
+}
+
+/// บันทึกคีย์สำคัญ (session / คิวออฟไลน์): ถ้า localStorage เต็ม ให้ล้างแคชที่ไม่จำเป็นแล้วลองใหม่ 1 ครั้ง
+fn set_critical_storage<T: Serialize + ?Sized>(key: &str, value: &T) {
+    if LocalStorage::set(key, value).is_ok() {
+        return;
+    }
+    for expendable in [BRAIN_KEY, AVATAR_KEY, "piggynote.lines", "piggynote.stories", BRAIN_ASKED_KEY] {
+        LocalStorage::delete(expendable);
+    }
+    let _ = LocalStorage::set(key, value);
+}
+
+pub(crate) fn session_gen() -> u64 {
+    SESSION_GEN.with(std::cell::Cell::get)
+}
+
 /// คำนวณ PKCE S256 code_challenge = BASE64URL(SHA256(verifier)) ตาม RFC 7636
 fn pkce_challenge(verifier: &str) -> String {
     let digest = Sha256::digest(verifier.as_bytes());
@@ -114,7 +177,7 @@ fn is_ui_pref_key(k: &str) -> bool {
 /// โหลดค่า Supabase จาก Worker — ถ้าไม่มีเน็ต ใช้ค่าที่จำไว้ครั้งก่อน (เปิดแอปออฟไลน์ได้)
 pub async fn load_config() -> Result<Config, String> {
     let fresh = async {
-        let r = Request::get("/api/config").send().await.map_err(|e| e.to_string())?;
+        let r = send_with_timeout(Request::get("/api/config"), None, 10_000).await?;
         if !r.ok() {
             return Err(format!("config {}", r.status()));
         }
@@ -192,7 +255,7 @@ pub fn load_session() -> Option<Session> {
     LocalStorage::get(SESSION_KEY).ok()
 }
 pub fn save_session(s: &Session) {
-    let _ = LocalStorage::set(SESSION_KEY, s);
+    set_critical_storage(SESSION_KEY, s);
 }
 
 fn clear_user_data(keep_session: bool) {
@@ -244,13 +307,11 @@ struct TokenResponse {
 /// ขอ access_token ใหม่ด้วย refresh_token
 async fn refresh(cfg: &Config, s: &Session) -> Result<Session, String> {
     let url = format!("{}/auth/v1/token?grant_type=refresh_token", cfg.supabase_url);
-    let r = Request::post(&url)
+    let payload = serde_json::json!({ "refresh_token": s.refresh_token }).to_string();
+    let req = Request::post(&url)
         .header("apikey", &cfg.supabase_anon_key)
-        .json(&serde_json::json!({ "refresh_token": s.refresh_token }))
-        .map_err(|e| e.to_string())?
-        .send()
-        .await
-        .map_err(|_| "offline".to_string())?; // เน็ตหลุด ≠ ต้องล็อกอินใหม่
+        .header("Content-Type", "application/json");
+    let r = send_with_timeout(req, Some(&payload), 15_000).await?; // เน็ตหลุด/หมดเวลา ≠ ต้องล็อกอินใหม่
     if !r.ok() {
         // 400/401/403 = refresh_token ใช้ไม่ได้แล้วจริงๆ (ถูกเพิกถอน/หมดอายุ) → ต้องล็อกอินใหม่
         // อย่างอื่น (429 ถูกจำกัดความถี่, 5xx Supabase ล่ม) = ชั่วคราว → เก็บการล็อกอินไว้ ลองใหม่ทีหลัง
@@ -289,7 +350,7 @@ async fn sleep_ms(ms: i32) {
 /// ถ้าต่อไม่สำเร็จ แต่ session ในเครื่องถูกอัปเดตไปแล้ว (อีกคำขอต่อให้แล้ว) ก็ใช้ตัวนั้น
 async fn refresh_once(st: AppState, cfg: &Config, used: &Session) -> Result<Session, String> {
     let gen = SESSION_GEN.with(std::cell::Cell::get);
-    for _ in 0..50 {
+    for _ in 0..160 {
         if !REFRESHING.with(|r| r.get()) {
             break;
         }
@@ -298,13 +359,17 @@ async fn refresh_once(st: AppState, cfg: &Config, used: &Session) -> Result<Sess
     if SESSION_GEN.with(std::cell::Cell::get) != gen || st.phase.get_untracked() == Phase::LoggedOut {
         return Err("not signed in".into());
     }
+    if REFRESHING.with(|r| r.get()) {
+        return Err("busy".into());
+    }
     if let Some(cur) = load_session().filter(|c| c.refresh_token != used.refresh_token) {
         st.session.set(Some(cur.clone()));
         return Ok(cur);
     }
     REFRESHING.with(|r| r.set(true));
+    let _guard = FlagGuard(&REFRESHING);
     let result = refresh(cfg, used).await;
-    REFRESHING.with(|r| r.set(false));
+    drop(_guard);
     if SESSION_GEN.with(std::cell::Cell::get) != gen || st.phase.get_untracked() == Phase::LoggedOut {
         return Err("not signed in".into());
     }
@@ -384,12 +449,7 @@ async fn authed(st: AppState, m: M, path: &str, body: Option<String>) -> Result<
         }
         .header("Authorization", &format!("Bearer {}", session.access_token))
         .header("Content-Type", "application/json");
-        let req = match &body {
-            Some(b2) => b.body(b2.clone()),
-            None => b.build(),
-        }
-        .map_err(|e| e.to_string())?;
-        let r = req.send().await.map_err(|_| "offline".to_string())?;
+        let r = send_with_timeout(b, body.as_deref(), timeout_for_path(path)).await?;
         if r.status() == 401 && attempt == 0 {
             match refresh_once(st, &cfg, &session).await {
                 Ok(s) => {
@@ -494,7 +554,7 @@ fn save_queue(q: &[QueuedTx]) {
     if q.is_empty() {
         LocalStorage::delete(QUEUE_KEY);
     } else {
-        let _ = LocalStorage::set(QUEUE_KEY, q);
+        set_critical_storage(QUEUE_KEY, q);
     }
 }
 
@@ -506,7 +566,13 @@ pub async fn add_tx_or_queue(st: AppState, tx: &NewTx) -> Result<(Tx, bool), Str
 
 pub async fn add_tx_with_payee(st: AppState, tx: &NewTx, slip_payee: Option<String>) -> Result<(Tx, bool), String> {
     let gen = SESSION_GEN.with(std::cell::Cell::get);
-    // มีรายการรอส่งอยู่แล้ว → ต่อคิวไปเลย จะได้ส่งตามลำดับที่จด
+    // ถ้ามีรายการรอส่งค้างอยู่ ลองส่งคิวก่อน (กรณีเน็ตกลับมาแล้วจะได้ไม่ต้องค้างออฟไลน์)
+    if !queued_entries().is_empty() {
+        flush_queue(st).await;
+        if SESSION_GEN.with(std::cell::Cell::get) != gen {
+            return Err("session expired".into());
+        }
+    }
     if queued_entries().is_empty() {
         let result = add_tx(st, tx).await;
         if SESSION_GEN.with(std::cell::Cell::get) != gen {
@@ -631,6 +697,7 @@ pub async fn sync_payees(st: AppState) {
     if SYNCING_PAYEES.with(|r| r.replace(true)) {
         return;
     }
+    let _guard = FlagGuard(&SYNCING_PAYEES);
     let gen = SESSION_GEN.with(std::cell::Cell::get);
     loop {
         let pending = pending_payees();
@@ -647,7 +714,7 @@ pub async fn sync_payees(st: AppState) {
         if save_profile(st, &profile).await.is_err() || SESSION_GEN.with(std::cell::Cell::get) != gen {
             break;
         }
-        st.profile.update(|p| {
+        st.profile.try_update(|p| {
             if let Some(p) = p {
                 learn(p);
             }
@@ -657,7 +724,6 @@ pub async fn sync_payees(st: AppState) {
         save_pending_payees(&remaining);
         st.persist_cache();
     }
-    SYNCING_PAYEES.with(|r| r.set(false));
 }
 
 // ───────────────────────── แจ้งเตือนบนมือถือ ─────────────────────────
@@ -908,8 +974,8 @@ pub async fn reload(st: AppState) {
     if RELOADING.with(|r| r.replace(true)) {
         return; // กำลังโหลดอยู่แล้ว
     }
+    let _guard = FlagGuard(&RELOADING);
     reload_inner(st).await;
-    RELOADING.with(|r| r.set(false));
 }
 
 async fn reload_inner(st: AppState) {
@@ -919,10 +985,13 @@ async fn reload_inner(st: AppState) {
         return;
     }
     let added = sync_recurring(st).await.unwrap_or(0);
-    let p = fetch_profile(st).await;
-    let t = fetch_txs(st).await;
-    let r = fetch_recurring(st).await;
-    let l = fetch_loans(st).await;
+    let (p, t, r, l) = futures_util::future::join4(
+        fetch_profile(st),
+        fetch_txs(st),
+        fetch_recurring(st),
+        fetch_loans(st),
+    )
+    .await;
     match (p, t, r, l) {
         (Ok(p), Ok(mut t), Ok(r), Ok(l)) => {
             // ระหว่างรอ ผู้ใช้กดออกจากระบบ/สลับบัญชีไปแล้ว → ทิ้งผล (ไม่งั้นข้อมูลเก่าจะกลับมาเต็มจอ)
@@ -938,7 +1007,10 @@ async fn reload_inner(st: AppState) {
             }
             save_cache(&p, &t, &r, &l);
             if let Some(code) = p.as_ref().and_then(|p| p.lang.clone()) {
-                st.set_lang(crate::i18n::Lang::from_code(&code));
+                let server_lang = crate::i18n::Lang::from_code(&code);
+                if server_lang != st.lang.get_untracked() {
+                    st.set_lang(server_lang);
+                }
             }
             st.profile.set(p);
             st.txs.set(t);
