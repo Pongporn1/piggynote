@@ -252,6 +252,21 @@ fn note(s: Option<String>) -> Option<String> {
 fn cat(kind: Kind, id: &str) -> String {
     category::find_or_other(kind, id.trim()).id.to_string()
 }
+fn edit_cat(kind: Option<Kind>, raw: Option<String>) -> Result<Option<String>, &'static str> {
+    let Some(raw) = raw else { return Ok(None) };
+    let trimmed = raw.trim();
+    if trimmed == "null" {
+        return Ok(None);
+    }
+    if trimmed.is_empty() {
+        return Err("category");
+    }
+    let found = match kind {
+        Some(k) => category::find(k, trimmed),
+        None => category::find(Kind::Expense, trimmed).or_else(|| category::find(Kind::Income, trimmed)),
+    };
+    found.map(|c| Some(c.id.to_string())).ok_or("category")
+}
 fn day_in(d: NaiveDate, today: NaiveDate, past: i64, future: i64) -> Result<NaiveDate, &'static str> {
     if d >= today - Duration::days(past) && d <= today + Duration::days(future) { Ok(d) } else { Err("date") }
 }
@@ -269,11 +284,12 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
         },
         Action::EditLastTx { amount, category, note: n } => {
             let amount = amount.map(money).transpose()?;
+            let category = edit_cat(None, category)?;
             let n = note(n);
             if amount.is_none() && category.is_none() && n.is_none() {
                 return Err("nothing to change");
             }
-            Action::EditLastTx { amount, category: category.map(|c| c.trim().to_string()), note: n }
+            Action::EditLastTx { amount, category, note: n }
         }
         Action::DeleteLastTx => Action::DeleteLastTx,
         Action::SetDailyBudget { amount } => Action::SetDailyBudget { amount: amount.map(money).transpose()? },
@@ -336,7 +352,7 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
             let target = reference(&target)?;
             let amount = amount.map(money).transpose()?;
             let date = date.map(|d| day_in(d, today, 3660, 0)).transpose()?;
-            let category = category.map(|c| c.trim().to_string()).filter(|c| !c.is_empty() && c != "null");
+            let category = edit_cat(kind, category)?;
             let n = note(n);
             if kind.is_none() && amount.is_none() && category.is_none() && n.is_none() && date.is_none() {
                 return Err("nothing to change");
@@ -369,7 +385,7 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
                     return Err("day");
                 }
             }
-            let category = category.map(|c| c.trim().to_string()).filter(|c| !c.is_empty() && c != "null");
+            let category = edit_cat(kind, category)?;
             if kind.is_none() && n.is_none() && amount.is_none() && day.is_none() && category.is_none() {
                 return Err("nothing to change");
             }
@@ -447,8 +463,13 @@ impl Action {
 }
 
 fn baht(v: f64) -> String {
-    let whole = v.trunc() as i64;
-    let s = whole.abs().to_string();
+    if !v.is_finite() {
+        return "฿0".into();
+    }
+    let total_satang = (v.abs() * 100.0).round() as i64;
+    let whole = total_satang / 100;
+    let frac = total_satang % 100;
+    let s = whole.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
@@ -456,8 +477,8 @@ fn baht(v: f64) -> String {
         }
         out.push(c);
     }
-    let frac = ((v.abs() - v.abs().trunc()) * 100.0).round() as i64;
-    format!("฿{}{}{}", if v < 0.0 { "-" } else { "" }, out, if frac > 0 { format!(".{frac:02}") } else { String::new() })
+    let sign = if v < 0.0 && total_satang > 0 { "-" } else { "" };
+    format!("฿{sign}{out}{}", if frac > 0 { format!(".{frac:02}") } else { String::new() })
 }
 
 fn date_th(d: NaiveDate) -> String {
