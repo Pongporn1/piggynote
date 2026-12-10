@@ -72,7 +72,7 @@ pub fn SettingsPage() -> impl IntoView {
                 }
                 Err(e) => st.notify(e),
             }
-            saving.set(false);
+            saving.try_set(false);
         });
     };
 
@@ -81,13 +81,18 @@ pub fn SettingsPage() -> impl IntoView {
         let l = st.lang.get();
         if prev.is_some() && prev != Some(l) {
             if let Some(mut p) = st.profile.get_untracked() {
-                p.lang = Some(l.code().to_string());
-                spawn_local(async move {
-                    if let Ok(saved) = api::save_profile(st, &p).await {
-                        st.profile.set(Some(saved));
-                        st.persist_cache();
-                    }
-                });
+                if p.lang.as_deref() != Some(l.code()) {
+                    p.lang = Some(l.code().to_string());
+                    let gen = api::session_gen();
+                    spawn_local(async move {
+                        if let Ok(saved) = api::save_profile(st, &p).await {
+                            if api::session_gen() == gen && st.session.get_untracked().is_some() {
+                                st.profile.set(Some(saved));
+                                st.persist_cache();
+                            }
+                        }
+                    });
+                }
             }
         }
         l
@@ -239,8 +244,8 @@ fn PushCard() -> impl IntoView {
     let key = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     spawn_local(async move {
-        status.set(Some(bridge::push_status().await));
-        key.set(Some(api::push_key(st).await.unwrap_or_default()));
+        status.try_set(Some(bridge::push_status().await));
+        key.try_set(Some(api::push_key(st).await.unwrap_or_default()));
     });
 
     let enable = move |_| {
@@ -257,7 +262,7 @@ fn PushCard() -> impl IntoView {
             match bridge::push_enable_finish(p).await {
                 Ok(sub) => match api::push_subscribe(st, sub).await {
                     Ok(_) => {
-                        status.set(Some(PushStatus::On));
+                        status.try_set(Some(PushStatus::On));
                         // ส่งทดสอบทันที ให้เห็นว่าใช้ได้จริง
                         if api::push_test(st).await.unwrap_or(0) == 0 {
                             st.notify(tr(l, "เปิดแล้ว แต่ส่งทดสอบไม่ถึง ลองกด 'ทดสอบ' อีกครั้ง", "On, but the test didn't arrive — try 'Test' again"));
@@ -265,11 +270,11 @@ fn PushCard() -> impl IntoView {
                     }
                     Err(e) => st.notify(e),
                 },
-                Err(e) if e == "denied" => status.set(Some(PushStatus::Denied)),
+                Err(e) if e == "denied" => { status.try_set(Some(PushStatus::Denied)); }
                 Err(e) if e == "dismissed" => {}
                 Err(e) => st.notify(e),
             }
-            busy.set(false);
+            busy.try_set(false);
         });
     };
     let disable = move |_| {
@@ -278,8 +283,8 @@ fn PushCard() -> impl IntoView {
             if let Some(ep) = bridge::push_disable().await {
                 let _ = api::push_unsubscribe(st, &ep).await;
             }
-            status.set(Some(PushStatus::Off));
-            busy.set(false);
+            status.try_set(Some(PushStatus::Off));
+            busy.try_set(false);
         });
     };
     let test = move |_| {
@@ -291,7 +296,7 @@ fn PushCard() -> impl IntoView {
                 Ok(_) => st.notify(tr(l, "ส่งแล้ว รอเด้งสักครู่", "Sent — it should pop up shortly")),
                 Err(e) => st.notify(e),
             }
-            busy.set(false);
+            busy.try_set(false);
         });
     };
 
@@ -426,6 +431,7 @@ fn PayeeMemoryCard() -> impl IntoView {
                 note: t.note.as_deref().unwrap_or(""),
                 category: &t.category,
                 date: t.date,
+                amount: t.amount,
             });
             piggy_core::payee::summary(&links, entries)
         });
@@ -546,7 +552,7 @@ fn ProfileCard() -> impl IntoView {
                 },
                 Err(_) => st.notify(tr(l, "เปิดรูปนี้ไม่ได้ ลองรูปอื่น", "Couldn't open that image — try another")),
             }
-            busy.set(false);
+            busy.try_set(false);
         });
     };
     let remove = move |_| {
@@ -556,7 +562,7 @@ fn ProfileCard() -> impl IntoView {
                 Ok(_) => st.notify(tr(st.lang.get_untracked(), "ลบรูปแล้ว", "Picture removed")),
                 Err(e) => st.notify(e),
             }
-            busy.set(false);
+            busy.try_set(false);
         });
     };
     view! {
