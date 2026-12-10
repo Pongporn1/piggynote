@@ -230,7 +230,7 @@ fn Dashboard() -> impl IntoView {
         let spent_today = snap.spent_today;
         let today_card = match snap.today_budget {
             Some(b) => {
-                let left = b - spent_today;
+                let left = piggy_core::cash::baht(piggy_core::cash::satang(b) - piggy_core::cash::satang(spent_today));
                 let (msg, over) = if left >= 0.0 {
                     (format!("{} {}", tr(l, "ใช้ได้อีก", "You can still spend"), money(left)), false)
                 } else {
@@ -275,7 +275,7 @@ fn Dashboard() -> impl IntoView {
                 let amount = if p.days == 1 {
                     if p.left_today >= 0.0 {
                         view! {
-                            <b>{tr(l, "วันนี้เหลือใช้ได้ ", "")}<span class="hl">{money(p.left_today.floor())}</span>{tr(l, "", " left for today")}</b>
+                            <b>{tr(l, "วันนี้เหลือใช้ได้ ", "")}<span class="hl">{money(p.left_today)}</span>{tr(l, "", " left for today")}</b>
                         }.into_any()
                     } else {
                         view! {
@@ -549,7 +549,7 @@ fn Welcome() -> impl IntoView {
                 }
                 Err(e) => st.notify(e),
             }
-            saving.set(false);
+            saving.try_set(false);
         });
     };
 
