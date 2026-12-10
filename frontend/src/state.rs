@@ -225,25 +225,65 @@ impl AppState {
         self.hide.set(v);
     }
 
-    /// แก้ข้อมูลวินัย (สตรีค เป้าออม ฯลฯ) แล้วบันทึกขึ้นเซิร์ฟเวอร์
-    /// เปลี่ยนในหน้าจอทันที ถ้าบันทึกไม่สำเร็จจะย้อนกลับ
+    /// แก้ข้อมูลวินัย (สตรีค เป้าออม ฯลฯ) แล้วบันทึกขึ้นเซิร์ฟเวอร์แบบเรียงคิว (กัน race condition เมื่อกดติดกัน)
+    /// เปลี่ยนในหน้าจอทันที ถ้าบันทึกไม่สำเร็จจะย้อนกลับเป็นค่าล่าสุดที่เซิร์ฟเวอร์ยืนยัน
     pub fn update_discipline(&self, f: impl FnOnce(&mut piggy_core::discipline::Discipline)) {
         let Some(before) = self.profile.get_untracked() else { return };
-        let mut after = before.clone();
+        let gen = crate::api::session_gen();
+        DISCIPLINE_ROLLBACK.with(|rb| {
+            let mut slot = rb.borrow_mut();
+            if slot.as_ref().is_none_or(|(g, _)| *g != gen) {
+                *slot = Some((gen, before.clone()));
+            }
+        });
+        let mut after = before;
         f(&mut after.discipline);
-        self.profile.set(Some(after.clone()));
+        self.profile.set(Some(after));
         self.persist_cache();
+        DISCIPLINE_DIRTY.with(|d| d.set(true));
+        if DISCIPLINE_SAVING.with(|s| s.replace(true)) {
+            return;
+        }
         let st = *self;
         leptos::task::spawn_local(async move {
-            match crate::api::save_profile(st, &after).await {
-                Ok(saved) => {
-                    st.profile.set(Some(saved));
-                    st.persist_cache();
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    DISCIPLINE_SAVING.with(|s| s.set(false));
+                    DISCIPLINE_DIRTY.with(|d| d.set(false));
+                    DISCIPLINE_ROLLBACK.with(|rb| *rb.borrow_mut() = None);
                 }
-                Err(e) => {
-                    st.profile.set(Some(before));
-                    st.persist_cache();
-                    st.notify(e);
+            }
+            let _guard = Guard;
+            while DISCIPLINE_DIRTY.with(|d| d.replace(false)) {
+                let run_gen = crate::api::session_gen();
+                let Some(snapshot) = st.profile.get_untracked() else { break };
+                match crate::api::save_profile(st, &snapshot).await {
+                    Ok(saved) => {
+                        if crate::api::session_gen() != run_gen || st.session.get_untracked().is_none() {
+                            break;
+                        }
+                        DISCIPLINE_ROLLBACK.with(|rb| *rb.borrow_mut() = Some((run_gen, saved.clone())));
+                        if !DISCIPLINE_DIRTY.with(|d| d.get()) {
+                            st.profile.set(Some(saved));
+                            st.persist_cache();
+                        }
+                    }
+                    Err(e) => {
+                        if crate::api::session_gen() != run_gen || st.session.get_untracked().is_none() {
+                            break;
+                        }
+                        if !DISCIPLINE_DIRTY.with(|d| d.get()) {
+                            let prev = DISCIPLINE_ROLLBACK.with(|rb| rb.borrow().clone());
+                            if let Some((g, p)) = prev.filter(|(g, _)| *g == run_gen) {
+                                let _ = g;
+                                st.profile.set(Some(p));
+                                st.persist_cache();
+                            }
+                            st.notify(e);
+                            break;
+                        }
+                    }
                 }
             }
         });
@@ -258,9 +298,16 @@ impl AppState {
         let mut profile = self.profile.get_untracked().unwrap_or_default();
         change(&mut profile.discipline);
         discipline::validate(&profile.discipline)?;
+        struct PrefGuard(RwSignal<bool>);
+        impl Drop for PrefGuard {
+            fn drop(&mut self) {
+                self.0.try_set(false);
+            }
+        }
         self.preferences_saving.set(true);
+        let _guard = PrefGuard(self.preferences_saving);
         let result = crate::api::save_profile(self, &profile).await;
-        self.preferences_saving.set(false);
+        drop(_guard);
         let saved = result?;
         if account().as_deref() != Some(owner.as_str()) {
             return Err("account changed".into());
@@ -309,4 +356,10 @@ impl AppState {
 
 pub fn use_app() -> AppState {
     use_context::<AppState>().expect("AppState missing")
+}
+
+thread_local! {
+    static DISCIPLINE_SAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DISCIPLINE_DIRTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DISCIPLINE_ROLLBACK: std::cell::RefCell<Option<(u64, Profile)>> = const { std::cell::RefCell::new(None) };
 }

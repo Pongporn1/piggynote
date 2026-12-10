@@ -100,8 +100,8 @@ pub fn RecurringPage() -> impl IntoView {
                         v.sort_by_key(|r| (r.kind == Kind::Expense, r.day));
                     });
                     st.persist_cache();
-                    name.set(String::new());
-                    amount.set(String::new());
+                    name.try_set(String::new());
+                    amount.try_set(String::new());
                     // ถ้าวันนี้ตรงกับวันเงินเข้าพอดี ลงให้เลย
                     if api::sync_recurring(st).await.unwrap_or(0) > 0 {
                         api::reload(st).await;
@@ -110,7 +110,7 @@ pub fn RecurringPage() -> impl IntoView {
                 }
                 Err(e) => st.notify(e),
             }
-            saving.set(false);
+            saving.try_set(false);
         });
     };
 

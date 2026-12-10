@@ -72,12 +72,12 @@ pub fn LoansPage() -> impl IntoView {
             let dir_saved = loan.direction;
             match api::add_loan_full(st, &loan, for_item.then_some(what_txt.as_str())).await {
                 Ok(logged) => {
-                    view_sel.set(if dir_saved == LoanDir::Borrow { View::Borrow } else { View::Lend });
-                    person.set(String::new());
-                    amount.set(String::new());
-                    due.set(String::new());
-                    note.set(String::new());
-                    what.set(String::new());
+                    view_sel.try_set(if dir_saved == LoanDir::Borrow { View::Borrow } else { View::Lend });
+                    person.try_set(String::new());
+                    amount.try_set(String::new());
+                    due.try_set(String::new());
+                    note.try_set(String::new());
+                    what.try_set(String::new());
                     let l = st.lang.get_untracked();
                     st.notify(if logged {
                         tr(l, "จดแล้ว — จดเป็นรายจ่ายให้ด้วย ยอดเงินจะลดตอนคืนเขา", "Saved — also logged as spending; balance drops when you repay")
@@ -89,14 +89,15 @@ pub fn LoansPage() -> impl IntoView {
                 }
                 Err(e) => st.notify(e),
             }
-            saving.set(false);
+            saving.try_set(false);
         });
     };
 
     // บันทึกยอดคืนรวม (paid) — คืนครบแล้วปิดรายการ
     let save_paid = move |loan: Loan, paid: f64| {
-        let paid = paid.clamp(0.0, loan.amount);
-        let u = LoanUpdate { paid, settled: paid >= loan.amount - 0.005 };
+        let paid = piggy_core::cash::baht(piggy_core::cash::satang(paid.clamp(0.0, loan.amount)));
+        let settled = paid >= loan.amount - 0.005;
+        let u = LoanUpdate { paid: if settled { loan.amount } else { paid }, settled };
         spawn_local(async move {
             match api::update_loan(st, &loan.id, &u).await {
                 Ok(saved) => {
@@ -107,8 +108,8 @@ pub fn LoansPage() -> impl IntoView {
                         }
                     });
                     st.persist_cache();
-                    repay_id.set(None);
-                    repay_amt.set(String::new());
+                    repay_id.try_set(None);
+                    repay_amt.try_set(String::new());
                     let l = st.lang.get_untracked();
                     st.notify(if closed { tr(l, "คืนครบแล้ว ปิดรายการ", "Fully repaid — closed") } else { tr(l, "บันทึกการคืนแล้ว", "Repayment saved") });
                 }
