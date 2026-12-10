@@ -10,8 +10,9 @@ gloo-net = { version = "0.6", default-features = false, features = ["http", "jso
 gloo-storage = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
+futures-util = { version = "0.3", default-features = false }
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Location", "History", "Document", "Element", "HtmlElement", "HtmlAnchorElement", "Navigator", "Clipboard", "DomTokenList", "MediaQueryList", "File", "FileList", "Blob", "Url", "HtmlInputElement", "HtmlImageElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "EventTarget", "Event", "HtmlSelectElement", "ScrollToOptions", "ScrollBehavior", "TouchEvent", "TouchList", "Touch"] }
+web-sys = { version = "0.3", features = ["Window", "Location", "History", "Document", "Element", "HtmlElement", "HtmlAnchorElement", "Navigator", "Clipboard", "DomTokenList", "MediaQueryList", "File", "FileList", "Blob", "Url", "HtmlInputElement", "HtmlImageElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "EventTarget", "Event", "HtmlSelectElement", "ScrollToOptions", "ScrollBehavior", "TouchEvent", "TouchList", "Touch", "AbortController", "AbortSignal"] }
 console_error_panic_hook = "0.1"
 serde = { workspace = true }
 serde_json = { workspace = true }

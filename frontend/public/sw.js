@@ -38,7 +38,7 @@ self.addEventListener("fetch", (e) => {
           }
           return r;
         })
-        .catch(() => (isApp ? caches.match("/") : caches.match(req)))
+        .catch(() => (isApp ? caches.match("/") : caches.match(req)).then((r) => r || Response.error()))
     );
     return;
   }
@@ -48,17 +48,32 @@ self.addEventListener("fetch", (e) => {
   // ไฟล์ของแอป (wasm, css, ไอคอน) และฟอนต์: ใช้ของในเครื่องทันที แล้วแอบอัปเดตเบื้องหลัง
   const fonts = url.host === "fonts.googleapis.com" || url.host === "fonts.gstatic.com";
   if (url.origin !== location.origin && !fonts) return;
+  const isHashed = url.origin === location.origin && /-[0-9a-f]{8,}(?:_bg\.wasm|\.(?:js|css))$/.test(url.pathname);
   e.respondWith(
     caches.open(CACHE).then((c) =>
       c.match(req).then((hit) => {
+        if (hit && isHashed) return hit;
         const update = fetch(req)
           .then((r) => {
             const ct = r.headers.get("content-type") || "";
             const spaFallback = url.origin === location.origin && ct.includes("text/html");
-            if ((r.ok || r.type === "opaque") && !spaFallback) c.put(req, r.clone());
+            if ((r.ok || r.type === "opaque") && !spaFallback) {
+              c.put(req, r.clone());
+              if (isHashed) {
+                const ext = url.pathname.endsWith("_bg.wasm") ? "_bg.wasm" : url.pathname.slice(url.pathname.lastIndexOf("."));
+                c.keys().then((keys) =>
+                  keys.forEach((k) => {
+                    const p = new URL(k.url).pathname;
+                    if (p !== url.pathname && p.endsWith(ext) && /-[0-9a-f]{8,}(?:_bg\.wasm|\.(?:js|css))$/.test(p)) {
+                      c.delete(k);
+                    }
+                  })
+                );
+              }
+            }
             return r;
           })
-          .catch(() => hit);
+          .catch(() => hit || Response.error());
         return hit || update;
       })
     )

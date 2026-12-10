@@ -55,7 +55,7 @@ pub async fn scan(mut req: Request, ctx: RouteContext<()>) -> Result<Response> {
     let cats: Vec<&str> = category::list(Kind::Expense).iter().map(|c| c.id).collect();
     let prompt = format!(
         "You read Thai shop receipts and bank/QR/e-wallet transfer slips. Reply with ONLY one JSON object, no other text:\n\
-         {{\"merchant\": receiver/payee or shop name (for transfer slips, the RECIPIENT/TO name, not the sender) or null, \
+         {{\"merchant\": clean receiver/payee or shop name ONLY (for transfer slips, the RECIPIENT/TO name, NEVER the sender; omit bank names like ธนาคาร.../KBank/SCB, masked account/PromptPay numbers like xxx-x-x1234-x, and labels like ไปยัง/ผู้รับ/To:) or null, \
          \"total\": grand total paid or transferred as a number (the main amount, NOT the fee, NOT subtotal) or null, \
          \"date\": \"YYYY-MM-DD\" in the Gregorian calendar (convert Buddhist year 25xx by subtracting 543; 2-digit year like 69 means 2569 = 2026; Thai months ม.ค.=01 ก.พ.=02 มี.ค.=03 เม.ย.=04 พ.ค.=05 มิ.ย.=06 ก.ค.=07 ส.ค.=08 ก.ย.=09 ต.ค.=10 พ.ย.=11 ธ.ค.=12) or null, \
          \"category\": one of [{}], \

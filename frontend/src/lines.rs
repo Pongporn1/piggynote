@@ -72,13 +72,23 @@ fn stamp(st: AppState, l: Lang) -> String {
 /// คอยดูข้อมูล: จดรายการใหม่ / เปลี่ยนภาษา / ข้ามวัน / พลังทีมเปลี่ยนระดับ → ขอคำพูดชุดใหม่
 /// (ขอใหม่เฉพาะตอนสภาพเปลี่ยนจริง เช่น จากยังไม่จด → จดแล้ว จึงเพิ่มแค่ไม่กี่ครั้งต่อวัน)
 pub fn watch(st: AppState) {
+    let today = Memo::new(move |_| st.clock.get().today);
     Effect::new(move |_| {
         st.txs.track();
-        st.clock.track();
+        today.track();
         let l = st.lang.get();
         let want = stamp(st, l);
-        WANT.with(|w| w.set(want));
-        leptos::task::spawn_local(refresh(st));
+        let changed = WANT.with(|w| {
+            if w.get_untracked() == want {
+                false
+            } else {
+                w.set(want);
+                true
+            }
+        });
+        if changed {
+            leptos::task::spawn_local(refresh(st));
+        }
     });
 }
 
@@ -100,11 +110,18 @@ pub async fn refresh(st: AppState) {
     if BUSY.with(|b| b.replace(true)) {
         return;
     }
+    struct BusyGuard;
+    impl Drop for BusyGuard {
+        fn drop(&mut self) {
+            BUSY.with(|b| b.set(false));
+        }
+    }
+    let _guard = BusyGuard;
     refresh_inner(st).await;
-    BUSY.with(|b| b.set(false));
 }
 
 async fn refresh_inner(st: AppState) {
+    let gen = crate::api::session_gen();
     let l = st.lang.get_untracked();
     let want = stamp(st, l);
     if LINES.with(|s| s.with_untracked(|v| v.stamp == want)) {
@@ -126,12 +143,18 @@ async fn refresh_inner(st: AppState) {
     let lang = if l == Lang::Th { "th" } else { "en" };
     match crate::api::ai_lines(st, lang, &facts).await {
         Ok(lines) => {
+            if crate::api::session_gen() != gen || st.session.get_untracked().is_none() || st.lang.get_untracked() != l {
+                return;
+            }
             set_backoff((0.0, 0));
             let saved = Saved { stamp: want, lines };
             let _ = LocalStorage::set(KEY, &saved);
             LINES.with(|s| s.set(saved));
         }
         Err(_) => {
+            if crate::api::session_gen() != gen || st.session.get_untracked().is_none() {
+                return;
+            }
             let fails = BACKOFF.with(|b| b.get().1) + 1;
             set_backoff((js_sys::Date::now() + backoff_delay(fails), fails));
         }

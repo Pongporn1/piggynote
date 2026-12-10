@@ -3,6 +3,7 @@
 //! วิธีใช้: `tr(lang, "บันทึก", "Save")` — เขียนทั้งสองภาษาไว้ตรงที่ใช้เลย อ่านง่าย ไม่ต้องเปิดไฟล์แปลแยก
 
 use chrono::{Datelike, NaiveDate};
+use leptos::prelude::{ArcRwSignal, Get, Set};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -31,8 +32,8 @@ pub fn tr(l: Lang, th: &'static str, en: &'static str) -> &'static str {
 }
 
 thread_local! {
-    /// ซ่อนตัวเลขเงินอยู่ไหม (ตั้งจาก AppState::toggle_hide)
-    static HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// ซ่อนตัวเลขเงินอยู่ไหม (ตั้งจาก AppState::toggle_hide) — ใช้ ArcRwSignal เพื่ออัปเดตเฉพาะตัวเลขโดยไม่รีเมานต์ทั้งหน้า
+    static HIDDEN: ArcRwSignal<bool> = ArcRwSignal::new(false);
 }
 
 pub fn set_hidden(b: bool) {
@@ -66,8 +67,11 @@ pub fn money_big(v: f64) -> (String, f64) {
 
 /// แสดงตัวเลขจริงเสมอ (ใช้ในช่องกรอกตัวเลข)
 pub fn money_raw(v: f64) -> String {
-    let neg = v < 0.0;
+    if !v.is_finite() {
+        return "฿0".into();
+    }
     let cents = (v.abs() * 100.0).round() as i64;
+    let neg = v < 0.0 && cents > 0;
     let (whole, frac) = (cents / 100, cents % 100);
     // ใส่ลูกน้ำทุกสามหลักจากขวา
     let digits = whole.to_string();
@@ -86,6 +90,9 @@ pub fn money_raw(v: f64) -> String {
 pub fn short_num(v: f64) -> String {
     if is_hidden() {
         return "•".into();
+    }
+    if !v.is_finite() {
+        return "0".into();
     }
     if v >= 1000.0 {
         format!("{:.1}k", v / 1000.0).replace(".0k", "k")
@@ -173,5 +180,9 @@ mod tests {
         assert_eq!(money(0.0), "฿0");
         assert_eq!(short_num(1500.0), "1.5k");
         assert_eq!(short_num(2000.0), "2k");
+        assert_eq!(money_raw(-0.001), "฿0");
+        assert_eq!(money_raw(f64::NAN), "฿0");
+        assert_eq!(money_raw(f64::INFINITY), "฿0");
+        assert_eq!(short_num(f64::NAN), "0");
     }
 }

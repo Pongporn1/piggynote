@@ -11,8 +11,8 @@ pub fn baht(satang: i64) -> f64 { satang as f64 / 100.0 }
 /// Future entries are commitments, not cash already received or paid.
 pub fn balance_as_of(profile: &Profile, txs: &[Tx], loans: &[Loan], savings: f64, today: NaiveDate) -> f64 {
     let ledger: i64 = txs.iter().filter(|t| t.date <= today).map(|t| signed(t.kind, t.amount)).sum();
-    let loans: i64 = loans.iter().filter(|l| l.date <= today).map(|l| {
-        let a = satang(l.amount) - satang(l.paid);
+    let loans: i64 = loans.iter().filter(|l| !l.settled && l.date <= today).map(|l| {
+        let a = (satang(l.amount) - satang(l.paid)).max(0);
         if l.direction == LoanDir::Borrow { a } else { -a }
     }).sum();
     baht(satang(profile.start_balance) + ledger + loans - satang(savings))
@@ -73,8 +73,8 @@ impl Schedule {
         for p in planned.iter().filter(|p| p.date <= target) {
             *s.events.entry(p.date.max(today)).or_default() -= satang(p.amount);
         }
-        for l in loans.iter().filter(|l| l.date > today && l.date <= target) {
-            let a = satang(l.amount) - satang(l.paid);
+        for l in loans.iter().filter(|l| !l.settled && l.date > today && l.date <= target) {
+            let a = (satang(l.amount) - satang(l.paid)).max(0);
             s.add_flow(l.date, if l.direction == LoanDir::Borrow { a } else { -a });
         }
         for l in loans.iter().filter(|l| !l.settled && l.direction == LoanDir::Borrow) {
