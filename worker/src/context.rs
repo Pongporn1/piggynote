@@ -139,15 +139,17 @@ pub fn ledger_with_summary(d: &Data, today: NaiveDate, budget: usize) -> (String
     if txs.is_empty() {
         out.push_str("LEDGER: (no entries recorded yet)\n");
     } else {
-        let spent: f64 = txs.iter().filter(|t| t.kind != "income").map(|t| t.amount).sum();
-        let income: f64 = txs.iter().filter(|t| t.kind == "income").map(|t| t.amount).sum();
-        let first = txs.iter().map(|t| t.date).min().unwrap_or(today);
+        let upto_today: Vec<&Tx> = txs.iter().filter(|t| t.date <= today).collect();
+        let spent_c: i64 = upto_today.iter().filter(|t| t.kind != "income").map(|t| piggy_core::cash::satang(t.amount)).sum();
+        let income_c: i64 = upto_today.iter().filter(|t| t.kind == "income").map(|t| piggy_core::cash::satang(t.amount)).sum();
+        let first = upto_today.iter().map(|t| t.date).min().unwrap_or(today);
         out.push_str(&format!(
-            "ALL_TIME: entries={} first_entry={} total_spent={} total_income={}\n",
-            txs.len(),
+            "ALL_TIME (up to {}): entries={} first_entry={} total_spent={} total_income={}\n",
+            today,
+            upto_today.len(),
             first,
-            money(spent),
-            money(income)
+            money(piggy_core::cash::baht(spent_c)),
+            money(piggy_core::cash::baht(income_c))
         ));
         if budget > 0 {
             // รายการทีละบรรทัด (ใหม่ → เก่า) จนเต็มโควตา
@@ -264,7 +266,7 @@ pub fn ledger_with_summary(d: &Data, today: NaiveDate, budget: usize) -> (String
                 text(l, "person"),
                 money(amount),
                 money(paid),
-                money(amount - paid),
+                money((amount - paid).max(0.0)),
                 text(l, "date"),
                 if text(l, "due_date").is_empty() { "-".into() } else { text(l, "due_date") },
                 text(l, "note")
@@ -288,6 +290,40 @@ pub fn ledger_with_summary(d: &Data, today: NaiveDate, budget: usize) -> (String
         if !bits.is_empty() {
             out.push_str(&format!("SETTINGS: {}\n", bits.join(" ")));
         }
+        // คำนวณยอดเงินในมือ ณ วันนี้ให้ตรงกับหน้าแรกของแอป (cash::balance_as_of) เพื่อไม่ให้ AI บวกลบเองแล้วพลาด
+        let start_c = piggy_core::cash::satang(num(p.get("start_balance").unwrap_or(&Value::Null)));
+        let ledger_c: i64 = txs
+            .iter()
+            .filter(|t| t.date <= today)
+            .map(|t| if t.kind == "income" { piggy_core::cash::satang(t.amount) } else { -piggy_core::cash::satang(t.amount) })
+            .sum();
+        let loans_c: i64 = d
+            .loans
+            .iter()
+            .filter(|l| {
+                !l.get("settled").and_then(Value::as_bool).unwrap_or(false)
+                    && NaiveDate::parse_from_str(&text(l, "date"), "%Y-%m-%d").is_ok_and(|dt| dt <= today)
+            })
+            .map(|l| {
+                let a = (piggy_core::cash::satang(num(l.get("amount").unwrap_or(&Value::Null)))
+                    - piggy_core::cash::satang(num(l.get("paid").unwrap_or(&Value::Null))))
+                .max(0);
+                if text(l, "direction") == "borrow" { a } else { -a }
+            })
+            .sum();
+        let savings_c: i64 = p
+            .pointer("/discipline/goals")
+            .and_then(Value::as_array)
+            .map(|gs| gs.iter().map(|g| piggy_core::cash::satang(num(g.get("saved").unwrap_or(&Value::Null)))).sum())
+            .unwrap_or(0);
+        let bal_line = format!(
+            "CURRENT_BALANCE_NOW (as of {}, matches app home screen): cash_on_hand={} in_savings={}\n",
+            today,
+            money(piggy_core::cash::baht(start_c + ledger_c + loans_c - savings_c)),
+            money(piggy_core::cash::baht(savings_c))
+        );
+        out.push_str(&bal_line);
+        summary.push_str(&bal_line);
         if let Some(disc) = p.get("discipline").filter(|v| v.is_object()) {
             if let Some(goals) = disc.get("goals").and_then(Value::as_array).filter(|v| !v.is_empty()) {
                 let mut block = String::from("SAVINGS_GOALS:\n");
@@ -529,7 +565,7 @@ pub async fn read_image(ai: &Ai, model: &str, image: &str, today: NaiveDate, use
     let who = if user_name.is_empty() { String::new() } else { format!(" User: \"{user_name}\".") };
     let prompt = format!(
         "Read ONE Thai slip/receipt/price-tag image.{who} Reply with ONLY one JSON object, no markdown:\n\
-         {{\"doc\":\"transfer_slip|payment_slip|topup_slip|receipt|price_tag|other\",\"amount\":number|null,\"date\":\"YYYY-MM-DD\"|null,\"time\":\"HH:MM\"|null,\"from\":\"sender\"|null,\"to\":\"receiver/shop\"|null,\"ref\":\"ref\"|null,\"direction\":\"out|in|unknown\",\"summary\":\"one short Thai line\"}}\n\
+         {{\"doc\":\"transfer_slip|payment_slip|topup_slip|receipt|price_tag|other\",\"amount\":number|null,\"date\":\"YYYY-MM-DD\"|null,\"time\":\"HH:MM\"|null,\"from\":\"sender name only (no bank/account no.)\"|null,\"to\":\"receiver/shop name only (no bank/account no.)\"|null,\"ref\":\"ref\"|null,\"direction\":\"out|in|unknown\",\"summary\":\"one short Thai line\"}}\n\
          RULES: amount = main paid/transferred amount (NOT fee, NOT 0.00). \
          Dates: convert Buddhist 25xx -> -543; 2-digit 69 -> 2026; ม.ค.=01..ธ.ค.=12; today={today}. \
          direction=\"out\" for payments/transfers/topups/receipts/price tags; \"in\" ONLY if clearly received money (รับเงิน/เงินเข้า or receiver is user). Use null if unreadable."
@@ -608,8 +644,8 @@ pub fn payee_pick(profile: &Value, txs: &[Tx], slip: &Slip) -> Option<piggy_core
     if links.is_empty() {
         return None;
     }
-    let entries = txs.iter().map(|t| piggy_core::payee::Entry { id: &t.id, income: t.kind == "income", note: &t.note, category: &t.category, date: t.date });
-    piggy_core::payee::pick(&links, party, slip.direction == "in", entries)
+    let entries = txs.iter().map(|t| piggy_core::payee::Entry { id: &t.id, income: t.kind == "income", note: &t.note, category: &t.category, date: t.date, amount: t.amount });
+    piggy_core::payee::pick_with_amount(&links, party, slip.direction == "in", slip.amount, entries)
 }
 
 /// เทียบรูปกับสมุดบัญชีด้วยโค้ด (แม่นกว่าให้ AI กวาดตาเอง)
@@ -964,5 +1000,27 @@ mod read_safety_tests {
         assert!(parse_rows(401, "{}").is_err());
         assert!(parse_rows(200, "{bad json").is_err());
         assert!(parse_rows(200, "null").is_err());
+    }
+
+    #[test]
+    fn ledger_emits_exact_current_balance_and_excludes_future_from_all_time() {
+        let data = data_from_json(&serde_json::json!({
+            "profile": {
+                "start_balance": 1000,
+                "discipline": { "goals": [{ "id": "g1", "name": "Trip", "target": 500, "saved": 200 }] }
+            },
+            "txs": [
+                { "id": "t1", "kind": "expense", "amount": 150, "category": "food", "date": "2026-11-10" },
+                { "id": "t2", "kind": "expense", "amount": 900, "category": "shopping", "date": "2026-11-25" }
+            ],
+            "loans": [
+                { "id": "l1", "direction": "borrow", "person": "A", "amount": 100, "paid": 120, "date": "2026-11-05", "settled": false }
+            ]
+        }));
+        let (out, summary) = ledger_with_summary(&data, NaiveDate::from_ymd_opt(2026, 11, 15).unwrap(), 4000);
+        assert!(out.contains("total_spent=150"), "{out}");
+        assert!(out.contains("CURRENT_BALANCE_NOW (as of 2026-11-15, matches app home screen): cash_on_hand=650 in_savings=200"), "{out}");
+        assert!(summary.contains("cash_on_hand=650"), "{summary}");
+        assert!(out.contains("left=0"), "{out}");
     }
 }
