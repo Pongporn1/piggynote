@@ -67,7 +67,7 @@ pub fn TxRow(tx: Tx, #[prop(optional)] show_date: bool) -> impl IntoView {
                     if show_date { format!("{} · {}", cat_name(l, c), i18n::date_short(l, d)) } else { cat_name(l, c).to_string() }
                 }}</small>
             </span>
-            <span class="amt" class:income=income>{signed_money(&tx)}</span>
+            <span class="amt" class:income=income>{move || signed_money(&tx)}</span>
         </button>
     }
 }
@@ -90,7 +90,7 @@ pub fn tx_detail(st: AppState, l: Lang, tx: Tx) -> impl IntoView {
                     st.notify(tr(st.lang.get_untracked(), "ลบแล้ว", "Deleted"));
                 }
                 Err(e) => {
-                    deleting.set(false);
+                    deleting.try_set(false);
                     st.notify(e);
                 }
             }
@@ -318,8 +318,8 @@ pub fn snapshot(st: AppState) -> Snapshot {
         let goal_depends_on_income = schedule.has_future_inflows() && goal_budget.is_some_and(|p| {
             p.per_day > 0.0 && schedule.clone().without_future_income().assess(p.per_day.floor(), spent_today).first_gap.is_some()
         });
-        // งบจากวันเป้าหมาย ปัดลงเป็นบาทเต็ม (ปลอดภัยกว่า และไม่ดูแม่นเกินจริง)
-        let today_budget = profile.daily_budget.or_else(|| goal_budget.map(|p| p.per_day.floor()));
+        // งบจากวันเป้าหมาย: หลายวันปัดลงเป็นบาทเต็ม (ปลอดภัยกว่า), วันสุดท้ายใช้ยอดจริงถึงสตางค์ให้ตรงกับแถวเป้าหมาย
+        let today_budget = profile.daily_budget.or_else(|| goal_budget.map(|p| if p.days <= 1 { p.per_day } else { p.per_day.floor() }));
         // โค้ชหมู: ถ้าแนวโน้มจะไม่พอ วางแผนเป็นขั้นๆ ว่าควรทำอะไร (ใช้จังหวะการใช้เงินจากสมองถ้ามี)
         let owed_to_me: f64 = loans.iter().filter(|l| !l.settled && l.direction == piggy_core::LoanDir::Lend).map(|l| l.outstanding()).sum();
         // ลำดับขั้นของแผน: ลองแบบที่ผู้ใช้เคยทำได้จริงก่อน (ดู smart.rs)
@@ -452,7 +452,7 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
                 }
                 Err(e) => st.notify(e),
             }
-            saving.set(false);
+            saving.try_set(false);
         });
     };
     let budget_btn = (budget >= 1.0 && !already).then(|| {
@@ -591,7 +591,7 @@ pub fn payday_modal(st: AppState, l: Lang, s: piggy_core::payday::Split) -> impl
                     });
                 }
                 Err(e) => {
-                    saving.set(false);
+                    saving.try_set(false);
                     st.notify(e);
                 }
             }
@@ -661,7 +661,7 @@ pub fn goal_reached_modal(st: AppState, l: Lang, reached: NaiveDate) -> impl Int
                     });
                 }
                 Err(e) => {
-                    saving.set(false);
+                    saving.try_set(false);
                     st.notify(e);
                 }
             }
@@ -682,7 +682,7 @@ pub fn goal_reached_modal(st: AppState, l: Lang, reached: NaiveDate) -> impl Int
                     st.notify(tr(l, "ล้างวันเป้าหมายแล้ว", "Goal date cleared"));
                 }
                 Err(e) => {
-                    saving.set(false);
+                    saving.try_set(false);
                     st.notify(e);
                 }
             }
