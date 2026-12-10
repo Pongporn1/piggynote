@@ -114,26 +114,11 @@ pub fn coach_order(txs: &[Tx], today: NaiveDate) -> Option<[StepKind; 3]> {
 
 /// กด/ยกเลิก "วันนี้ไม่ได้ใช้เงิน" — อัปเดตทันที แล้วบันทึกลงโปรไฟล์ (ไม่สำเร็จ = ย้อนกลับ)
 pub fn set_no_spend(st: AppState, day: NaiveDate, on: bool) {
-    let Some(before) = st.profile.get_untracked() else { return };
-    let mut p = before.clone();
-    p.discipline.toggle_no_spend(day, on);
-    st.profile.set(Some(p.clone()));
-    spawn_local(async move {
-        let l = st.lang.get_untracked();
-        match api::save_profile(st, &p).await {
-            Ok(saved) => {
-                st.profile.set(Some(saved));
-                st.persist_cache();
-                if on {
-                    st.notify(tr(l, "รับทราบ! สมองจะนับวันนั้นเป็นวันไม่ใช้เงิน", "Got it — counted as a no-spend day"));
-                }
-            }
-            Err(e) => {
-                st.profile.set(Some(before));
-                st.notify(e);
-            }
-        }
-    });
+    let l = st.lang.get_untracked();
+    st.update_discipline(move |d| d.toggle_no_spend(day, on));
+    if on {
+        st.notify(tr(l, "รับทราบ! สมองจะนับวันนั้นเป็นวันไม่ใช้เงิน", "Got it — counted as a no-spend day"));
+    }
 }
 
 fn asked() -> Vec<NaiveDate> {
@@ -342,28 +327,17 @@ pub fn run_autos(st: AppState) {
     });
 }
 
-/// บันทึกโปรไฟล์ (เปลี่ยนในเครื่องก่อน ไม่สำเร็จ = ย้อนกลับ)
+/// บันทึกโปรไฟล์ผ่านคิว `update_discipline` (เรียงลำดับกัน race condition + ย้อนกลับถ้าพัง)
 pub(crate) fn save_profile_change(st: AppState, change: impl FnOnce(&mut piggy_core::Profile), ok: &'static str, ok_en: &'static str) {
-    let Some(before) = st.profile.get_untracked() else { return };
-    let mut p = before.clone();
-    change(&mut p);
-    st.profile.set(Some(p.clone()));
-    spawn_local(async move {
-        let l = st.lang.get_untracked();
-        match api::save_profile(st, &p).await {
-            Ok(saved) => {
-                st.profile.set(Some(saved));
-                st.persist_cache();
-                if !ok.is_empty() {
-                    st.notify(tr(l, ok, ok_en));
-                }
-            }
-            Err(e) => {
-                st.profile.set(Some(before));
-                st.notify(e);
-            }
-        }
+    let l = st.lang.get_untracked();
+    st.update_discipline(move |d| {
+        let mut p = piggy_core::Profile { discipline: std::mem::take(d), ..Default::default() };
+        change(&mut p);
+        *d = p.discipline;
     });
+    if !ok.is_empty() {
+        st.notify(tr(l, ok, ok_en));
+    }
 }
 
 /// การ์ด "วันนี้" บนหน้าแรก — โชว์อย่างเดียวตามลำดับความสำคัญ:
@@ -399,7 +373,7 @@ fn today_helper(st: AppState, l: Lang, clock: &piggy_core::brain::Clock, tick: R
                                 Lang::En => format!("Logged {} {}", h.note, i18n::money(h.amount)),
                             }),
                             Err(e) => {
-                                busy.set(false);
+                                busy.try_set(false);
                                 st.notify(e);
                             }
                         }
@@ -444,7 +418,7 @@ fn today_helper(st: AppState, l: Lang, clock: &piggy_core::brain::Clock, tick: R
                             st.txs.update(|v| v.retain(|t| t.id != id));
                             st.persist_cache();
                             day_push(ANSWERED, today, key);
-                            tick.update(|t| *t += 1);
+                            tick.try_update(|t| *t += 1);
                             st.notify(tr(st.lang.get_untracked(), "ลบออกแล้ว วันนี้ไม่ได้ซื้อ", "Removed — not bought today"));
                         }
                         Err(e) => st.notify(e),
@@ -520,8 +494,8 @@ fn today_helper(st: AppState, l: Lang, clock: &piggy_core::brain::Clock, tick: R
 
 // ───────────────────────── 6) จำชื่อผู้รับบนสลิป ─────────────────────────
 
-/// หาชื่อ (และหมวด) ที่ผู้ใช้ชอบตั้งให้ผู้รับบนสลิปนี้จากประวัติในโปรไฟล์
-pub fn pick_payee(st: AppState, raw_payee: &str, income: bool) -> Option<piggy_core::payee::Pick> {
+/// หาชื่อ (และหมวด) ที่ผู้ใช้ชอบตั้งให้ผู้รับบนสลิปนี้จากประวัติในโปรไฟล์ (ใช้ยอดเงินช่วยแยกกรณีผู้รับคนเดียวกันแต่จ่ายหลายอย่าง)
+pub fn pick_payee(st: AppState, raw_payee: &str, income: bool, amount: Option<f64>) -> Option<piggy_core::payee::Pick> {
     let links = st.profile.with_untracked(|p| p.as_ref().map(|p| p.discipline.payees.clone()).unwrap_or_default());
     if links.is_empty() {
         return None;
@@ -533,7 +507,8 @@ pub fn pick_payee(st: AppState, raw_payee: &str, income: bool) -> Option<piggy_c
             note: t.note.as_deref().unwrap_or(""),
             category: &t.category,
             date: t.date,
+            amount: t.amount,
         });
-        piggy_core::payee::pick(&links, raw_payee, income, entries)
+        piggy_core::payee::pick_with_amount(&links, raw_payee, income, amount, entries)
     })
 }

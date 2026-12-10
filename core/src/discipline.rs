@@ -313,11 +313,11 @@ pub fn validate(d: &Discipline) -> Result<(), &'static str> {
 
 /// รายจ่ายรายวัน (ไม่นับรายจ่ายประจำที่ลงอัตโนมัติ — จ่ายค่าหอไม่ควรทำให้สตรีคขาด)
 fn spent_by_day(txs: &[Tx]) -> HashMap<NaiveDate, f64> {
-    let mut m = HashMap::new();
+    let mut m: HashMap<NaiveDate, i64> = HashMap::new();
     for t in txs.iter().filter(|t| t.kind == Kind::Expense && !t.is_auto()) {
-        *m.entry(t.date).or_default() += t.amount;
+        *m.entry(t.date).or_default() += crate::cash::satang(t.amount);
     }
-    m
+    m.into_iter().map(|(d, c)| (d, crate::cash::baht(c))).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -418,15 +418,16 @@ pub struct CategoryStatus {
 
 /// เดือนนี้ใช้ไปแต่ละหมวดเท่าไหร่ เทียบกับงบ (เรียงจากหมวดที่น่าห่วงก่อน)
 pub fn category_status(limits: &BTreeMap<String, f64>, txs: &[Tx], today: NaiveDate) -> Vec<CategoryStatus> {
-    let mut spent: HashMap<&str, f64> = HashMap::new();
+    let mut spent: HashMap<&str, i64> = HashMap::new();
     for t in month_expenses(txs, month_start(today), today) {
-        *spent.entry(t.category.as_str()).or_default() += t.amount;
+        *spent.entry(t.category.as_str()).or_default() += crate::cash::satang(t.amount);
     }
     let mut v: Vec<CategoryStatus> = limits
         .iter()
+        .filter(|(_, lim)| lim.is_finite() && **lim > 0.0)
         .map(|(c, lim)| {
-            let s = spent.get(c.as_str()).copied().unwrap_or(0.0);
-            let level = if s > lim + 0.005 { Level::Over } else if s >= lim * 0.8 { Level::Near } else { Level::Ok };
+            let s = crate::cash::baht(spent.get(c.as_str()).copied().unwrap_or(0));
+            let level = if s > lim + 0.005 { Level::Over } else if s + 0.005 >= lim * 0.8 { Level::Near } else { Level::Ok };
             CategoryStatus { category: c.clone(), limit: *lim, spent: s, level }
         })
         .collect();
@@ -439,14 +440,15 @@ fn month_expenses(txs: &[Tx], month: NaiveDate, today: NaiveDate) -> impl Iterat
 }
 
 pub fn monthly_spent(txs: &[Tx], month: NaiveDate, today: NaiveDate) -> f64 {
-    month_expenses(txs, month_start(month), today).map(|t| t.amount).sum()
+    let total: i64 = month_expenses(txs, month_start(month), today).map(|t| crate::cash::satang(t.amount)).sum();
+    crate::cash::baht(total)
 }
 
 /// หลังจดรายจ่าย: หมวดนี้เพิ่งข้ามเส้น 80% หรือ 100% ไหม (คืนระดับใหม่ถ้าข้าม)
 pub fn crossed(limit: f64, before: f64, after: f64) -> Option<Level> {
     if before <= limit + 0.005 && after > limit + 0.005 {
         Some(Level::Over)
-    } else if before < limit * 0.8 && after >= limit * 0.8 && after <= limit + 0.005 {
+    } else if before + 0.005 < limit * 0.8 && after + 0.005 >= limit * 0.8 && after <= limit + 0.005 {
         Some(Level::Near)
     } else {
         None
@@ -492,11 +494,12 @@ pub fn challenge_progress(c: &Challenge, txs: &[Tx], today: NaiveDate, daily_lim
         ChallengeKind::CategoryCap | ChallengeKind::NoShopping => {
             let cat = if c.kind == ChallengeKind::NoShopping { "shopping" } else { c.category.as_deref().unwrap_or("other") };
             let cap = if c.kind == ChallengeKind::NoShopping { 0.0 } else { c.target };
-            let spent: f64 = txs
+            let spent_c: i64 = txs
                 .iter()
-                .filter(|t| t.kind == Kind::Expense && t.category == cat && t.date >= c.week && t.date <= last)
-                .map(|t| t.amount)
+                .filter(|t| t.kind == Kind::Expense && !t.is_auto() && t.category == cat && t.date >= c.week && t.date <= last)
+                .map(|t| crate::cash::satang(t.amount))
                 .sum();
+            let spent = crate::cash::baht(spent_c);
             let won = if spent > cap + 0.005 { Some(false) } else if finished { Some(true) } else { None };
             Progress { value: spent, target: cap, won, finished, days_left }
         }
@@ -513,7 +516,7 @@ pub fn challenge_progress(c: &Challenge, txs: &[Tx], today: NaiveDate, daily_lim
 
 /// เงินที่แบ่งไปไว้ในกระปุกออมทั้งหมด (หักออกจากเงินในมือ)
 pub fn savings_total(d: &Discipline) -> f64 {
-    d.goals.iter().map(|g| g.saved).sum()
+    crate::cash::baht(d.goals.iter().map(|g| crate::cash::satang(g.saved)).sum())
 }
 
 /// ต้องออมวันละเท่าไหร่ถึงจะทันวันที่ตั้งไว้ (None ถ้าไม่มีกำหนด/ครบแล้ว)
@@ -534,7 +537,7 @@ pub fn wish_ready(w: &Wish, now_ms: f64) -> bool {
 
 /// เงินที่ประหยัดได้จากการตัดสินใจไม่ซื้อ
 pub fn wish_saved(d: &Discipline) -> f64 {
-    d.wishlist.iter().filter(|w| w.status == WishStatus::Skipped).map(|w| w.price).sum()
+    crate::cash::baht(d.wishlist.iter().filter(|w| w.status == WishStatus::Skipped).map(|w| crate::cash::satang(w.price)).sum())
 }
 
 #[cfg(test)]
@@ -690,5 +693,29 @@ mod tests {
         for bad in ["pirate", "", "GenZ", "villain"] {
             assert!(validate(&Discipline { cat_persona: Some(bad.into()), ..Default::default() }).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn category_status_and_challenges_handle_satang_zero_limit_and_auto_bills() {
+        let today = d("2026-11-13");
+        let mut lim = BTreeMap::new();
+        lim.insert("drink".to_string(), 300.0);
+        lim.insert("bad".to_string(), 0.0);
+        // 3 * 80.0 via decimals that could drift in f64
+        let txs = vec![
+            exp("2026-11-01", 79.90, "drink"),
+            exp("2026-11-02", 80.05, "drink"),
+            exp("2026-11-03", 80.05, "drink"),
+            Tx { source_key: Some("rec:1:2026-11".into()), ..exp("2026-11-10", 500.0, "shopping") },
+        ];
+        let s = category_status(&lim, &txs, today);
+        assert_eq!(s.len(), 1); // zero-limit ignored
+        assert_eq!(s[0].spent, 240.0);
+        assert_eq!(s[0].level, Level::Near);
+        // Auto-logged recurring bill does not fail NoShopping challenge
+        let c = Challenge { kind: ChallengeKind::NoShopping, week: d("2026-11-09"), target: 0.0, category: None };
+        let p = challenge_progress(&c, &txs, today, 200.0);
+        assert_eq!(p.value, 0.0);
+        assert_ne!(p.won, Some(false));
     }
 }
