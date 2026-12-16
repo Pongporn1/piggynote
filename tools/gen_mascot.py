@@ -1,4 +1,6 @@
 # สร้าง SVG + CSS ของแอนิเมชันน้องหมู (วนรอบละ 10 วินาที)
+# NOTE: SVG ใน frontend/src/mascot.rs ต้องมีช่อง {BACK}, {HEAD}, และ {FRONT} ครบทั้ง 3 จุด
+# สำหรับ piggy_frontend::skin::dress และ skin::tests::every_skin_fits_every_member
 INK="#3b3355"; PINK="#ffc2d1"; DPINK="#f5a6bd"; SNOUT="#ffb1c5"; BLUSH="#ff8fae"; GOLD="#ffe59a"
 B=[18,36,54]      # จังหวะ "งับ" ขนม 3 ชิ้น (% ของรอบ)
 C=[72,80,88]      # จังหวะเหรียญลงกระปุก 3 เหรียญ

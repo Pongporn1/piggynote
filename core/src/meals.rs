@@ -85,7 +85,10 @@ pub fn one_day(q: &str) -> bool {
     let q = normalized(q);
     if has(&q, &["สองวัน", "สามวัน", "สี่วัน", "ห้าวัน", "หลายวัน", "สัปดาห์", "เดือน", "week", "month", " days", "วันครึ่ง"]) { return false; }
     let mut numbers = numeric_tokens(&q);
-    numbers.all(|(_, n, tail)| (!tail.starts_with("วัน") && !tail.starts_with("day")) || n.parse::<f64>().ok() == Some(1.0))
+    numbers.all(|(_, n, tail)| {
+        let is_day_unit = (tail.starts_with("วัน") && !tail.starts_with("วันนี้")) || tail.starts_with("day");
+        !is_day_unit || n.parse::<f64>().ok() == Some(1.0)
+    })
 }
 
 pub fn one_person(q: &str) -> bool {
@@ -301,6 +304,8 @@ mod tests {
     }
     #[test] fn explicit_limits_and_dietary_restrictions() {
         assert!(restrictions("แพ้ไข่ ไม่กินหมู"));
+        assert!(one_day("งบ 100 วันนี้กินอะไรดี"));
+        assert!(!one_day("งบ 100 2 วัน"));
         assert!(!one_day("จัดอาหาร 100 บาท 2 วัน"));
         assert!(!one_day("จัดอาหาร 100 บาท 14 วัน"));
         assert!(!one_day("food plan 100 baht for 1.5 days"));

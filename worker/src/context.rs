@@ -48,9 +48,15 @@ fn text(v: &Value, key: &str) -> String {
     v.get(key).and_then(|x| x.as_str()).unwrap_or("").trim().to_string()
 }
 
-/// created_at (UTC) → เวลาไทย HH:MM
+/// created_at (RFC3339 / UTC) → เวลาไทย HH:MM
 fn bangkok_time(created_at: &str) -> String {
-    let head: String = created_at.chars().take(19).collect();
+    let raw = created_at.trim();
+    if let Some(tz) = chrono::FixedOffset::east_opt(7 * 3600) {
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+            return dt.with_timezone(&tz).format("%H:%M").to_string();
+        }
+    }
+    let head: String = raw.chars().take(19).collect();
     NaiveDateTime::parse_from_str(&head, "%Y-%m-%dT%H:%M:%S")
         .map(|t| (t + Duration::hours(7)).format("%H:%M").to_string())
         .unwrap_or_default()
@@ -71,9 +77,21 @@ async fn rows(supa: &Supa, token: &str, path: &str) -> Result<Vec<Value>> {
 /// Never treat a failed database read as an empty ledger.
 pub async fn gather(supa: &Supa, token: &str) -> Result<Data> {
     let (t, r, l, p, b) = futures_util::try_join!(
-        rows(supa, token, "transactions?select=id,kind,amount,category,note,date,created_at,source_key&order=date.desc,created_at.desc&limit=5000"),
-        rows(supa, token, "recurring_incomes?select=id,name,amount,day,category,kind,active&active=eq.true"),
-        rows(supa, token, "loans?select=id,direction,person,amount,paid,date,due_date,note&settled=eq.false"),
+        supa.rest_paginated::<Value>(
+            "transactions?select=id,kind,amount,category,note,date,created_at,source_key&order=date.desc,created_at.desc,id.desc",
+            token,
+            5,
+        ),
+        supa.rest_paginated::<Value>(
+            "recurring_incomes?select=id,name,amount,day,category,kind,active&active=eq.true&order=id.asc",
+            token,
+            2,
+        ),
+        supa.rest_paginated::<Value>(
+            "loans?select=id,direction,person,amount,paid,date,due_date,note&settled=eq.false&order=id.asc",
+            token,
+            2,
+        ),
         rows(supa, token, "profiles?select=start_balance,goal_date,daily_budget,nickname,discipline&limit=1"),
         rows(supa, token, "brain_weeks?select=week_start,through,ai_text&order=week_start.desc&limit=2"),
     )?;
@@ -175,7 +193,8 @@ pub fn ledger_with_summary(d: &Data, today: NaiveDate, budget: usize) -> (String
             }
             // ที่เหลือ (เก่ากว่า) → สรุปรายเดือน
             if i < txs.len() {
-                let mut months: BTreeMap<(i32, u32), (f64, f64, usize, BTreeMap<String, f64>)> = BTreeMap::new();
+                type MonthTotals = (f64, f64, usize, BTreeMap<String, f64>);
+                let mut months: BTreeMap<(i32, u32), MonthTotals> = BTreeMap::new();
                 for t in &txs[i..] {
                     let m = months.entry((t.date.year(), t.date.month())).or_default();
                     m.2 += 1;
@@ -439,6 +458,23 @@ pub fn ledger_with_summary(d: &Data, today: NaiveDate, budget: usize) -> (String
                     out.push_str(&format!("NO_SPEND_DAYS_THIS_MONTH: {cnt}\n"));
                 }
             }
+            if let Some(mems) = disc.get("memories").and_then(Value::as_array).filter(|v| !v.is_empty()) {
+                let mut block = String::from("USER_FINANCIAL_MEMORY (long-term rules & goals — always respect these):\n");
+                for m in mems.iter().take(20) {
+                    let txt = text(m, "text");
+                    if !txt.is_empty() {
+                        let k = text(m, "kind");
+                        block.push_str(&format!(
+                            "- [{}] ({}) {}\n",
+                            short(&text(m, "id")),
+                            if k.is_empty() { "preference" } else { &k },
+                            txt
+                        ));
+                    }
+                }
+                out.push_str(&block);
+                summary.push_str(&block);
+            }
         }
     }
     let rec_names: Vec<String> = active_rec.iter().map(|r| text(r, "name")).filter(|n| !n.is_empty()).collect();
@@ -510,6 +546,7 @@ pub struct Slip {
     pub time: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
+    pub memo: Option<String>,
     pub reference: Option<String>,
     pub direction: String,
     pub summary: String,
@@ -554,6 +591,7 @@ pub fn parse_slip(raw: &str) -> Option<Slip> {
         time: opt_str(&v, "time"),
         from: opt_str(&v, "from"),
         to: opt_str(&v, "to"),
+        memo: opt_str(&v, "memo"),
         reference: opt_str(&v, "ref"),
         direction,
         summary: opt_str(&v, "summary").unwrap_or_default(),
@@ -565,7 +603,7 @@ pub async fn read_image(ai: &Ai, model: &str, image: &str, today: NaiveDate, use
     let who = if user_name.is_empty() { String::new() } else { format!(" User: \"{user_name}\".") };
     let prompt = format!(
         "Read ONE Thai slip/receipt/price-tag image.{who} Reply with ONLY one JSON object, no markdown:\n\
-         {{\"doc\":\"transfer_slip|payment_slip|topup_slip|receipt|price_tag|other\",\"amount\":number|null,\"date\":\"YYYY-MM-DD\"|null,\"time\":\"HH:MM\"|null,\"from\":\"sender name only (no bank/account no.)\"|null,\"to\":\"receiver/shop name only (no bank/account no.)\"|null,\"ref\":\"ref\"|null,\"direction\":\"out|in|unknown\",\"summary\":\"one short Thai line\"}}\n\
+         {{\"doc\":\"transfer_slip|payment_slip|topup_slip|receipt|price_tag|other\",\"amount\":number|null,\"date\":\"YYYY-MM-DD\"|null,\"time\":\"HH:MM\"|null,\"from\":\"sender name only (no bank/account no.)\"|null,\"to\":\"receiver/shop name only (no bank/account no.)\"|null,\"memo\":\"short transfer note/memo if printed\"|null,\"ref\":\"ref\"|null,\"direction\":\"out|in|unknown\",\"summary\":\"one short Thai line\"}}\n\
          RULES: amount = main paid/transferred amount (NOT fee, NOT 0.00). \
          Dates: convert Buddhist 25xx -> -543; 2-digit 69 -> 2026; ม.ค.=01..ธ.ค.=12; today={today}. \
          direction=\"out\" for payments/transfers/topups/receipts/price tags; \"in\" ONLY if clearly received money (รับเงิน/เงินเข้า or receiver is user). Use null if unreadable."
@@ -575,10 +613,10 @@ pub async fn read_image(ai: &Ai, model: &str, image: &str, today: NaiveDate, use
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": image}}
         ]}],
-        "max_tokens": 220,
+        "max_tokens": 240,
         "temperature": 0.0
     });
-    let out: Value = match crate::usage::run(&ai, model, input).await {
+    let out: Value = match crate::usage::run(ai, model, input).await {
         Ok(v) => v,
         Err(e) => {
             console_error!("slip read: {e}");
@@ -657,13 +695,14 @@ pub fn slip_check(s: &Slip, txs: &[Tx], today: NaiveDate) -> Check {
     let s = &slip;
     let kind: &'static str = if s.direction == "in" { "income" } else { "expense" };
     let mut text = format!(
-        "IMAGE_READ: doc={} amount={} date={} time={} from={} to={} ref={} direction={} | {}\n",
+        "IMAGE_READ: doc={} amount={} date={} time={} from={} to={} memo={} ref={} direction={} | {}\n",
         s.doc,
         s.amount.map(money).unwrap_or_else(|| "unreadable".into()),
         s.date.map(|d| d.to_string()).unwrap_or_else(|| "unknown".into()),
         s.time.clone().unwrap_or_else(|| "-".into()),
         s.from.clone().unwrap_or_else(|| "-".into()),
         s.to.clone().unwrap_or_else(|| "-".into()),
+        s.memo.clone().unwrap_or_else(|| "-".into()),
         s.reference.clone().unwrap_or_else(|| "-".into()),
         s.direction,
         s.summary
@@ -728,6 +767,7 @@ pub fn core_txs(txs: &[Tx]) -> Vec<piggy_core::Tx> {
 /// 1) ถามถึงช่วงเวลา (เมื่อวาน / อาทิตย์นี้ / เดือนที่แล้ว / วันที่ 9) → ยอดของช่วงนั้นแบบเป๊ะ (รวมสินค้ายอดฮิตและรายการแพงสุด)
 /// 2) ถามว่า "จดไปยัง" / สั่ง "จด X บาท" → หาในสมุดว่ามีรายการนี้แล้วไหม (ตรวจครบทุกรายการ)
 /// 3) สั่งตั้งรายการประจำ → ตรวจว่ามีรายการประจำคล้ายกันอยู่แล้วไหม
+///
 /// คืน (ข้อความให้ AI, ยอดที่ "จดแล้ว" ซึ่งห้ามเสนอจดซ้ำ)
 pub fn text_checks(question: &str, txs: &[Tx], recurring: &[Value], today: NaiveDate) -> (String, Vec<f64>) {
     let q = question.to_lowercase();
@@ -968,7 +1008,8 @@ mod tests {
                 "goals": [{"id": "g7ee0000-0000", "name": "หูฟัง", "target": 1500, "saved": 400, "deadline": "2026-12-31"}],
                 "wishlist": [{"id": "w8ff0000-0000", "name": "รองเท้า", "price": 2500, "category": "shopping", "status": "waiting"}],
                 "category_limits": {"food": 500},
-                "buddy_names": {"cat": "เหมียวน้อย", "bad": "ignored"}
+                "buddy_names": {"cat": "เหมียวน้อย", "bad": "ignored"},
+                "memories": [{"id": "m9aa0000-0000", "kind": "constraint", "text": "ห้ามแตะเงินฉุกเฉิน 5000"}]
             }
         });
         let data = Data { txs, recurring, loans: vec![], profile, brain: vec![] };
@@ -978,8 +1019,9 @@ mod tests {
         assert!(l.contains("SAVINGS_GOALS:") && l.contains("left=1100"), "{l}");
         assert!(l.contains("WISHLIST (waiting):") && l.contains("[w8ff0000]"), "{l}");
         assert!(l.contains("CATEGORY_LIMITS") && l.contains("spent=145 limit=500 left=355"), "{l}");
+        assert!(l.contains("USER_FINANCIAL_MEMORY") && l.contains("[m9aa0000] (constraint) ห้ามแตะเงินฉุกเฉิน 5000"), "{l}");
         assert!(l.contains("ANOMALY_ALERTS:") && l.contains("duplicate_tx:"), "{l}");
-        assert!(sum.contains("monthly_fixed_cost=12000") && sum.contains("left=1100"), "{sum}");
+        assert!(sum.contains("monthly_fixed_cost=12000") && sum.contains("left=1100") && sum.contains("ห้ามแตะเงินฉุกเฉิน 5000"), "{sum}");
         let names = buddy_names(&data.profile);
         assert_eq!(names.get("cat").map(String::as_str), Some("เหมียวน้อย"));
         assert!(!names.contains_key("bad"));
@@ -1022,5 +1064,13 @@ mod read_safety_tests {
         assert!(out.contains("CURRENT_BALANCE_NOW (as of 2026-11-15, matches app home screen): cash_on_hand=650 in_savings=200"), "{out}");
         assert!(summary.contains("cash_on_hand=650"), "{summary}");
         assert!(out.contains("left=0"), "{out}");
+    }
+
+    #[test]
+    fn bangkok_time_handles_utc_and_offset_timestamps() {
+        assert_eq!(bangkok_time("2026-11-16T05:05:00Z"), "12:05");
+        assert_eq!(bangkok_time("2026-11-16T12:05:00+07:00"), "12:05");
+        assert_eq!(bangkok_time("2026-11-16T05:05:00.123456+00:00"), "12:05");
+        assert_eq!(bangkok_time("2026-11-16T05:05:00"), "12:05");
     }
 }

@@ -323,6 +323,12 @@ pub struct DueLoan {
     pub days_away: i64,
 }
 
+#[derive(Debug, Clone)]
+pub struct CashCliffAlert {
+    pub title: String,
+    pub body: String,
+}
+
 pub struct PushContext<'a> {
     pub th: bool,
     pub name: &'a str,
@@ -337,11 +343,20 @@ pub struct PushContext<'a> {
     pub missing: &'a [piggy_core::routine::Habit],
     pub upcoming_bill: Option<UpcomingBill>,
     pub due_loan: Option<DueLoan>,
+    pub cash_cliff: Option<CashCliffAlert>,
 }
 
-/// สร้างแจ้งเตือนแบบรู้สถานการณ์ (ลุงเต่าบิลใกล้ถึง · คุณจิ้งจอกนัดคืน · น้องต่ายลืมจด · โค้ชชิบะ/น้องหมูสรุปวัน)
+/// สร้างแจ้งเตือนแบบรู้สถานการณ์ (เตือนเงินขาดมือล่วงหน้า · ลุงเต่าบิลใกล้ถึง · คุณจิ้งจอกนัดคืน · น้องต่ายลืมจด · โค้ชชิบะ/น้องหมูสรุปวัน)
 pub fn compose_smart_push(ctx: &PushContext<'_>) -> Option<serde_json::Value> {
     let th = ctx.th;
+    // 0) เตือนเงินขาดมือล่วงหน้า (Cash-Cliff) จาก Proactive Engine — สำคัญสุดเพื่อให้ผู้ใช้ปรับงบก่อนบิลตัด
+    if let Some(cc) = &ctx.cash_cliff {
+        return Some(serde_json::json!({
+            "title": format!("⚡ {} 🐷", cc.title),
+            "body": cc.body,
+            "url": "/?tab=home"
+        }));
+    }
     // 1) ลุงเต่าเตือนบิล/รายจ่ายที่วางไว้ (พรุ่งนี้ทั้งวัน หรือเช้าวันนี้ก่อนเที่ยง)
     if let Some(b) = ctx.upcoming_bill.as_ref().filter(|b| b.days_away == 1 || (b.days_away == 0 && ctx.hour <= 12)) {
         let amt = b.amount.round().max(0.0) as i64;
@@ -586,11 +601,22 @@ mod tests {
             missing: &[],
             upcoming_bill: None,
             due_loan: None,
+            cash_cliff: None,
         }
     }
 
     #[test]
     fn compose_smart_push_covers_all_contexts() {
+        // 0) เตือนเงินขาดมือล่วงหน้า (Cash-Cliff) สำคัญสุด
+        let mut ctx = base_ctx();
+        ctx.cash_cliff = Some(CashCliffAlert {
+            title: "ระวังเงินขาดมืออีก 3 วัน".into(),
+            body: "มีโอกาสขาดมือราว ฿1,200".into(),
+        });
+        let v = compose_smart_push(&ctx).unwrap();
+        assert!(v["title"].as_str().unwrap().contains("ขาดมือ"));
+        assert_eq!(v["url"], "/?tab=home");
+
         // 1) บิลพรุ่งนี้ (ลุงเต่า) แม้กดไม่ใช้เงินก็ยังเตือนสำคัญ
         let mut ctx = base_ctx();
         ctx.no_spend_today = true;

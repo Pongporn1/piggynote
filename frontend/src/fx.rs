@@ -39,7 +39,8 @@ pub fn count_up(id: &'static str, to: f64) -> f64 {
     let Some(win) = web_sys::window() else { return to };
     let start = js_sys::Date::now();
     // ฟังก์ชันที่เรียกตัวเองทุกเฟรม (≈60 ครั้ง/วินาที) ผ่าน requestAnimationFrame
-    let tick: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
+    type TickHandle = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
+    let tick: TickHandle = Rc::new(RefCell::new(None));
     let again = tick.clone();
     *tick.borrow_mut() = Some(Closure::new(move || {
         let done = || {

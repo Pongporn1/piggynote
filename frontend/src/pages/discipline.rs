@@ -44,6 +44,10 @@ pub fn DisciplinePage() -> impl IntoView {
             if p.finished {
                 st.update_discipline(move |d| {
                     d.history.push(ChallengeResult { kind: c.kind, week: c.week, won: p.won == Some(true) });
+                    if d.history.len() > 200 {
+                        let drop_n = d.history.len() - 200;
+                        d.history.drain(..drop_n);
+                    }
                     d.challenge = None;
                 });
             }
@@ -291,7 +295,7 @@ fn MonthlyBudget() -> impl IntoView {
     let selected = RwSignal::new(dis::month_start(st.clock.get_untracked().today));
     let draft = RwSignal::new(None::<String>);
     let limit = Memo::new(move |_| st.profile.with(|p| p.as_ref().and_then(|p| p.discipline.monthly_budgets.get(&selected.get()).copied())));
-    let spent = Memo::new(move |_| st.txs.with(|txs| dis::monthly_spent(txs, selected.get(), st.clock.get().today)));
+    let spent = Memo::new(move |_| st.txs.with(|txs| dis::monthly_spent(txs, selected.get(), st.today.get())));
     let amount_text = move || draft.get().unwrap_or_else(|| limit.get().map(fmt_money_input).unwrap_or_default());
     let shift = move |next: bool| {
         let current = selected.get_untracked();

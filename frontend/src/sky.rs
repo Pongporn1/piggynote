@@ -122,9 +122,10 @@ fn scene() -> String {
 pub fn Sky() -> impl IntoView {
     let st = use_app();
     let skin = use_context::<crate::skin::Current>();
+    let tod = Memo::new(move |_| time_of(st.clock.get().minute));
     let class = Memo::new(move |_| {
         let w = skin.map(|s| weather(s.0.get())).unwrap_or("clear");
-        format!("bal-sky w-{w} t-{}", time_of(st.clock.get().minute))
+        format!("bal-sky w-{w} t-{}", tod.get())
     });
     thread_local! { static SCENE: String = scene(); }
     let svg = SCENE.with(|s| s.clone());

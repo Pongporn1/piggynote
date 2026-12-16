@@ -58,7 +58,7 @@ fn scheduled_manual_purchase_replaces_predicted_spending_for_that_day() {
 fn pending_bill_does_not_vanish_at_midnight_and_paid_bill_is_not_reserved_twice() {
     let p = pending(day(), 500.0);
     for now in [day(), day() + Duration::days(1)] {
-        assert_eq!(Schedule::new(1000.0, now, now, &[], &[], &[], &[p.clone()]).allowance(0.0).per_day, 500.0);
+        assert_eq!(Schedule::new(1000.0, now, now, &[], &[], &[], std::slice::from_ref(&p)).allowance(0.0).per_day, 500.0);
     }
     // UI records the expense and removes the pending plan when marking it paid.
     let p = Profile { start_balance: 1000.0, ..Default::default() };
@@ -102,7 +102,7 @@ fn same_day_goal_and_leap_year_goal_include_both_ends() {
 #[test]
 fn future_borrowing_and_due_date_are_both_respected() {
     let l = Loan { id: "l".into(), direction: LoanDir::Borrow, person: "friend".into(), amount: 1000.0, paid: 0.0, date: day() + Duration::days(1), due_date: Some(day() + Duration::days(2)), note: None, settled: false };
-    assert_eq!(cash::balance_as_of(&Profile::default(), &[], &[l.clone()], 0.0, day()), 0.0);
+    assert_eq!(cash::balance_as_of(&Profile::default(), &[], std::slice::from_ref(&l), 0.0, day()), 0.0);
     let s = Schedule::new(100.0, day(), day() + Duration::days(2), &[], &[], &[l], &[]);
     assert_eq!(s.event(day() + Duration::days(1)), 100000);
     assert_eq!(s.event(day() + Duration::days(2)), -100000);
@@ -206,7 +206,7 @@ fn loans_move_cash_only_when_money_really_moves() {
     assert_eq!((e.kind, e.amount, e.date), (Kind::Expense, 200.0, day()));
     assert_eq!(e.note.as_deref(), Some("ตัดผม (ต้น จ่ายให้ก่อน)"));
     let spent = Tx { id: "e".into(), kind: e.kind, amount: e.amount, category: e.category.clone(), note: e.note.clone(), date: e.date, created_at: None, source_key: None };
-    assert_eq!(bal(&[spent.clone()], &[loan(LoanDir::Borrow, 200.0, 0.0)]), 1000.0);
+    assert_eq!(bal(std::slice::from_ref(&spent), &[loan(LoanDir::Borrow, 200.0, 0.0)]), 1000.0);
     // คืนเพื่อนครบ → ตอนนี้เงินออกจริง −200
     assert_eq!(bal(&[spent], &[loan(LoanDir::Borrow, 200.0, 200.0)]), 800.0);
 

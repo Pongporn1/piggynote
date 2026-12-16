@@ -140,7 +140,7 @@ pub async fn build(supa: &Supa, env: &Env, c: &Creds<'_>, uid: &str, today: Naiv
         .next()
         .unwrap_or_default();
     let recs: Vec<Recurring> = get(supa, c, &format!("recurring_incomes?select={REC_COLS}&user_id=eq.{uid}")).await.unwrap_or_default();
-    let Some(report) = brain::week_report(&txs, week_start, through, profile.daily_budget, &recs, 420) else {
+    let Some(report) = brain::week_report(&txs, week_start, through, profile.daily_budget, &recs, &profile.discipline.no_spend, 420) else {
         return Ok(None);
     };
     // 5) AI เล่าเป็นคำแนะนำ
@@ -224,7 +224,7 @@ pub async fn refresh(mut req: Request, ctx: RouteContext<()>) -> Result<Response
 // ───────────────────────── Cron เช้าวันเสาร์ (ม้วนคัมภีร์ใหม่) ─────────────────────────
 
 /// ทำสรุปให้ทุกคนล่วงหน้า แล้วส่งแจ้งเตือนว่า "สรุปสัปดาห์พร้อมแล้ว"
-/// (จำกัด 6 คนต่อรอบ เพราะ Workers แบบฟรีเรียกภายนอกได้ 50 ครั้งต่อรอบ — แอปส่วนตัวเหลือเฟือ
+/// (จำกัด 6 คนต่อรอบ เพราะ Workers แบบฟรีเรียกภายนอกได้ 50 ครั้งต่อรอบ — ข้ามคนที่สร้างครบแล้ว
 ///  คนที่เกินจะได้สรุปตอนเปิดแอปเองผ่าน /api/brain/refresh)
 pub async fn weekly_all(env: &Env) -> Result<()> {
     let today = today_bangkok();
@@ -243,9 +243,34 @@ pub async fn weekly_all(env: &Env) -> Result<()> {
         #[serde(default)]
         lang: Option<String>,
     }
-    let people: Vec<P> = get(&supa, &c, "profiles?select=user_id,lang&order=user_id&limit=6").await?;
+    #[derive(Deserialize)]
+    struct DoneRow {
+        user_id: String,
+        through: NaiveDate,
+        #[serde(default)]
+        ai_text: Option<String>,
+    }
+    let (week_start, through) = (today - Duration::days(7), today - Duration::days(1));
+    let done_rows: Vec<DoneRow> = get(
+        &supa,
+        &c,
+        &format!("brain_weeks?select=user_id,through,ai_text&week_start=eq.{week_start}&limit=1000"),
+    )
+    .await
+    .unwrap_or_default();
+    let built: std::collections::HashSet<String> = done_rows
+        .into_iter()
+        .filter(|r| r.through >= through && r.ai_text.is_some())
+        .map(|r| r.user_id)
+        .collect();
+    let people: Vec<P> = get(&supa, &c, "profiles?select=user_id,lang&order=user_id.asc&limit=500").await?;
+    let pending: Vec<P> = people.into_iter().filter(|p| !built.contains(&p.user_id)).collect();
+    let remaining = pending.len().saturating_sub(6);
+    if remaining > 0 {
+        console_log!("brain weekly_all: {remaining} additional user(s) will be built on app open");
+    }
     let mut fresh: Vec<(String, bool)> = vec![];
-    for p in people {
+    for p in pending.into_iter().take(6) {
         match build(&supa, env, &c, &p.user_id, today).await {
             Ok(Some((_, true))) => fresh.push((p.user_id, p.lang.as_deref() != Some("en"))),
             Ok(_) => {}

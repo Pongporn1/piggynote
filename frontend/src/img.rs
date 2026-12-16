@@ -32,8 +32,13 @@ pub async fn square_jpeg(file: &web_sys::File, side: f64, quality: f64) -> Resul
     canvas.set_width(out as u32);
     canvas.set_height(out as u32);
     let ctx: web_sys::CanvasRenderingContext2d = canvas.get_context("2d")?.ok_or("no 2d")?.dyn_into()?;
+    ctx.set_fill_style_str("#ffffff");
+    ctx.fill_rect(0.0, 0.0, out, out);
     ctx.draw_image_with_html_image_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(&img, sx, sy, s, s, 0.0, 0.0, out, out)?;
-    canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &JsValue::from_f64(quality))
+    let out_url = canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &JsValue::from_f64(quality));
+    canvas.set_width(0);
+    canvas.set_height(0);
+    out_url
 }
 
 /// ย่อรูปทั้งใบ (ไม่ตัด) ให้ด้านยาวสุดไม่เกิน `max_side` แล้วบีบเป็น JPEG — ใช้กับรูปที่ส่งให้แม่หมอเหมียวดู
@@ -60,6 +65,11 @@ pub async fn fit_jpeg(file: &web_sys::File, max_side: f64, quality: f64) -> Resu
     canvas.set_width(ow as u32);
     canvas.set_height(oh as u32);
     let ctx: web_sys::CanvasRenderingContext2d = canvas.get_context("2d")?.ok_or("no 2d")?.dyn_into()?;
+    ctx.set_fill_style_str("#ffffff");
+    ctx.fill_rect(0.0, 0.0, ow, oh);
     ctx.draw_image_with_html_image_element_and_dw_and_dh(&img, 0.0, 0.0, ow, oh)?;
-    canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &JsValue::from_f64(quality))
+    let out_url = canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &JsValue::from_f64(quality));
+    canvas.set_width(0);
+    canvas.set_height(0);
+    out_url
 }

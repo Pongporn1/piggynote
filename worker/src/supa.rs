@@ -66,6 +66,46 @@ impl Supa {
     pub async fn verify_user(&self, token: &str) -> Result<bool> {
         Ok(self.verify_user_id(token).await?.is_some())
     }
+
+    /// ดึงข้อมูลหลายหน้าอัตโนมัติ (PostgREST จำกัดค่าเริ่มต้นที่ 1,000 แถวต่อคำขอ)
+    pub async fn raw_paginated<T: serde::de::DeserializeOwned>(
+        &self,
+        base_url: &str,
+        apikey: &str,
+        token: &str,
+        max_pages: usize,
+    ) -> std::result::Result<Vec<T>, (u16, String)> {
+        const PAGE_SIZE: usize = 1000;
+        let sep = if base_url.contains('?') { '&' } else { '?' };
+        let mut all = Vec::new();
+        for page in 0..max_pages.max(1) {
+            let url = format!("{base_url}{sep}limit={PAGE_SIZE}&offset={}", page * PAGE_SIZE);
+            let (status, body) = self.raw(Method::Get, &url, apikey, token, None, None).await.map_err(|e| (502u16, e.to_string()))?;
+            if !(200..300).contains(&status) {
+                return Err((status, body));
+            }
+            let batch: Vec<T> = serde_json::from_str(&body).map_err(|_| (502u16, "invalid context response".to_string()))?;
+            let done = batch.len() < PAGE_SIZE;
+            all.extend(batch);
+            if done {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    /// ดึงข้อมูลหลายหน้าผ่าน token ของผู้ใช้ (RLS ทำงาน)
+    pub async fn rest_paginated<T: serde::de::DeserializeOwned>(&self, path: &str, token: &str, max_pages: usize) -> Result<Vec<T>> {
+        self.raw_paginated(&format!("{}/rest/v1/{}", self.url, path), &self.anon, token, max_pages)
+            .await
+            .map_err(|(st, msg)| {
+                Error::RustError(if st == 502 && msg == "invalid context response" {
+                    msg
+                } else {
+                    format!("context unavailable: HTTP {st}")
+                })
+            })
+    }
 }
 
 /// ตอบกลับเป็น JSON และห้าม cache (ข้อมูลส่วนตัว) + หัวข้อป้องกันความปลอดภัย

@@ -42,6 +42,22 @@ const TH_MONTHS: [&str; 12] = ["มกราคม", "กุมภาพัน�
 const TH_SHORT: [&str; 12] = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
 const EN_MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
+fn is_thai_letter(c: char) -> bool {
+    ('\u{0E01}'..='\u{0E4E}').contains(&c)
+}
+
+fn is_may_modal(words: &[&str], idx: usize) -> bool {
+    let prev = idx.checked_sub(1).and_then(|i| words.get(i).copied());
+    let next = words.get(idx + 1).copied();
+    if matches!(prev, Some("in" | "for" | "during" | "of" | "since" | "from" | "on")) {
+        return false;
+    }
+    matches!(
+        next,
+        Some("i" | "we" | "you" | "he" | "she" | "they" | "it" | "there" | "not" | "be" | "have" | "get" | "need" | "want" | "buy")
+    ) || matches!(prev, Some("i" | "we" | "you" | "he" | "she" | "they" | "it" | "that" | "which" | "who"))
+}
+
 /// หาเดือนจากชื่อ (ไทยเต็ม / ย่อมีหรือไม่มีจุด / อังกฤษเต็ม / อังกฤษ 3 ตัว)
 fn find_month(q: &str) -> Option<u32> {
     for (i, m) in TH_MONTHS.iter().enumerate() {
@@ -49,23 +65,44 @@ fn find_month(q: &str) -> Option<u32> {
             return Some(i as u32 + 1);
         }
     }
-    // ย่อแบบไม่มีจุดต้องเช็กทีหลัง และต้องตัดคำกำกวม เช่น "มีค" ไม่ชนกับคำอื่นมากนัก
+    // ย่อแบบไม่มีจุดต้องเช็กทีหลัง และกันไม่ให้ติดกับอักษรไทยข้างหน้า/หลัง (เช่น "มีค่าใช้จ่าย", "มีคน")
     for (i, m) in TH_SHORT.iter().enumerate() {
-        if q.contains(m) || q.contains(&m.replace('.', "")) && m.replace('.', "").chars().count() >= 3 {
+        if q.contains(m) {
             return Some(i as u32 + 1);
         }
+        let bare = m.replace('.', "");
+        if bare.chars().count() >= 3 {
+            for (idx, _) in q.match_indices(&bare) {
+                let before_th = q[..idx].chars().next_back().is_some_and(is_thai_letter);
+                let after_th = q[idx + bare.len()..].chars().next().is_some_and(is_thai_letter);
+                if !before_th && !after_th {
+                    return Some(i as u32 + 1);
+                }
+            }
+        }
     }
+    let words: Vec<&str> = q.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()).collect();
     for (i, m) in EN_MONTHS.iter().enumerate() {
-        if q.contains(m) || q.split(|c: char| !c.is_ascii_alphabetic()).any(|w| w.len() >= 3 && m.starts_with(w) && w == &m[..3]) {
-            return Some(i as u32 + 1);
+        for (wi, w) in words.iter().enumerate() {
+            if (*w == *m || (w.len() == 3 && *w == &m[..3])) && !(i == 4 && is_may_modal(&words, wi)) {
+                return Some(i as u32 + 1);
+            }
         }
     }
     None
 }
 
-/// ตัวเลขทั้งหมดในข้อความ (แปลงเลขไทย ๐-๙ ด้วย)
-fn numbers(q: &str) -> Vec<(usize, u32, usize)> {
-    let digits: String = q.chars().map(|c| match c { '๐'..='๙' => char::from_digit(c as u32 - '๐' as u32, 10).unwrap_or(c), _ => c }).collect();
+fn to_ascii_digits(q: &str) -> String {
+    q.chars()
+        .map(|c| match c {
+            '๐'..='๙' => char::from_digit(c as u32 - '๐' as u32, 10).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
+/// ตัวเลขทั้งหมดในข้อความ (ดัชนีอ้างอิงสตริง ASCII `digits`)
+fn numbers_ascii(digits: &str) -> Vec<(usize, u32, usize)> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut start = 0;
@@ -86,6 +123,19 @@ fn numbers(q: &str) -> Vec<(usize, u32, usize)> {
         out.push((start, n, cur.len()));
     }
     out
+}
+
+fn is_money_or_count(digits: &str, start: usize, len: usize) -> bool {
+    let before = digits[..start].trim_end();
+    if before.ends_with('฿') {
+        return true;
+    }
+    let after = digits[start + len..].trim_start();
+    const SUFFIXES: [&str; 26] = [
+        "บาท", "บ.", "baht", "thb", "฿", "มื้อ", "แก้ว", "ครั้ง", "ชิ้น", "รายการ", "คน", "อัน", "ขวด", "จาน",
+        "ชาม", "ชุด", "ถ้วย", "กล่อง", "ใบ", "เครื่อง", "times", "meals", "meal", "cups", "cup", "items",
+    ];
+    SUFFIXES.iter().any(|s| after.starts_with(s))
 }
 
 /// ปี: 4 หลัก (พ.ศ. > 2400 → ลบ 543)
@@ -121,14 +171,18 @@ pub fn parse(question: &str, today: NaiveDate) -> Option<Span> {
     }
 
     // 2) วันที่แบบตัวเลข: 2026-11-05 / 5/11/2568 / 5/11
-    let nums = numbers(&q);
-    let digits_only: String = q.chars().map(|c| match c { '๐'..='๙' => char::from_digit(c as u32 - '๐' as u32, 10).unwrap_or(c), _ => c }).collect();
+    let digits_only = to_ascii_digits(&q);
+    let nums = numbers_ascii(&digits_only);
+    let has_date_cue = has(&["วันที่", "วัน ที่"]);
     for sep in ['-', '/', '.'] {
         let parts: Vec<&str> = digits_only
             .split(|c: char| !(c.is_ascii_digit() || c == sep))
             .filter(|p| p.contains(sep))
             .collect();
         for p in parts {
+            if sep == '-' && p == "7-11" && !has_date_cue {
+                continue;
+            }
             let v: Vec<u32> = p.split(sep).filter_map(|x| x.parse().ok()).collect();
             let date = match (sep, v.as_slice()) {
                 (_, [y, m, d]) if *y > 31 => as_year(*y).and_then(|y| NaiveDate::from_ymd_opt(y, *m, *d)),
@@ -136,6 +190,9 @@ pub fn parse(question: &str, today: NaiveDate) -> Option<Span> {
                 // "1.5" ปะปนกับเงินทศนิยม ("งบ 1.5 บาท", "ใช้ไป 2.11") — คนไทยเขียนวันที่แบบจุดสองชุดแทบไม่มี
                 // จึงรับเฉพาะแบบมีปีครบ (5.11.2568) ส่วนสองชุดให้เป็นเงิน ไม่ตีความเป็นวัน
                 ('.', _) => None,
+                (_, [29, 2]) => (0..=4).find_map(|back| {
+                    NaiveDate::from_ymd_opt(today.year() - back, 2, 29).filter(|x| *x <= today)
+                }),
                 (_, [d, m]) if *m <= 12 => {
                     let mut dt = NaiveDate::from_ymd_opt(today.year(), *m, *d);
                     if dt.is_some_and(|x| x > today) {
@@ -152,7 +209,9 @@ pub fn parse(question: &str, today: NaiveDate) -> Option<Span> {
     }
 
     // 3) ชื่อเดือน + ปี + วันที่
-    let year = nums.iter().find_map(|(_, n, len)| if *len == 4 { as_year(*n) } else { None });
+    let year = nums.iter().find_map(|(pos, n, len)| {
+        (*len == 4 && !is_money_or_count(&digits_only, *pos, *len)).then(|| as_year(*n)).flatten()
+    });
     let rel_year = if has(&["ปีที่แล้ว", "ปีก่อน", "last year"]) {
         Some(today.year() - 1)
     } else if has(&["ปีนี้", "this year"]) {
@@ -160,7 +219,8 @@ pub fn parse(question: &str, today: NaiveDate) -> Option<Span> {
     } else {
         None
     };
-    let month = find_month(&q).or_else(|| {
+    let explicit_month = find_month(&q);
+    let month = explicit_month.or_else(|| {
         if has(&["เดือนที่แล้ว", "เดือนก่อน", "last month"]) {
             Some(if today.month() == 1 { 12 } else { today.month() - 1 })
         } else if has(&["เดือนนี้", "this month"]) {
@@ -169,8 +229,14 @@ pub fn parse(question: &str, today: NaiveDate) -> Option<Span> {
             None
         }
     });
-    let last_month_jan = has(&["เดือนที่แล้ว", "เดือนก่อน", "last month"]) && today.month() == 1 && find_month(&q).is_none();
-    let day = nums.iter().find_map(|(_, n, len)| if *len <= 2 && (1..=31).contains(n) { Some(*n) } else { None });
+    let last_month_jan = has(&["เดือนที่แล้ว", "เดือนก่อน", "last month"]) && today.month() == 1 && explicit_month.is_none();
+    let day = if explicit_month.is_some() || has(&["วันที่", "วัน ที่", "the "]) || q.trim().chars().all(|c| c.is_ascii_digit() || c.is_whitespace()) {
+        nums.iter().find_map(|(pos, n, len)| {
+            (*len <= 2 && (1..=31).contains(n) && !is_money_or_count(&digits_only, *pos, *len)).then_some(*n)
+        })
+    } else {
+        None
+    };
 
     if let Some(m) = month {
         // ไม่บอกปี: ใช้ปีนี้ ถ้าเดือนนั้นยังมาไม่ถึง ใช้ปีที่แล้ว
@@ -181,6 +247,12 @@ pub fn parse(question: &str, today: NaiveDate) -> Option<Span> {
             if let Some(dt) = NaiveDate::from_ymd_opt(y, m, d) {
                 return Some(Span::Day(dt));
             }
+            if m == 2 && d == 29 && year.is_none() && rel_year.is_none() {
+                if let Some(dt) = (1..=4).find_map(|back| NaiveDate::from_ymd_opt(y - back, 2, 29)) {
+                    return Some(Span::Day(dt));
+                }
+            }
+            return None;
         }
         return Some(Span::Month(y, m));
     }
@@ -226,7 +298,7 @@ pub fn report(txs: &[Tx], span: Span, today: NaiveDate) -> Report {
     let (from, to) = span.bounds();
     let upper = if from <= today { to.min(today) } else { to };
     let mut items: Vec<Tx> = txs.iter().filter(|t| t.date >= from && t.date <= upper).cloned().collect();
-    items.sort_by(|a, b| b.date.cmp(&a.date));
+    items.sort_by_key(|a| std::cmp::Reverse(a.date));
     let spent_c: i64 = items.iter().filter(|t| t.kind == Kind::Expense).map(|t| cash::satang(t.amount)).sum();
     let income_c: i64 = items.iter().filter(|t| t.kind == Kind::Income).map(|t| cash::satang(t.amount)).sum();
     let mut by_cat = BTreeMap::<String, i64>::new();
@@ -394,6 +466,20 @@ mod tests {
         assert_eq!(p("2026-01-09"), Some(Span::Day(d(2026, 1, 9))));
         assert_eq!(p("วันที่ ๗ เดือนนี้"), Some(Span::Day(d(2026, 11, 7))));
         assert_eq!(p("กาแฟ"), None);
+    }
+
+    #[test]
+    fn non_date_phrases_and_leap_edges() {
+        assert_eq!(p("7-11 ใช้ไปเท่าไหร่"), None);
+        assert_eq!(p("ซื้อของ 2000 บาท"), None);
+        assert_eq!(p("2500 บาท"), None);
+        assert_eq!(p("มีค่าใช้จ่ายอะไรบ้าง"), None);
+        assert_eq!(p("มีคนยืมเงิน"), None);
+        assert_eq!(p("May I buy coffee?"), None);
+        assert_eq!(p("spending in may"), Some(Span::Month(2026, 5)));
+        assert_eq!(p("เดือนนี้กินข้าว 3 มื้อหมดไปเท่าไหร่"), Some(Span::Month(2026, 11)));
+        assert_eq!(p("29/2"), Some(Span::Day(d(2024, 2, 29))));
+        assert_eq!(p("31 พ.ย."), None);
     }
 
     #[test]

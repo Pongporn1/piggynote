@@ -305,7 +305,7 @@ mod tests {
         assert!(missing(&done, wed, 14 * 60, 420, &[], &[], 3).iter().all(|h| h.note != "กาแฟ"));
         // ตอบไปแล้วว่าวันนี้ไม่ได้ซื้อ → ไม่ถามซ้ำ
         let key = m[0].key();
-        assert!(missing(&txs, wed, 14 * 60, 420, &[], &[key.clone()], 3).iter().all(|h| h.key() != key));
+        assert!(missing(&txs, wed, 14 * 60, 420, &[], std::slice::from_ref(&key), 3).iter().all(|h| h.key() != key));
         // วันนี้ยืนยันว่าไม่ได้ใช้เงิน → ไม่ถามอะไรเลย
         assert!(missing(&txs, wed, 14 * 60, 420, &[wed], &[], 3).is_empty());
         // ขนม/ไอติมสลับกัน ไม่มีอันไหนถึง 60% → ไม่ถาม
@@ -335,7 +335,7 @@ mod tests {
         let mut done = txs.clone();
         done.push(at(wed, 8, 0, 50.0, "drink", "กาแฟ"));
         assert!(due_autos(&autos, &done, wed, 9 * 60, &[], &[]).is_empty());
-        assert!(due_autos(&autos, &txs, wed, 9 * 60, &[], &[auto.key.clone()]).is_empty());
+        assert!(due_autos(&autos, &txs, wed, 9 * 60, &[], std::slice::from_ref(&auto.key)).is_empty());
     }
 
     #[test]

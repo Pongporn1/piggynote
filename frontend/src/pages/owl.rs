@@ -99,7 +99,7 @@ pub fn OwlLookup() -> impl IntoView {
             </form>
             <div class="owl-chips">
                 {chips.into_iter().map(|(th, en, q)| view! {
-                    <button class:on=move || { let t = st.clock.get().today; span.get() == lookup::parse(q, t) && span.get().is_some() }
+                    <button class:on=move || { let t = st.today.get(); span.get() == lookup::parse(q, t) && span.get().is_some() }
                         on:click=move |_| { if let Some(s) = lookup::parse(q, st.clock.get_untracked().today) { quick(s); } }>
                         {move || tr(st.lang.get(), th, en)}
                     </button>
@@ -109,7 +109,7 @@ pub fn OwlLookup() -> impl IntoView {
                     <span aria-hidden="true">{move || tr(st.lang.get(), "เลือกวัน", "Pick day")}</span>
                     <input type="date" node_ref=day_input
                         aria-label=move || tr(st.lang.get(), "เลือกวัน", "Pick day")
-                        max=move || st.clock.get().today.format("%Y-%m-%d").to_string()
+                        max=move || st.today.get().format("%Y-%m-%d").to_string()
                         on:click=move |_| open_picker(day_input)
                         on:change=move |ev| { if let Ok(d) = NaiveDate::parse_from_str(&event_target_value(&ev), "%Y-%m-%d") { quick(Span::Day(d)); } }/>
                 </span>
@@ -124,14 +124,14 @@ pub fn OwlLookup() -> impl IntoView {
                     <div class="mp-year">
                         <button aria-label="prev" on:click=move |_| pick_year.update(|y| *y -= 1)>"‹"</button>
                         <b>{move || { let y = pick_year.get(); if st.lang.get() == Lang::Th { format!("พ.ศ. {}", y + 543) } else { y.to_string() } }}</b>
-                        <button aria-label="next" disabled=move || { pick_year.get() >= st.clock.get().today.year() }
+                        <button aria-label="next" disabled=move || { pick_year.get() >= st.today.get().year() }
                             on:click=move |_| pick_year.update(|y| *y += 1)>"›"</button>
                     </div>
                     <div class="mp-grid">
                         {(1..=12u32).map(|m| view! {
                             <button
                                 // เดือนที่ยังมาไม่ถึง กดไม่ได้
-                                disabled=move || { let t = st.clock.get().today; pick_year.get() > t.year() || (pick_year.get() == t.year() && m > t.month()) }
+                                disabled=move || { let t = st.today.get(); pick_year.get() > t.year() || (pick_year.get() == t.year() && m > t.month()) }
                                 class:on=move || span.get() == Some(Span::Month(pick_year.get(), m))
                                 on:click=move |_| { quick(Span::Month(pick_year.get_untracked(), m)); month_open.set(false); }>
                                 {move || i18n::month_short(st.lang.get(), m)}
@@ -148,7 +148,7 @@ pub fn OwlLookup() -> impl IntoView {
             </Show>
             {move || span.get().map(|s| {
                 let l = st.lang.get();
-                let today = st.clock.get().today;
+                let today = st.today.get();
                 let r = st.txs.with(|t| lookup::report(t, s, today));
                 let th = l == Lang::Th;
                 let max = r.top.first().map(|(_, a)| *a).unwrap_or(1.0).max(1.0);
@@ -214,7 +214,7 @@ pub fn OwlAlerts() -> impl IntoView {
     let st = use_app();
     let dismissed = RwSignal::new(seen());
     let alerts = Memo::new(move |_| {
-        let today = st.clock.get().today;
+        let today = st.today.get();
         let names: Vec<String> = st.recurring.with(|r| r.iter().map(|r| r.name.clone()).collect());
         let skip = dismissed.get();
         st.txs.with(|t| alerts::scan(t, &names, today)).into_iter().filter(|a| !skip.contains(&a.key(today))).collect::<Vec<_>>()
@@ -241,7 +241,7 @@ pub fn OwlAlerts() -> impl IntoView {
                 {move || {
                     let l = st.lang.get();
                     let th = l == Lang::Th;
-                    let today = st.clock.get().today;
+                    let today = st.today.get();
                     alerts.get().into_iter().map(|a| {
                         let key = a.key(today);
                         let (icon, text, open, ok): (&str, String, Option<piggy_core::Tx>, &str) = match &a {

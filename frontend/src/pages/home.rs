@@ -478,6 +478,8 @@ fn Dashboard() -> impl IntoView {
             {quick}
             // ถามวันที่ว่าง: ไม่ได้ใช้เงินจริง หรือลืมจด (ช่วยให้สมองทายแม่นขึ้น)
             <crate::smart::BlankDayPrompt/>
+            // การ์ดเตือนเชิงรุกจาก AI Agent (Cash-Cliff / Payday Autopilot / Watchdog)
+            <crate::proactive::ProactiveCards/>
             // เตือนเมื่อครบวันเป้าหมาย (ให้ตั้งวันใหม่)
             {goal_due_btn}
             // ② เตือน (ขึ้นเฉพาะตอนมีเรื่องต้องระวัง)

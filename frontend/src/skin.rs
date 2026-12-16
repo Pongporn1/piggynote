@@ -147,6 +147,7 @@ fn anchors(who: Who) -> (Anchor, Anchor, Option<Anchor>) {
 
 const INK: &str = r##"stroke="#3b3355" stroke-width="3" stroke-linejoin="round" stroke-linecap="round""##;
 const INK2: &str = r##"stroke="#3b3355" stroke-width="2" stroke-linejoin="round" stroke-linecap="round""##;
+const INK_STYLE: &str = r##"stroke="#3b3355" stroke-linejoin="round" stroke-linecap="round""##;
 
 /// ประกายสี่แฉกเล็กๆ (ใช้หลายสกิน) — `cls` = คลาสแอนิเมชัน, `k` = เลื่อนจังหวะ
 fn spark(x: f32, y: f32, r: f32, fill: &str, k: u32) -> String {
@@ -170,10 +171,10 @@ fn crown() -> String {
 <path d="M-14.5 -6 L-15.8 -14 M-6 -10 L-1 -18" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".85"/>
 <rect x="-17.5" y="-6" width="35" height="7" rx="2.5" fill="#f2b230" {INK2}/>
 <path d="M-15 -3.6 H15" stroke="#ffe08a" stroke-width="1.2" stroke-linecap="round"/>
-<circle cx="-9.5" cy="-2.5" r="2.3" fill="#8fd3f4" {INK2} stroke-width="1.4"/>
-<path d="M-1 -5.6 L3 -2.5 L0 1 L-3.6 -2.5 Z" transform="translate(.4 0)" fill="#ff6b8a" {INK2} stroke-width="1.4"/>
-<circle cx="9.5" cy="-2.5" r="2.3" fill="#9be38a" {INK2} stroke-width="1.4"/>
-<circle cx="-19.5" cy="-19.5" r="2.7" fill="#fffaf0" {INK2} stroke-width="1.5"/><circle cx="0" cy="-25" r="3" fill="#fffaf0" {INK2} stroke-width="1.5"/><circle cx="19.5" cy="-19.5" r="2.7" fill="#fffaf0" {INK2} stroke-width="1.5"/>
+<circle cx="-9.5" cy="-2.5" r="2.3" fill="#8fd3f4" {INK_STYLE} stroke-width="1.4"/>
+<path d="M-1 -5.6 L3 -2.5 L0 1 L-3.6 -2.5 Z" transform="translate(.4 0)" fill="#ff6b8a" {INK_STYLE} stroke-width="1.4"/>
+<circle cx="9.5" cy="-2.5" r="2.3" fill="#9be38a" {INK_STYLE} stroke-width="1.4"/>
+<circle cx="-19.5" cy="-19.5" r="2.7" fill="#fffaf0" {INK_STYLE} stroke-width="1.5"/><circle cx="0" cy="-25" r="3" fill="#fffaf0" {INK_STYLE} stroke-width="1.5"/><circle cx="19.5" cy="-19.5" r="2.7" fill="#fffaf0" {INK_STYLE} stroke-width="1.5"/>
 <circle cx="-.9" cy="-26" r=".9" fill="#fff"/>{}"##,
         spark(13.0, -14.0, 0.9, "#fff", 0)
     )
@@ -216,7 +217,7 @@ fn hero_clasp() -> String {
 /// ดาวทองติดหัว มีประกาย
 fn star_clip() -> String {
     format!(
-        r##"<g transform="translate(10 -7) rotate(12)"><path d="M0 -9 L2.6 -3 L9 -2.6 L4.1 1.6 L5.6 8 L0 4.6 L-5.6 8 L-4.1 1.6 L-9 -2.6 L-2.6 -3 Z" fill="url(#skGold)" {INK2} stroke-width="2.2"/>
+        r##"<g transform="translate(10 -7) rotate(12)"><path d="M0 -9 L2.6 -3 L9 -2.6 L4.1 1.6 L5.6 8 L0 4.6 L-5.6 8 L-4.1 1.6 L-9 -2.6 L-2.6 -3 Z" fill="url(#skGold)" {INK_STYLE} stroke-width="2.2"/>
 <path d="M-2 -3 L-.8 -5.6" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></g>{}"##,
         spark(20.0, -15.0, 0.6, "#fff", 1)
     )
@@ -228,7 +229,7 @@ fn party_hat() -> String {
         r##"<g transform="rotate(14)"><path d="M-12.5 0 L0 -29 L12.5 0 Z" fill="url(#skSky)" {INK}/>
 <circle cx="-4" cy="-8" r="1.8" fill="#fff"/><circle cx="4" cy="-14" r="1.6" fill="#ffe59a"/><circle cx="-1" cy="-19" r="1.4" fill="#ff8fae"/><circle cx="5" cy="-5" r="1.5" fill="#ff8fae"/><circle cx="-7.5" cy="-2.5" r="1.2" fill="#ffe59a"/>
 <path d="M-4 -24 L-8.6 -6" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".7"/>
-<path d="M-13.5 1 l3.4 -4 l3.4 4 l3.4 -4 l3.4 4 l3.4 -4 l3.4 4 l3.4 -4 l2.6 4" fill="#ff8fae" {INK2} stroke-width="1.8"/>
+<path d="M-13.5 1 l3.4 -4 l3.4 4 l3.4 -4 l3.4 4 l3.4 -4 l3.4 4 l3.4 -4 l2.6 4" fill="#ff8fae" {INK_STYLE} stroke-width="1.8"/>
 <g class="sk-pom"><circle cx="0" cy="-30" r="4.8" fill="#ffe59a" {INK2}/><circle cx="-3.4" cy="-31" r="2.4" fill="#fff3b0"/><circle cx="2.6" cy="-28" r="2" fill="#ffd54f"/><circle cx="0" cy="-30" r="4.8" fill="none" {INK2}/></g></g>"##
     )
 }
@@ -249,9 +250,9 @@ fn confetti() -> String {
         })
         .collect();
     format!(
-        r##"{bits}<g transform="translate(30 16)"><g class="sk-fly"><path class="sk-wing" d="M-7 -2 C-13 -10 -18 -6 -15 -1 C-13 1 -9 0 -7 -2 Z" fill="#fff" {INK2} stroke-width="1.4"/>
-<rect x="-8" y="-5" width="16" height="10" rx="1.6" fill="#bdebd3" {INK2} stroke-width="1.5"/><circle r="2.8" fill="#9bd8b6" stroke="#3b3355" stroke-width="1"/><text y="1.8" text-anchor="middle" font-size="4.6" font-weight="700" fill="#3b3355">฿</text>
-<path class="sk-wing sk-wing-r" d="M7 -2 C13 -10 18 -6 15 -1 C13 1 9 0 7 -2 Z" fill="#fff" {INK2} stroke-width="1.4"/></g></g>"##
+        r##"{bits}<g transform="translate(30 16)"><g class="sk-fly"><path class="sk-wing" d="M-7 -2 C-13 -10 -18 -6 -15 -1 C-13 1 -9 0 -7 -2 Z" fill="#fff" {INK_STYLE} stroke-width="1.4"/>
+<rect x="-8" y="-5" width="16" height="10" rx="1.6" fill="#bdebd3" {INK_STYLE} stroke-width="1.5"/><circle r="2.8" fill="#9bd8b6" stroke="#3b3355" stroke-width="1"/><text y="1.8" text-anchor="middle" font-size="4.6" font-weight="700" fill="#3b3355">฿</text>
+<path class="sk-wing sk-wing-r" d="M7 -2 C13 -10 18 -6 15 -1 C13 1 9 0 7 -2 Z" fill="#fff" {INK_STYLE} stroke-width="1.4"/></g></g>"##
     )
 }
 
@@ -288,8 +289,8 @@ fn flower_crown() -> String {
 fn butterfly_hearts() -> String {
     let heart = |x: f32, y: f32, k: u32| format!(r##"<g transform="translate({x} {y})"><path class="sk-rise" style="--k:{k}" d="M0 3 C-6 -1 -6 -6 -2.6 -6 C-1 -6 0 -4.8 0 -4 C0 -4.8 1 -6 2.6 -6 C6 -6 6 -1 0 3 Z" fill="#ff8fae" stroke="#3b3355" stroke-width="1.4"/></g>"##);
     format!(
-        r##"<g transform="translate(-30 -6)"><g class="sk-flutter-path"><path class="sk-wing" d="M0 0 C-7 -9 -12 -4 -9 1 C-7 4 -3 3 0 0 Z M0 0 C-5 4 -8 8 -4 9 C-1 9 0 4 0 0 Z" fill="#c9b6f7" {INK2} stroke-width="1.3"/>
-<path class="sk-wing sk-wing-r" d="M0 0 C7 -9 12 -4 9 1 C7 4 3 3 0 0 Z M0 0 C5 4 8 8 4 9 C1 9 0 4 0 0 Z" fill="#ffc2d1" {INK2} stroke-width="1.3"/>
+        r##"<g transform="translate(-30 -6)"><g class="sk-flutter-path"><path class="sk-wing" d="M0 0 C-7 -9 -12 -4 -9 1 C-7 4 -3 3 0 0 Z M0 0 C-5 4 -8 8 -4 9 C-1 9 0 4 0 0 Z" fill="#c9b6f7" {INK_STYLE} stroke-width="1.3"/>
+<path class="sk-wing sk-wing-r" d="M0 0 C7 -9 12 -4 9 1 C7 4 3 3 0 0 Z M0 0 C5 4 8 8 4 9 C1 9 0 4 0 0 Z" fill="#ffc2d1" {INK_STYLE} stroke-width="1.3"/>
 <path d="M0 -4 V6 M0 -4 l-2 -3 M0 -4 l2 -3" stroke="#3b3355" stroke-width="1.4" stroke-linecap="round"/></g></g>{}{}"##,
         heart(32.0, 16.0, 0), heart(25.0, -4.0, 1)
     )
@@ -299,9 +300,9 @@ fn butterfly_hearts() -> String {
 fn sprout() -> String {
     format!(
         r##"<g class="sk-sway"><path d="M0 0 C-1.5 -6 0 -11 1 -16" fill="none" stroke="#5aa66a" stroke-width="3.2" stroke-linecap="round"/>
-<path d="M1 -12 C-6 -19 -15 -16 -15.5 -9.5 C-8 -6 -2.5 -8 1 -12 Z" fill="url(#skLeaf)" {INK2} stroke-width="2.2"/>
+<path d="M1 -12 C-6 -19 -15 -16 -15.5 -9.5 C-8 -6 -2.5 -8 1 -12 Z" fill="url(#skLeaf)" {INK_STYLE} stroke-width="2.2"/>
 <path d="M1 -12 C-4 -12 -9 -11.5 -13 -10.5" fill="none" stroke="#4f9a5f" stroke-width="1.2" stroke-linecap="round"/>
-<path d="M1 -15 C5 -24 15 -24 16 -16 C10 -10.5 4.5 -11.5 1 -15 Z" fill="url(#skLeaf)" {INK2} stroke-width="2.2"/>
+<path d="M1 -15 C5 -24 15 -24 16 -16 C10 -10.5 4.5 -11.5 1 -15 Z" fill="url(#skLeaf)" {INK_STYLE} stroke-width="2.2"/>
 <path d="M1 -15 C5 -16 10 -17 14 -17" fill="none" stroke="#4f9a5f" stroke-width="1.2" stroke-linecap="round"/>
 <ellipse cx="1.4" cy="-18.5" rx="2.4" ry="3.2" fill="#ffc2d1" stroke="#3b3355" stroke-width="1.5"/>
 <g transform="translate(-9 -12.5)"><path d="M0 -2.4 C1.4 -.4 1.6 .8 0 1.6 C-1.6 .8 -1.4 -.4 0 -2.4 Z" fill="#d4ecff" stroke="#3b3355" stroke-width=".9"/><circle cx="-.4" cy="-.3" r=".45" fill="#fff"/></g></g>
@@ -316,10 +317,10 @@ fn hard_hat() -> String {
         r##"<path d="M-16.5 -2 C-16.5 -20.5 16.5 -20.5 16.5 -2 Z" fill="url(#skHat)" {INK}/>
 <path d="M-3.4 -18.4 C-3.4 -12 -3.4 -7 -3 -3 M3.4 -18.4 C3.4 -12 3.4 -7 3 -3" fill="none" stroke="#d9951a" stroke-width="2.2" stroke-linecap="round"/>
 <path d="M-12 -12 C-10.5 -15 -8 -17 -5.5 -17.8" fill="none" stroke="#fff6c8" stroke-width="2.2" stroke-linecap="round"/>
-<rect x="-22" y="-4.5" width="44" height="6.4" rx="3.2" fill="#f7b324" {INK2} stroke-width="2.4"/>
+<rect x="-22" y="-4.5" width="44" height="6.4" rx="3.2" fill="#f7b324" {INK_STYLE} stroke-width="2.4"/>
 <circle cx="-10" cy="-8.5" r="3.2" fill="#fff" stroke="#3b3355" stroke-width="1.3"/><text x="-10" y="-6.9" text-anchor="middle" font-size="4.2" font-weight="700" fill="#3b3355">฿</text>
 <ellipse class="sk-lamp" cx="11" cy="-4" rx="9" ry="6" fill="url(#skLamp)"/>
-<rect x="7" y="-12" width="8" height="6" rx="2" fill="#5a5470" {INK2} stroke-width="1.4"/><circle cx="11" cy="-9" r="1.9" fill="#fff7c2" stroke="#3b3355" stroke-width="1"/>"##
+<rect x="7" y="-12" width="8" height="6" rx="2" fill="#5a5470" {INK_STYLE} stroke-width="1.4"/><circle cx="11" cy="-9" r="1.9" fill="#fff7c2" stroke="#3b3355" stroke-width="1"/>"##
     )
 }
 
@@ -339,16 +340,16 @@ fn beanie() -> String {
 <path d="M-12 -14 C-11 -18 -8 -21 -5 -22" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".75"/>
 <g transform="rotate(10 10 -13)"><rect x="5.5" y="-17" width="9" height="8" rx="1.6" fill="#ffc2d1" stroke="#3b3355" stroke-width="1.6"/><path d="M7 -15.5 l1.6 1 M10 -15.5 l1.6 1 M7 -11 l1.6 -1 M10 -11 l1.6 -1" stroke="#3b3355" stroke-width=".9" stroke-linecap="round"/></g>
 <rect x="-19.5" y="-8" width="39" height="10" rx="5" fill="#6ea8e6" {INK}/>{ribs}
-<g class="sk-pom"><circle cx="0" cy="-25" r="6" fill="#fff" {INK2} stroke-width="2.2"/><circle cx="-2.5" cy="-27" r="2" fill="#f3f7ff"/><path d="M-4 -21 l-1 1.5 M3.5 -21.5 l1.2 1.4 M5 -26 l1.6 -.4 M-5.6 -26 l-1.6 -.6" stroke="#3b3355" stroke-width="1" stroke-linecap="round"/></g>"##
+<g class="sk-pom"><circle cx="0" cy="-25" r="6" fill="#fff" {INK_STYLE} stroke-width="2.2"/><circle cx="-2.5" cy="-27" r="2" fill="#f3f7ff"/><path d="M-4 -21 l-1 1.5 M3.5 -21.5 l1.2 1.4 M5 -26 l1.6 -.4 M-5.6 -26 l-1.6 -.6" stroke="#3b3355" stroke-width="1" stroke-linecap="round"/></g>"##
     )
 }
 
 /// ผ้าพันคอลายทาง ชายห้อยมีพู่ (ชั้นคอ)
 fn scarf() -> String {
     format!(
-        r##"<path d="M-16 -3 C-8 3 8 3 16 -3 L16 4 C8 10 -8 10 -16 4 Z" fill="url(#skScarf)" {INK2} stroke-width="2.2"/>
+        r##"<path d="M-16 -3 C-8 3 8 3 16 -3 L16 4 C8 10 -8 10 -16 4 Z" fill="url(#skScarf)" {INK_STYLE} stroke-width="2.2"/>
 <path d="M-9 1.5 v6 M0 3 v6.5 M9 1.5 v6" stroke="#fff" stroke-width="2.4" opacity=".85"/>
-<g class="sk-scarf"><path d="M6 5 L13 22 L5 24 L0 7 Z" fill="url(#skScarf)" {INK2} stroke-width="2"/><path d="M4.6 13 L11 11.4 M6.4 18.6 L12.6 17" stroke="#fff" stroke-width="2.2" opacity=".85"/>
+<g class="sk-scarf"><path d="M6 5 L13 22 L5 24 L0 7 Z" fill="url(#skScarf)" {INK2}/><path d="M4.6 13 L11 11.4 M6.4 18.6 L12.6 17" stroke="#fff" stroke-width="2.2" opacity=".85"/>
 <path d="M6 24 v3.4 M8.4 23.4 v3.4 M10.8 22.8 v3.4" stroke="#e2475a" stroke-width="1.6" stroke-linecap="round"/></g>"##
     )
 }
@@ -368,7 +369,7 @@ fn raincloud() -> String {
         .collect();
     format!(
         r##"{drops}<path class="sk-bolt" d="M3 -24 L-2 -15 L2 -15 L-2 -7 L7 -18 L3 -18 L6 -24 Z" fill="#ffe27a" stroke="#3b3355" stroke-width="1.4" stroke-linejoin="round"/>
-<g class="sk-float"><path d="M-18 -23 C-25 -23 -25 -34 -17 -34 C-16 -42 -5 -45 -1 -38 C3 -45 15 -43 15 -35 C22 -35 23 -23 16 -23 Z" fill="url(#skCloud)" {INK} stroke-width="2.6"/>
+<g class="sk-float"><path d="M-18 -23 C-25 -23 -25 -34 -17 -34 C-16 -42 -5 -45 -1 -38 C3 -45 15 -43 15 -35 C22 -35 23 -23 16 -23 Z" fill="url(#skCloud)" {INK_STYLE} stroke-width="2.6"/>
 <path d="M-15 -36 C-14 -39 -11 -40.5 -8 -40" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
 <path d="M-8 -33 l3 -1.4 M7 -33 l-3 -1.4" stroke="#3b3355" stroke-width="1.4" stroke-linecap="round"/>
 <circle cx="-6" cy="-30" r="1.2" fill="#3b3355"/><circle cx="5" cy="-30" r="1.2" fill="#3b3355"/>
@@ -379,8 +380,8 @@ fn raincloud() -> String {
 /// พลาสเตอร์ไขว้ มีรูระบายอากาศ
 fn plaster() -> String {
     format!(
-        r##"<g transform="translate(9 -4) rotate(-22)"><rect x="-10" y="-3.2" width="20" height="6.4" rx="3.2" fill="#ffd9b3" {INK2} stroke-width="1.8"/>
-<rect x="-3.2" y="-10" width="6.4" height="20" rx="3.2" fill="#ffd9b3" {INK2} stroke-width="1.8"/>
+        r##"<g transform="translate(9 -4) rotate(-22)"><rect x="-10" y="-3.2" width="20" height="6.4" rx="3.2" fill="#ffd9b3" {INK_STYLE} stroke-width="1.8"/>
+<rect x="-3.2" y="-10" width="6.4" height="20" rx="3.2" fill="#ffd9b3" {INK_STYLE} stroke-width="1.8"/>
 <rect x="-3" y="-3" width="6" height="6" rx="1" fill="#f6c79c"/><circle cx="-1.3" cy="-1.3" r=".7" fill="#c9926a"/><circle cx="1.3" cy="1.3" r=".7" fill="#c9926a"/><circle cx="1.3" cy="-1.3" r=".7" fill="#c9926a"/><circle cx="-1.3" cy="1.3" r=".7" fill="#c9926a"/></g>"##
     )
 }

@@ -121,16 +121,24 @@ fn sealed_art() -> &'static str {
 </svg>"##
 }
 
+fn finial(id: &str) -> String {
+    format!(
+        r##"<svg class="fin" viewBox="0 0 34 40" aria-hidden="true"><defs><radialGradient id="{id}" cx=".35" cy=".3"><stop offset="0" stop-color="#fff6c8"/><stop offset=".45" stop-color="#ffd54f"/><stop offset="1" stop-color="#c98a12"/></radialGradient></defs>
+<rect x="22" y="13" width="12" height="14" fill="#7a4520" stroke="#3b3355" stroke-width="2.5"/><rect x="17" y="11" width="7" height="18" rx="2" fill="#e0a42a" stroke="#3b3355" stroke-width="2.2"/>
+<circle cx="11" cy="20" r="9.5" fill="url(#{id})" stroke="#3b3355" stroke-width="2.5"/><circle cx="8" cy="16.5" r="2.4" fill="#fff" opacity=".85"/><path d="M1.5 20 h-1" stroke="#3b3355" stroke-width="3" stroke-linecap="round"/></svg>"##
+    )
+}
+
 /// แกนม้วนกระดาษบน/ล่างตอนเปิด: หัวทอง + ม้วนกระดาษทรงกระบอก + หัวทอง
 fn roller(bottom: bool) -> impl IntoView {
-    let finial = r##"<svg class="fin" viewBox="0 0 34 40" aria-hidden="true"><defs><radialGradient id="rlGold" cx=".35" cy=".3"><stop offset="0" stop-color="#fff6c8"/><stop offset=".45" stop-color="#ffd54f"/><stop offset="1" stop-color="#c98a12"/></radialGradient></defs>
-<rect x="22" y="13" width="12" height="14" fill="#7a4520" stroke="#3b3355" stroke-width="2.5"/><rect x="17" y="11" width="7" height="18" rx="2" fill="#e0a42a" stroke="#3b3355" stroke-width="2.2"/>
-<circle cx="11" cy="20" r="9.5" fill="url(#rlGold)" stroke="#3b3355" stroke-width="2.5"/><circle cx="8" cy="16.5" r="2.4" fill="#fff" opacity=".85"/><path d="M1.5 20 h-1" stroke="#3b3355" stroke-width="3" stroke-linecap="round"/></svg>"##;
+    let side = if bottom { "bot" } else { "top" };
+    let left = finial(&format!("rlGold-{side}-l"));
+    let right = finial(&format!("rlGold-{side}-r"));
     view! {
         <div class="roller" class:bottom=bottom>
-            <span class="fin-wrap" inner_html=finial></span>
+            <span class="fin-wrap" inner_html=left></span>
             <span class="roll"></span>
-            <span class="fin-wrap r" inner_html=finial></span>
+            <span class="fin-wrap r" inner_html=right></span>
         </div>
     }
 }
@@ -160,7 +168,19 @@ pub fn WeeklyScroll() -> impl IntoView {
     let open = move |_| {
         if let Some(w) = current.get_untracked() {
             let _ = LocalStorage::set(KEY, w.week_start.to_string());
-            phase.set(if crate::fx::reduced_motion() { Phase::Open } else { Phase::Opening });
+            if crate::fx::reduced_motion() {
+                phase.set(Phase::Open);
+            } else {
+                phase.set(Phase::Opening);
+                set_timeout(
+                    move || {
+                        if phase.try_get_untracked() == Some(Phase::Opening) {
+                            phase.try_set(Phase::Open);
+                        }
+                    },
+                    std::time::Duration::from_millis(5500),
+                );
+            }
         }
     };
 
@@ -168,7 +188,7 @@ pub fn WeeklyScroll() -> impl IntoView {
         <section class="card scroll-card">
             {move || {
                 let l = st.lang.get();
-                let today = st.clock.get().today;
+                let today = st.today.get();
                 let next_issue = piggy_core::brain::scroll_day(today) + Duration::days(7);
                 let days_left = (next_issue - today).num_days();
                 match (current.get(), phase.get()) {

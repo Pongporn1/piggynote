@@ -153,6 +153,29 @@ pub enum Action {
         #[serde(default)] due: Option<NaiveDate>,
         #[serde(default)] note: Option<String>,
     },
+    /// ปิดเป้าออมที่ออมครบแล้ว (log_expense = true จะจดเป็นรายจ่ายตามยอดที่ออมไว้ด้วย, false/null = ปิดเป้าแล้วคืนเงินเข้ามือ)
+    CompleteSavingsGoal {
+        #[serde(rename = "ref")]
+        target: String,
+        #[serde(default)]
+        log_expense: Option<bool>,
+    },
+    /// จำกฎ/เป้าหมาย/ความชอบด้านการเงินระยะยาวของเจ้าของบัญชีไว้ในความจำ (AI จะเห็นใน USER_FINANCIAL_MEMORY ทุกครั้ง)
+    SaveMemory {
+        rule: String,
+        #[serde(default)]
+        kind: Option<crate::discipline::MemoryKind>,
+    },
+    /// ลืมกฎ/ความจำการเงินข้อที่อ้างอิง
+    ForgetMemory {
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    /// แผนรวมหลายขั้นตอน (1–5 ขั้นที่ไม่ทำลายข้อมูล) ให้ผู้ใช้กดยืนยันครั้งเดียวพร้อมกัน
+    ApplyPlan {
+        title: String,
+        steps: Vec<Action>,
+    },
 }
 
 /// คำอธิบายให้ AI รู้ว่าสั่งอะไรได้บ้าง (ใส่ใน system prompt)
@@ -183,7 +206,9 @@ Allowed objects:\n\
 {{\"do\":\"set_theme\",\"theme\":\"dark|light|auto\"}}\n\
 {{\"do\":\"set_lang\",\"lang\":\"th|en\"}}\n\
 {{\"do\":\"open\",\"screen\":\"home|add|stats|history|settings|recurring|loans|scan|habits|savings|wishlist\"}}\n\
-To change EXISTING things use its ref from ALL_DATA (the [ref] at the start of LEDGER / RECURRING_MONTHLY / OPEN_LOANS / SAVINGS_GOALS / WISHLIST / PLANNED_EXPENSES lines):\n\
+{{\"do\":\"save_memory\",\"rule\":\"short financial rule/goal/preference (<=120 chars)\",\"kind\":\"constraint|goal|preference\"}} — remember a long-term rule when the user explicitly asks you to remember it\n\
+{{\"do\":\"apply_plan\",\"title\":\"short plan title\",\"steps\":[...1-5 non-destructive actions...]}} — bundle a multi-step saving/payday/budget plan into ONE confirmation card (never include delete/edit/set_balance inside steps)\n\
+To change EXISTING things use its ref from ALL_DATA (the [ref] at the start of LEDGER / RECURRING_MONTHLY / OPEN_LOANS / SAVINGS_GOALS / WISHLIST / PLANNED_EXPENSES / USER_FINANCIAL_MEMORY lines):\n\
 {{\"do\":\"edit_tx\",\"ref\":\"REF\",\"kind\":\"expense|income|null\",\"amount\":N|null,\"category\":ID|null,\"note\":\"text|null\",\"date\":\"YYYY-MM-DD|null\"}} — only the fields to change, others null\n\
 {{\"do\":\"delete_tx\",\"ref\":\"REF\"}}\n\
 {{\"do\":\"edit_recurring\",\"ref\":\"REF\",\"kind\":\"expense|income|null\",\"name\":\"text|null\",\"amount\":N|null,\"day\":1-31|null,\"category\":ID|null}} — only the fields to change, others null\n\
@@ -193,9 +218,11 @@ To change EXISTING things use its ref from ALL_DATA (the [ref] at the start of L
 {{\"do\":\"delete_loan\",\"ref\":\"REF\"}}\n\
 {{\"do\":\"edit_savings_goal\",\"ref\":\"REF\",\"name\":\"text|null\",\"target\":N|null,\"deadline\":\"YYYY-MM-DD|null\"}} — only the fields to change, others null\n\
 {{\"do\":\"savings_move\",\"ref\":\"REF\",\"amount\":N}} — positive = put money into the goal, negative = take it back out\n\
+{{\"do\":\"complete_savings_goal\",\"ref\":\"REF\",\"log_expense\":true|false}} — finish a goal (log_expense true = spend the saved money on the goal item; false = close & return saved cash to balance)\n\
 {{\"do\":\"delete_savings_goal\",\"ref\":\"REF\"}} — saved money returns to the balance\n\
 {{\"do\":\"decide_wish\",\"ref\":\"REF\",\"buy\":true|false}} — true = bought it (records the expense), false = decided not to buy\n\
 {{\"do\":\"delete_planned\",\"ref\":\"REF\"}}\n\
+{{\"do\":\"forget_memory\",\"ref\":\"REF\"}} — remove a saved financial memory rule\n\
 {{\"do\":\"set_balance\",\"amount\":N}} — the user says how much money they really have right now; corrects the balance\n\
 Never invent a ref that is not in ALL_DATA. Expense category IDs: {}. Income category IDs: {}.",
         exp.join(", "),
@@ -313,14 +340,14 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
             Action::AddRecurring { kind, name: name(&n)?.chars().take(40).collect(), amount: money(amount)?, day, category: cat(kind, &category) }
         }
         Action::AddPlanned { name: n, amount, date, category } => Action::AddPlanned {
-            name: name(&n)?,
+            name: name(&n)?.chars().take(40).collect(),
             amount: money(amount)?,
             date: day_in(date, today, 0, 730)?,
             category: Some(cat(Kind::Expense, category.as_deref().unwrap_or("other"))),
         },
-        Action::AddWish { name: n, price } => Action::AddWish { name: name(&n)?, price: money(price)? },
+        Action::AddWish { name: n, price } => Action::AddWish { name: name(&n)?.chars().take(40).collect(), price: money(price)? },
         Action::AddSavingsGoal { name: n, target, deadline } => Action::AddSavingsGoal {
-            name: name(&n)?,
+            name: name(&n)?.chars().take(40).collect(),
             target: money(target)?,
             deadline: deadline.map(|d| day_in(d, today, 0, 3650)).transpose()?,
         },
@@ -412,6 +439,41 @@ pub fn check(a: Action, today: NaiveDate) -> Result<Action, &'static str> {
             }
             Action::EditLoan { target, person, amount, due, note: n }
         }
+        Action::CompleteSavingsGoal { target, log_expense } => Action::CompleteSavingsGoal {
+            target: reference(&target)?,
+            log_expense: Some(log_expense.unwrap_or(false)),
+        },
+        Action::SaveMemory { rule, kind } => {
+            let cleaned: String = rule
+                .trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(crate::discipline::MAX_MEMORY_LEN)
+                .collect();
+            if cleaned.is_empty() {
+                return Err("memory");
+            }
+            Action::SaveMemory { rule: cleaned, kind: Some(kind.unwrap_or_default()) }
+        }
+        Action::ForgetMemory { target } => Action::ForgetMemory { target: reference(&target)? },
+        Action::ApplyPlan { title, steps } => {
+            let title = name(&title)?;
+            if steps.is_empty() || steps.len() > 5 {
+                return Err("plan steps");
+            }
+            let mut checked = Vec::with_capacity(steps.len());
+            for step in steps {
+                if matches!(step, Action::ApplyPlan { .. }) {
+                    return Err("nested plan");
+                }
+                let s = check(step, today)?;
+                if s.destructive() || !s.changes_data() {
+                    return Err("unsafe plan step");
+                }
+                checked.push(s);
+            }
+            Action::ApplyPlan { title, steps: checked }
+        }
     })
 }
 
@@ -437,6 +499,20 @@ pub fn resolve<'a, T>(items: &'a [T], target: &str, id: impl Fn(&T) -> &str) -> 
     found.next().is_none().then_some(first)
 }
 
+/// ตรวจว่างานนี้ปลอดภัยพอที่จะรันอัตโนมัติภายใต้โหมด `AutoSafe` (opt-in) หรือไม่
+/// กฎเหล็ก: อนุญาตเฉพาะ `AddTx` รายจ่ายที่มั่นใจสูง (เช่น สลิปผู้รับเดิม) และยอดไม่เกินเพดานที่ผู้ใช้ตั้งไว้
+pub fn can_auto_apply(prefs: &crate::discipline::AgentPrefs, action: &Action, confidence_high: bool) -> bool {
+    if prefs.tier != crate::discipline::AutonomyTier::AutoSafe || !confidence_high {
+        return false;
+    }
+    match action {
+        Action::AddTx { kind: Kind::Expense, amount, .. } => {
+            amount.is_finite() && *amount >= 0.01 && *amount <= prefs.auto_max_baht + 0.005
+        }
+        _ => false,
+    }
+}
+
 impl Action {
     /// เปลี่ยนข้อมูลไหม (เปิดหน้าเฉยๆ ไม่ต้องยืนยัน)
     pub fn changes_data(&self) -> bool {
@@ -454,6 +530,7 @@ impl Action {
                 | Action::DeleteRecurring { .. }
                 | Action::DeleteSavingsGoal { .. }
                 | Action::DeletePlanned { .. }
+                | Action::ForgetMemory { .. }
                 | Action::SetBalance { .. }
                 | Action::EditRecurring { .. }
                 | Action::EditSavingsGoal { .. }
@@ -472,7 +549,7 @@ fn baht(v: f64) -> String {
     let s = whole.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -492,6 +569,12 @@ pub fn describe(a: &Action, th: bool) -> String {
     let c = |k: Kind, id: &str| {
         let c = category::find_or_other(k, id);
         if th { c.th.to_string() } else { c.en.to_string() }
+    };
+    let c_any = |id: &str| {
+        let found = category::find(Kind::Expense, id)
+            .or_else(|| category::find(Kind::Income, id))
+            .unwrap_or_else(|| category::find_or_other(Kind::Expense, id));
+        if th { found.th.to_string() } else { found.en.to_string() }
     };
     match (a, th) {
         (Action::AddTx { kind, amount, category, note, date }, true) => format!(
@@ -513,7 +596,7 @@ pub fn describe(a: &Action, th: bool) -> String {
         (Action::EditLastTx { amount, category, note }, th) => {
             let mut parts = vec![];
             if let Some(a) = amount { parts.push(if th { format!("ยอดเป็น {}", baht(*a)) } else { format!("amount {}", baht(*a)) }); }
-            if let Some(k) = category { parts.push(if th { format!("หมวดเป็น {}", c(Kind::Expense, k)) } else { format!("category {}", c(Kind::Expense, k)) }); }
+            if let Some(k) = category { parts.push(if th { format!("หมวดเป็น {}", c_any(k)) } else { format!("category {}", c_any(k)) }); }
             if let Some(n) = note { parts.push(if th { format!("โน้ตเป็น \"{n}\"") } else { format!("note \"{n}\"") }); }
             if th { format!("แก้รายการล่าสุด: {}", parts.join(", ")) } else { format!("Edit latest entry: {}", parts.join(", ")) }
         }
@@ -564,7 +647,10 @@ pub fn describe(a: &Action, th: bool) -> String {
             let mut parts = vec![];
             if let Some(k) = kind { parts.push(match (k, th) { (Kind::Income, true) => "เป็นรายรับ".to_string(), (Kind::Expense, true) => "เป็นรายจ่าย".into(), (Kind::Income, false) => "make it income".into(), (Kind::Expense, false) => "make it an expense".into() }); }
             if let Some(a) = amount { parts.push(if th { format!("ยอดเป็น {}", baht(*a)) } else { format!("amount {}", baht(*a)) }); }
-            if let Some(k) = category { let kk = kind.unwrap_or(Kind::Expense); parts.push(if th { format!("หมวดเป็น {}", c(kk, k)) } else { format!("category {}", c(kk, k)) }); }
+            if let Some(k) = category {
+                let label = kind.map_or_else(|| c_any(k), |kk| c(kk, k));
+                parts.push(if th { format!("หมวดเป็น {label}") } else { format!("category {label}") });
+            }
             if let Some(n) = note { parts.push(if th { format!("โน้ตเป็น \"{n}\"") } else { format!("note \"{n}\"") }); }
             if let Some(x) = date { parts.push(if th { format!("วันที่เป็น {}", d(*x)) } else { format!("date {}", d(*x)) }); }
             if th { format!("แก้รายการ: {}", parts.join(", ")) } else { format!("Edit entry: {}", parts.join(", ")) }
@@ -616,6 +702,22 @@ pub fn describe(a: &Action, th: bool) -> String {
             if let Some(x) = due { parts.push(if th { format!("นัดคืน {}", d(*x)) } else { format!("due {}", d(*x)) }); }
             if let Some(n) = note { parts.push(if th { format!("โน้ตเป็น \"{n}\"") } else { format!("note \"{n}\"") }); }
             if th { format!("แก้รายการยืม/ให้ยืม: {}", parts.join(", ")) } else { format!("Edit loan: {}", parts.join(", ")) }
+        }
+        (Action::CompleteSavingsGoal { log_expense: Some(true), .. }, true) => "ปิดเป้าออมและจดเป็นรายจ่ายตามยอดที่ออมไว้".into(),
+        (Action::CompleteSavingsGoal { log_expense: Some(true), .. }, false) => "Complete savings goal and log saved amount as expense".into(),
+        (Action::CompleteSavingsGoal { .. }, true) => "ปิดเป้าออม (เงินที่ออมกลับเข้ามือ)".into(),
+        (Action::CompleteSavingsGoal { .. }, false) => "Complete savings goal (return saved cash to balance)".into(),
+        (Action::SaveMemory { rule, .. }, true) => format!("จำกฎการเงิน: \"{rule}\""),
+        (Action::SaveMemory { rule, .. }, false) => format!("Remember rule: \"{rule}\""),
+        (Action::ForgetMemory { .. }, true) => "ลืมกฎการเงินที่บันทึกไว้".into(),
+        (Action::ForgetMemory { .. }, false) => "Forget saved financial rule".into(),
+        (Action::ApplyPlan { title, steps }, true) => {
+            let list: Vec<String> = steps.iter().map(|s| describe(s, true)).collect();
+            format!("ใช้แผน \"{title}\" ({} ขั้น): {}", steps.len(), list.join(" + "))
+        }
+        (Action::ApplyPlan { title, steps }, false) => {
+            let list: Vec<String> = steps.iter().map(|s| describe(s, false)).collect();
+            format!("Apply plan \"{title}\" ({} steps): {}", steps.len(), list.join(" + "))
         }
         (Action::Open { screen }, th) => {
             let (t, e) = match screen {
@@ -756,5 +858,48 @@ mod tests {
         let eight = (1..=10).map(|i| format!(r#"{{"do":"add_tx","kind":"expense","amount":{i},"category":"food"}}"#)).collect::<Vec<_>>().join(",");
         let (_, acts) = extract(&format!("<actions>[{eight}]</actions>"));
         assert_eq!(acts.len(), 8);
+    }
+
+    #[test]
+    fn validates_apply_plan_memory_complete_goal_and_autonomy_gate() {
+        use crate::discipline::{AgentPrefs, AutonomyTier, MemoryKind};
+        let today = d("2026-11-17");
+        // ApplyPlan valid bundle
+        let ok_plan = Action::ApplyPlan {
+            title: "แผนวันเงินเดือนออก".into(),
+            steps: vec![
+                Action::SavingsMove { target: "g1234567".into(), amount: 1000.0 },
+                Action::SetDailyBudget { amount: Some(200.0) },
+            ],
+        };
+        let checked = check(ok_plan, today).unwrap();
+        assert!(describe(&checked, true).contains("แผนวันเงินเดือนออก"));
+        // Reject destructive or nested step inside ApplyPlan
+        let bad_destructive = Action::ApplyPlan {
+            title: "bad".into(),
+            steps: vec![Action::DeleteLastTx],
+        };
+        assert!(check(bad_destructive, today).is_err());
+        let bad_nested = Action::ApplyPlan {
+            title: "nested".into(),
+            steps: vec![Action::ApplyPlan { title: "inner".into(), steps: vec![Action::SetDailyBudget { amount: Some(100.0) }] }],
+        };
+        assert!(check(bad_nested, today).is_err());
+
+        // Memory + CompleteSavingsGoal
+        let mem = check(Action::SaveMemory { rule: "ห้ามแตะเงินฉุกเฉิน 5,000".into(), kind: Some(MemoryKind::Constraint) }, today).unwrap();
+        assert!(describe(&mem, true).contains("ห้ามแตะเงินฉุกเฉิน"));
+        assert!(check(Action::ForgetMemory { target: "m1234567".into() }, today).unwrap().destructive());
+        assert!(check(Action::CompleteSavingsGoal { target: "g1234567".into(), log_expense: Some(true) }, today).is_ok());
+
+        // Autonomy gate: default ConfirmAll never auto-applies; AutoSafe allows only high-confidence expense <= cap
+        let small = Action::AddTx { kind: Kind::Expense, amount: 65.0, category: "drink".into(), note: Some("กาแฟ".into()), date: Some(today) };
+        let big = Action::AddTx { kind: Kind::Expense, amount: 500.0, category: "shopping".into(), note: None, date: Some(today) };
+        assert!(!can_auto_apply(&AgentPrefs::default(), &small, true));
+        let auto = AgentPrefs { tier: AutonomyTier::AutoSafe, auto_max_baht: 100.0, proactive: true };
+        assert!(can_auto_apply(&auto, &small, true));
+        assert!(!can_auto_apply(&auto, &small, false));
+        assert!(!can_auto_apply(&auto, &big, true));
+        assert!(!can_auto_apply(&auto, &Action::DeleteLastTx, true));
     }
 }

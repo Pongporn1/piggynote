@@ -139,10 +139,21 @@ fn mark_asked(day: NaiveDate) {
 pub fn BlankDayPrompt() -> impl IntoView {
     let st = use_app();
     let tick = RwSignal::new(0u32); // บังคับวาดใหม่หลังกด "ไว้ก่อน"
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct SmartClock {
+        today: NaiveDate,
+        bucket: u32,
+        tz: i32,
+    }
+    let clk = Memo::new(move |_| {
+        let c = st.clock.get();
+        SmartClock { today: c.today, bucket: c.minute / 5, tz: c.tz_offset_min }
+    });
     move || {
         tick.get();
         let l = st.lang.get();
-        let clock = st.clock.get();
+        let s = clk.get();
+        let clock = piggy_core::brain::Clock { today: s.today, minute: s.bucket * 5, tz_offset_min: s.tz };
         let today = clock.today;
         let marks = st.profile.with(|p| p.as_ref().map(|p| p.discipline.no_spend.clone()).unwrap_or_default());
         let skipped = asked();
@@ -211,10 +222,20 @@ pub fn BlankDayPrompt() -> impl IntoView {
 #[component]
 pub fn GuessChips(on_pick: Callback<piggy_core::guess::Guess>) -> impl IntoView {
     let st = use_app();
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct GuessClock {
+        today: NaiveDate,
+        bucket: u32,
+        tz: i32,
+    }
+    let clk = Memo::new(move |_| {
+        let c = st.clock.get();
+        GuessClock { today: c.today, bucket: c.minute / 5, tz: c.tz_offset_min }
+    });
     move || {
         let l = st.lang.get();
-        let clock = st.clock.get();
-        let guesses = st.txs.with(|t| piggy_core::guess::next(t, clock.today, clock.minute, clock.tz_offset_min, 3));
+        let c = clk.get();
+        let guesses = st.txs.with(|t| piggy_core::guess::next(t, c.today, c.bucket * 5, c.tz, 3));
         if guesses.is_empty() {
             return ().into_any();
         }
@@ -318,8 +339,18 @@ pub fn run_autos(st: AppState) {
     }
     RUNNING.with(|r| r.set(true));
     spawn_local(async move {
+        let uid = crate::agent_log::account_id(st);
+        let l = st.lang.get_untracked();
         for a in due {
             if let Ok(id) = log_now(st, a.kind, &a.note, &a.category, a.amount, clock.today).await {
+                let undo = (!id.starts_with("local-")).then(|| crate::agent_log::UndoOp::DeleteTx { id: id.clone() });
+                let summary = match l {
+                    Lang::Th => format!("จดกิจวัตรอัตโนมัติ {} {}", a.note, i18n::money(a.amount)),
+                    Lang::En => format!("Auto-logged {} {}", a.note, i18n::money(a.amount)),
+                };
+                let ak = format!("auto:{}:{}", clock.today, a.key);
+                crate::agent_log::mark_executed(&uid, &ak);
+                crate::agent_log::record_log(&uid, &ak, crate::agent_log::AgentSource::Autopilot, summary, undo);
                 day_push(AUTO_DONE, clock.today, (a.key.clone(), id));
             }
         }
@@ -510,5 +541,24 @@ pub fn pick_payee(st: AppState, raw_payee: &str, income: bool, amount: Option<f6
             amount: t.amount,
         });
         piggy_core::payee::pick_with_amount(&links, raw_payee, income, amount, entries)
+    })
+}
+
+/// คืนตัวเลือกประวัติชื่อ+หมวดของผู้รับบนสลิปนี้สูงสุด `limit` รายการ (ไว้แสดงเป็นชิปเลือกเร็วบนหน้าสแกน/แชท)
+pub fn suggest_payees(st: AppState, raw_payee: &str, income: bool, amount: Option<f64>, limit: usize) -> Vec<piggy_core::payee::Pick> {
+    let links = st.profile.with_untracked(|p| p.as_ref().map(|p| p.discipline.payees.clone()).unwrap_or_default());
+    if links.is_empty() {
+        return Vec::new();
+    }
+    st.txs.with_untracked(|txs| {
+        let entries = txs.iter().map(|t| piggy_core::payee::Entry {
+            id: &t.id,
+            income: t.kind == Kind::Income,
+            note: t.note.as_deref().unwrap_or(""),
+            category: &t.category,
+            date: t.date,
+            amount: t.amount,
+        });
+        piggy_core::payee::suggest_with_amount(&links, raw_payee, income, amount, entries, limit)
     })
 }

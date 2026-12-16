@@ -12,6 +12,7 @@ pub mod coach;
 pub mod discipline;
 pub mod jwt;
 pub mod agent;
+pub mod agent_sim;
 pub mod alerts;
 pub mod guess;
 pub mod lookup;
@@ -19,6 +20,7 @@ pub mod model;
 pub mod payday;
 pub mod payee;
 pub mod plan;
+pub mod proactive;
 pub mod quick;
 pub mod routine;
 

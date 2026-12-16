@@ -407,6 +407,19 @@ pub async fn logout(st: AppState) {
     st.txs.set(Vec::new());
     st.recurring.set(Vec::new());
     st.loans.set(Vec::new());
+    if let Some(ep) = crate::bridge::push_disable().await {
+        if let Some(ref s) = session {
+            let body = serde_json::json!({ "endpoint": ep }).to_string();
+            let _ = send_with_timeout(
+                Request::post("/api/push/unsubscribe")
+                    .header("Authorization", &format!("Bearer {}", s.access_token))
+                    .header("Content-Type", "application/json"),
+                Some(&body),
+                5_000,
+            )
+            .await;
+        }
+    }
     if let (Some(cfg), Some(s)) = (cfg, session) {
         // scope=local = ออกจากระบบเฉพาะเครื่องนี้ (ค่าเริ่มต้นของ Supabase คือ global
         // ซึ่งเตะทุกเครื่องที่ล็อกอินบัญชีเดียวกันออกหมด เช่น กดออกบนคอม แล้ว iPad ก็หลุดตาม)
@@ -624,8 +637,7 @@ fn should_retry_queue_err(err: &str) -> bool {
 pub async fn flush_queue(st: AppState) -> usize {
     let gen = SESSION_GEN.with(std::cell::Cell::get);
     let mut sent = 0;
-    loop {
-        let Some(QueuedTx { tx: local, slip_payee }) = queued_entries().into_iter().next() else { break };
+    while let Some(QueuedTx { tx: local, slip_payee }) = queued_entries().into_iter().next() {
         let new = NewTx {
             kind: local.kind,
             amount: local.amount,
@@ -889,9 +901,9 @@ pub async fn sync_brain(st: AppState) {
             st.weeks.update(|w| {
                 w.retain(|x| x.week_start != row.week_start);
                 w.insert(0, row);
-                w.sort_by(|a, b| b.week_start.cmp(&a.week_start));
+                w.sort_by_key(|a| std::cmp::Reverse(a.week_start));
             });
-            let _ = LocalStorage::set(BRAIN_KEY, &st.weeks.get_untracked());
+            let _ = LocalStorage::set(BRAIN_KEY, st.weeks.get_untracked());
         }
     }
 }

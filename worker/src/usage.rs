@@ -533,7 +533,7 @@ async fn backup(input: &Value, deep: bool) -> Result<Value> {
         });
         return match futures_util::future::select(gem, others).await {
             futures_util::future::Either::Left((Ok(v), _)) => Ok(v),
-            futures_util::future::Either::Left((Err(_), others)) => others.await,
+            futures_util::future::Either::Left((Err(_), _)) => chain(rest, input).await,
             futures_util::future::Either::Right((Ok(v), _)) => {
                 console_log!("backup: gemini slower than {hedge}s, used next backup");
                 Ok(v)
@@ -618,7 +618,12 @@ async fn call_backup(b: &Backup, key: &str, input: &Value) -> std::result::Resul
         let req = Request::new_with_init(b.url, &init).map_err(|e| (0, e))?;
         // จำกัดเวลารอ: ตัวไหนค้าง (เคยเจอค้าง 2 นาที) ให้ตัดทิ้งแล้วไปตัวถัดไป ผู้ใช้จะได้ไม่ต้องรอนาน
         let fetch = Fetch::Request(req);
-        let send = Box::pin(fetch.send());
+        let send = Box::pin(async move {
+            let mut resp = fetch.send().await.map_err(|e| (0, e))?;
+            let status = resp.status_code();
+            let text = resp.text().await.unwrap_or_default();
+            Ok::<(u16, String), (u16, Error)>((status, text))
+        });
         let is_img = has_image(input);
         let wait = match (matches!(b.think, Think::Gemini), is_img) {
             (true, true) => VISION_GEMINI_TIMEOUT_SECS,
@@ -627,15 +632,13 @@ async fn call_backup(b: &Backup, key: &str, input: &Value) -> std::result::Resul
             (false, false) => BACKUP_TIMEOUT_SECS,
         };
         let limit = Box::pin(Delay::from(std::time::Duration::from_secs(wait)));
-        let mut resp = match futures_util::future::select(send, limit).await {
-            futures_util::future::Either::Left((r, _)) => r.map_err(|e| (0, e))?,
+        let (status, text) = match futures_util::future::select(send, limit).await {
+            futures_util::future::Either::Left((r, _)) => r?,
             futures_util::future::Either::Right(_) => {
                 console_error!("backup ai {} timeout", b.name);
                 return Err(fail(TIMEOUT, format!("backup ai {}: timeout", b.name)));
             }
         };
-        let status = resp.status_code();
-        let text = resp.text().await.unwrap_or_default();
         if status == 400 && effort.is_some() && text.contains("reasoning") {
             continue;
         }

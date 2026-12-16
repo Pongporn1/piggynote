@@ -10,8 +10,12 @@ use crate::state::{use_app, Modal, Theme};
 use chrono::NaiveDate;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use piggy_core::{budget, category, discipline};
-use piggy_core::{Kind, Profile};
+use piggy_core::model::{self, LoanUpdate};
+use piggy_core::{budget, cash, category, discipline};
+use piggy_core::{Kind, Loan, LoanDir, NewLoan, NewRecurring, NewTx, Profile, Recurring, Tx};
+use std::collections::HashMap;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
 
 #[component]
 pub fn SettingsPage() -> impl IntoView {
@@ -137,6 +141,126 @@ pub fn SettingsPage() -> impl IntoView {
         });
     };
 
+    let restore_plan = RwSignal::new(None::<RestorePlan>);
+    let restoring = RwSignal::new(false);
+
+    let on_backup_file = move |ev: leptos::ev::Event| {
+        let l = st.lang.get_untracked();
+        let Some(input) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+        let Some(file) = input.files().and_then(|fs| fs.get(0)) else { return };
+        input.set_value("");
+        if file.size() > 10_000_000.0 {
+            st.notify(tr(l, "ไฟล์สำรองใหญ่เกินไป (จำกัด 10 MB)", "Backup file is too large (max 10 MB)"));
+            return;
+        }
+        let existing_txs = st.txs.get_untracked();
+        let existing_recs = st.recurring.get_untracked();
+        let existing_loans = st.loans.get_untracked();
+        spawn_local(async move {
+            let l = st.lang.get_untracked();
+            let Ok(val) = JsFuture::from(file.text()).await else {
+                st.notify(tr(l, "อ่านไฟล์นี้ไม่ได้", "Could not read this file"));
+                return;
+            };
+            let Some(text) = val.as_string() else {
+                st.notify(tr(l, "อ่านไฟล์นี้ไม่ได้", "Could not read this file"));
+                return;
+            };
+            match parse_and_plan_restore(&text, &existing_txs, &existing_recs, &existing_loans) {
+                Ok(plan) => {
+                    if plan.is_empty() {
+                        st.notify(tr(l, "ไม่มีข้อมูลใหม่ให้นำเข้า (ทุกอย่างมีอยู่แล้ว)", "Nothing new to restore — everything is already here"));
+                    } else {
+                        restore_plan.try_set(Some(plan));
+                    }
+                }
+                Err(_) => st.notify(tr(l, "ไฟล์สำรองไม่ถูกต้องหรือไม่รองรับ", "Invalid or unsupported backup file")),
+            }
+        });
+    };
+
+    let confirm_restore = move |_| {
+        if restoring.get_untracked() {
+            return;
+        }
+        let Some(plan) = restore_plan.get_untracked() else { return };
+        restoring.set(true);
+        spawn_local(async move {
+            let mut added = 0usize;
+            let mut failed = 0usize;
+            if let Some(p) = plan.profile {
+                match api::save_profile(st, &p).await {
+                    Ok(saved) => {
+                        st.profile.set(Some(saved));
+                        added += 1;
+                    }
+                    Err(e) if e == "session expired" => {
+                        restoring.try_set(false);
+                        st.notify(e);
+                        return;
+                    }
+                    Err(_) => failed += 1,
+                }
+            }
+            for tx in plan.txs {
+                match api::add_tx(st, &tx).await {
+                    Ok(_) => added += 1,
+                    Err(e) if e == "session expired" => {
+                        restoring.try_set(false);
+                        st.notify(e);
+                        return;
+                    }
+                    Err(_) => failed += 1,
+                }
+            }
+            for rec in plan.recurring {
+                match api::add_recurring(st, &rec).await {
+                    Ok(_) => added += 1,
+                    Err(e) if e == "session expired" => {
+                        restoring.try_set(false);
+                        st.notify(e);
+                        return;
+                    }
+                    Err(_) => failed += 1,
+                }
+            }
+            for (loan, upd) in plan.loans {
+                match api::add_loan(st, &loan).await {
+                    Ok(saved) => {
+                        added += 1;
+                        if let Some(u) = upd {
+                            if api::update_loan(st, &saved.id, &u).await.is_err() {
+                                failed += 1;
+                            }
+                        }
+                    }
+                    Err(e) if e == "session expired" => {
+                        restoring.try_set(false);
+                        st.notify(e);
+                        return;
+                    }
+                    Err(_) => failed += 1,
+                }
+            }
+            api::reload(st).await;
+            restoring.try_set(false);
+            let l = st.lang.get_untracked();
+            if failed == 0 {
+                restore_plan.try_set(None);
+                st.notify(match l {
+                    i18n::Lang::Th => format!("กู้คืนข้อมูลแล้ว {added} รายการ"),
+                    i18n::Lang::En => format!("Restored {added} items"),
+                });
+            } else {
+                restore_plan.try_set(None);
+                st.notify(match l {
+                    i18n::Lang::Th => format!("นำเข้าสำเร็จ {added} รายการ · ไม่สำเร็จ {failed} รายการ"),
+                    i18n::Lang::En => format!("Restored {added} items · {failed} failed"),
+                });
+            }
+        });
+    };
+
     let email = move || st.session.with(|s| s.as_ref().and_then(|s| s.email.clone())).unwrap_or_default();
 
     view! {
@@ -218,6 +342,7 @@ pub fn SettingsPage() -> impl IntoView {
         <AboutCard/>
         <AutoLogCard/>
         <PayeeMemoryCard/>
+        <AgentSettingsCard/>
         <PushCard/>
         <QuickLinkCard/>
 
@@ -225,9 +350,56 @@ pub fn SettingsPage() -> impl IntoView {
             <h3 class="hand">{move || tr(st.lang.get(), "ข้อมูลของฉัน", "My data")}</h3>
             <p class="muted small">{move || format!("{} {}", tr(st.lang.get(), "บัญชี:", "Account:"), email())}</p>
             <button class="btn" on:click=export_json>{move || tr(st.lang.get(), "สำรองข้อมูลทั้งหมด (JSON)", "Full backup (JSON)")}</button>
+            <label class="btn" style="display:flex;cursor:pointer;margin:10px 0 0">
+                <input type="file" accept=".json,application/json" class="hidden-input"
+                    disabled=move || restoring.get() on:change=on_backup_file/>
+                <span>{move || tr(st.lang.get(), "นำเข้าข้อมูลสำรอง (JSON)", "Restore backup (JSON)")}</span>
+            </label>
+            <Show when=move || restore_plan.with(|p| p.is_some())>
+                {move || restore_plan.get().map(|plan| {
+                    let l = st.lang.get();
+                    let summary = match l {
+                        i18n::Lang::Th => format!(
+                            "พร้อมกู้คืน: {}โปรไฟล์ · {} รายการ · {} รายการประจำ · {} หนี้ (ข้าม {} ซ้ำ, {} ไม่สมบูรณ์)",
+                            if plan.profile.is_some() { "ตั้งค่า" } else { "ไม่แก้" },
+                            plan.txs.len(),
+                            plan.recurring.len(),
+                            plan.loans.len(),
+                            plan.skipped_dups,
+                            plan.skipped_invalid,
+                        ),
+                        i18n::Lang::En => format!(
+                            "Ready to restore: {} · {} entries · {} recurring · {} loans (skipped {} duplicates, {} invalid)",
+                            if plan.profile.is_some() { "profile settings" } else { "keep profile" },
+                            plan.txs.len(),
+                            plan.recurring.len(),
+                            plan.loans.len(),
+                            plan.skipped_dups,
+                            plan.skipped_invalid,
+                        ),
+                    };
+                    view! {
+                        <div class="card" style="margin-top:10px">
+                            <p class="small">{summary}</p>
+                            <div class="row">
+                                <button type="button" class="btn primary" disabled=move || restoring.get() on:click=confirm_restore>
+                                    {if restoring.get() {
+                                        tr(l, "กำลังนำเข้า…", "Restoring…")
+                                    } else {
+                                        tr(l, "ยืนยันนำเข้า", "Confirm restore")
+                                    }}
+                                </button>
+                                <button type="button" class="btn" disabled=move || restoring.get() on:click=move |_| restore_plan.set(None)>
+                                    {tr(l, "ยกเลิก", "Cancel")}
+                                </button>
+                            </div>
+                        </div>
+                    }
+                })}
+            </Show>
             <button class="btn" on:click=export>{move || tr(st.lang.get(), "ส่งออกรายการ (CSV / Excel)", "Export entries (CSV)")}</button>
-            <p class="muted small">{move || tr(st.lang.get(), "JSON = สำรองครบทุกอย่าง · CSV = รายการสำหรับ Excel",
-                "JSON = full backup · CSV = entries for Excel")}</p>
+            <p class="muted small">{move || tr(st.lang.get(), "JSON = สำรองครบทุกอย่าง (สำรอง/กู้คืน) · CSV = รายการสำหรับ Excel",
+                "JSON = full backup (export/restore) · CSV = entries for Excel")}</p>
             <button class="btn" on:click=move |_| spawn_local(api::logout(st))>{move || tr(st.lang.get(), "ออกจากระบบ", "Sign out")}</button>
             <button class="btn danger" on:click=move |_| st.modal.set(Some(Modal::ConfirmWipe))>{move || tr(st.lang.get(), "ลบข้อมูลทั้งหมด", "Delete all data")}</button>
         </div>
@@ -267,6 +439,15 @@ fn PushCard() -> impl IntoView {
                         if api::push_test(st).await.unwrap_or(0) == 0 {
                             st.notify(tr(l, "เปิดแล้ว แต่ส่งทดสอบไม่ถึง ลองกด 'ทดสอบ' อีกครั้ง", "On, but the test didn't arrive — try 'Test' again"));
                         }
+                    }
+                    Err(e) if e.contains("owned by another account") || e.contains("403") => {
+                        let _ = bridge::push_disable().await;
+                        status.try_set(Some(PushStatus::Off));
+                        st.notify(tr(
+                            l,
+                            "ล้างสิทธิ์แจ้งเตือนของบัญชีเดิมบนเครื่องนี้แล้ว กรุณากดเปิดอีกครั้ง",
+                            "Cleared prior account's push link on this browser — tap Enable once more",
+                        ));
                     }
                     Err(e) => st.notify(e),
                 },
@@ -702,5 +883,414 @@ fn EnFontPicker() -> impl IntoView {
                 })
                 .collect_view()}
         </div>
+    }
+}
+
+/// ตั้งค่าผู้ช่วย AI Agent: ระดับความอัตโนมัติ (opt-in), ความจำกฎการเงินระยะยาว, และประวัติพร้อมปุ่มย้อนกลับ
+#[component]
+fn AgentSettingsCard() -> impl IntoView {
+    let st = use_app();
+    let initial_cap = st.profile.with_untracked(|p| {
+        p.as_ref()
+            .map(|x| fmt_money_input(x.discipline.agent.auto_max_baht))
+            .unwrap_or_else(|| fmt_money_input(discipline::DEFAULT_AUTO_MAX_BAHT))
+    });
+    let cap_txt = RwSignal::new(initial_cap);
+    let new_rule = RwSignal::new(String::new());
+    let new_kind = RwSignal::new("preference".to_string());
+    let undoing_id = RwSignal::new(Option::<String>::None);
+
+    let save_cap = move |_| {
+        let l = st.lang.get_untracked();
+        let Some(val) = parse_money(&cap_txt.get_untracked())
+            .filter(|v| (discipline::MIN_AUTO_MAX_BAHT..=discipline::MAX_AUTO_MAX_BAHT).contains(v))
+        else {
+            st.notify(tr(l, "เพดานต้องอยู่ระหว่าง ฿10 – ฿5,000", "Cap must be between ฿10 and ฿5,000"));
+            return;
+        };
+        let rounded = cash::baht(cash::satang(val));
+        cap_txt.set(fmt_money_input(rounded));
+        st.update_discipline(move |d| d.agent.auto_max_baht = rounded);
+        st.notify(tr(l, "บันทึกเพดานอัตโนมัติแล้ว", "Auto-log cap saved"));
+    };
+
+    let add_memory = move |_| {
+        let l = st.lang.get_untracked();
+        let text: String = new_rule.get_untracked().trim().chars().filter(|c| !c.is_control()).take(discipline::MAX_MEMORY_LEN).collect();
+        if text.is_empty() {
+            return;
+        }
+        let kind = match new_kind.get_untracked().as_str() {
+            "constraint" => discipline::MemoryKind::Constraint,
+            "goal" => discipline::MemoryKind::Goal,
+            _ => discipline::MemoryKind::Preference,
+        };
+        let today = st.today.get_untracked();
+        let norm = text.to_lowercase();
+        st.update_discipline(move |d| {
+            d.memories.retain(|m| m.text.trim().to_lowercase() != norm);
+            d.memories.push(discipline::MemoryRule {
+                id: super::new_id(),
+                text,
+                kind,
+                created: Some(today),
+            });
+            let extra = d.memories.len().saturating_sub(discipline::MAX_MEMORIES);
+            if extra > 0 {
+                d.memories.drain(..extra);
+            }
+        });
+        new_rule.set(String::new());
+        st.notify(tr(l, "จำกฎการเงินนี้ไว้ให้แล้ว", "Financial rule saved"));
+    };
+
+    view! {
+        <div class="card">
+            <h3 class="hand">{move || tr(st.lang.get(), "ผู้ช่วย AI Agent", "AI Financial Agent")}</h3>
+            <p class="muted small">{move || tr(st.lang.get(),
+                "ควบคุมว่าให้ผู้ช่วยเตือนเชิงรุก จดอัตโนมัติแค่ไหน จำกฎอะไรบ้าง และย้อนกลับสิ่งที่ AI ทำได้ทุกเมื่อ",
+                "Control proactive alerts, opt-in auto-logging, long-term memory rules, and undo any agent action"
+            )}</p>
+
+            // 1) การ์ดเตือนเชิงรุก (Proactive Triggers)
+            <label class="check">
+                <input type="checkbox"
+                    prop:checked=move || st.profile.with(|p| p.as_ref().map(|x| x.discipline.agent.proactive).unwrap_or(true))
+                    on:change=move |e| {
+                        let on = event_target_checked(&e);
+                        st.update_discipline(move |d| d.agent.proactive = on);
+                    }/>
+                {move || tr(st.lang.get(), "การ์ดเตือนเชิงรุกบนหน้าแรก (บิลใกล้ขาดมือ / วันเงินออก / รายการซ้ำ)", "Proactive Home cards (Cash-Cliff / Payday / Watchdog)")}
+            </label>
+
+            // 2) Autonomy Tier (opt-in)
+            <label>{move || tr(st.lang.get(), "ระดับความอัตโนมัติ", "Autonomy level")}</label>
+            <div class="seg">
+                {[
+                    (discipline::AutonomyTier::ConfirmAll, "ยืนยันทุกครั้ง (แนะนำ)", "Confirm all (default)"),
+                    (discipline::AutonomyTier::AutoSafe, "⚡ จดอัตโนมัติยอดเล็ก", "⚡ Auto-safe (opt-in)"),
+                ].into_iter().map(|(tier, th, en)| {
+                    view! {
+                        <button type="button"
+                            class:on=move || st.profile.with(|p| p.as_ref().map(|x| x.discipline.agent.tier).unwrap_or_default()) == tier
+                            on:click=move |_| st.update_discipline(move |d| d.agent.tier = tier)>
+                            {move || tr(st.lang.get(), th, en)}
+                        </button>
+                    }
+                }).collect_view()}
+            </div>
+            <Show when=move || st.profile.with(|p| p.as_ref().map(|x| x.discipline.agent.tier).unwrap_or_default()) == discipline::AutonomyTier::AutoSafe>
+                <div class="row" style="margin-top:8px">
+                    <div class="money-input" style="flex:1">
+                        <span>"฿"</span>
+                        <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="100"
+                            prop:value=move || cap_txt.get()
+                            on:input=move |e| cap_txt.set(event_target_value(&e))/>
+                    </div>
+                    <button type="button" class="btn small" on:click=save_cap>
+                        {move || tr(st.lang.get(), "ตั้งเพดาน", "Save cap")}
+                    </button>
+                </div>
+                <p class="muted small">{move || tr(st.lang.get(),
+                    "เฉพาะสลิปผู้รับเดิมหรือกิจวัตรประจำที่ไม่ซ้ำ ยอดไม่เกินเพดานนี้ (฿10–฿5,000) · งานลบ/แก้/ยืม/ปรับยอดยังต้องกดยืนยันทุกครั้ง และกดย้อนกลับได้ใน 1 แตะ",
+                    "Applies only to high-confidence repeat slips & routines up to this cap (฿10–฿5,000). Deletes, edits, loans & balance overrides always require confirmation, and every action can be undone."
+                )}</p>
+            </Show>
+
+            // 3) Structured Financial Memory
+            <h4 class="hand" style="margin-top:16px">{move || tr(st.lang.get(), "🧠 ความจำกฎการเงินระยะยาว", "🧠 Long-term financial memory")}</h4>
+            <p class="muted small">{move || tr(st.lang.get(),
+                "แม่หมอเหมียวจะจำกฎเหล่านี้ไว้ทุกครั้งที่คุย (เพิ่มผ่านแชตหรือตรงนี้ได้ สูงสุด 20 ข้อ)",
+                "Madam Meow respects these rules in every chat (add via chat or here, up to 20)"
+            )}</p>
+            {move || {
+                let l = st.lang.get();
+                let mems = st.profile.with(|p| p.as_ref().map(|x| x.discipline.memories.clone()).unwrap_or_default());
+                if mems.is_empty() {
+                    view! { <p class="muted small">{tr(l, "ยังไม่มีกฎที่บันทึกไว้ เช่น \"ห้ามแตะเงินฉุกเฉิน 5,000\"", "No saved rules yet — e.g. \"Never touch ฿5,000 emergency fund\"")}</p> }.into_any()
+                } else {
+                    view! {
+                        <div class="memory-list">
+                            {mems.into_iter().map(|m| {
+                                let id = m.id.clone();
+                                let badge = match m.kind {
+                                    discipline::MemoryKind::Constraint => tr(l, "ข้อห้าม", "Rule"),
+                                    discipline::MemoryKind::Goal => tr(l, "เป้าหมาย", "Goal"),
+                                    discipline::MemoryKind::Preference => tr(l, "ความชอบ", "Pref"),
+                                };
+                                view! {
+                                    <div class="memory-item">
+                                        <span class="chip">{badge}</span>
+                                        <span class="memory-text">{m.text}</span>
+                                        <button type="button" class="link small" on:click=move |_| {
+                                            let del_id = id.clone();
+                                            st.update_discipline(move |d| d.memories.retain(|x| x.id != del_id));
+                                        }>{tr(l, "ลบ", "Remove")}</button>
+                                    </div>
+                                }
+                            }).collect_view()}
+                        </div>
+                    }.into_any()
+                }
+            }}
+            <div class="memory-add">
+                <select prop:value=move || new_kind.get() on:change=move |e| new_kind.set(event_target_value(&e))>
+                    <option value="preference">{move || tr(st.lang.get(), "ความชอบ", "Preference")}</option>
+                    <option value="constraint">{move || tr(st.lang.get(), "ข้อห้าม", "Constraint")}</option>
+                    <option value="goal">{move || tr(st.lang.get(), "เป้าหมาย", "Goal")}</option>
+                </select>
+                <input type="text" maxlength="120"
+                    placeholder=move || tr(st.lang.get(), "เช่น ห้ามแตะเงินฉุกเฉิน 5,000", "e.g. Never touch emergency fund")
+                    prop:value=move || new_rule.get()
+                    on:input=move |e| new_rule.set(event_target_value(&e))/>
+                <button type="button" class="btn small" on:click=add_memory>
+                    {move || tr(st.lang.get(), "เพิ่ม", "Add")}
+                </button>
+            </div>
+
+            // 4) Agent Activity & Undo Log
+            <h4 class="hand" style="margin-top:16px">{move || tr(st.lang.get(), "📜 ประวัติการทำงานของ AI (ย้อนกลับได้)", "📜 Agent activity & undo log")}</h4>
+            {move || {
+                crate::agent_log::track_version();
+                let l = st.lang.get();
+                let uid = crate::agent_log::account_id(st);
+                let entries: Vec<_> = crate::agent_log::list_log(&uid).into_iter().take(12).collect();
+                if entries.is_empty() {
+                    view! { <p class="muted small">{tr(l, "ยังไม่มีประวัติงานที่ AI ทำให้บนเครื่องนี้", "No agent activity recorded on this device yet")}</p> }.into_any()
+                } else {
+                    view! {
+                        <div class="agent-log-list">
+                            {entries.into_iter().map(|e| {
+                                let src = match e.source {
+                                    crate::agent_log::AgentSource::Chat => tr(l, "💬 แชต", "💬 Chat"),
+                                    crate::agent_log::AgentSource::Proactive => tr(l, "🔔 เชิงรุก", "🔔 Alert"),
+                                    crate::agent_log::AgentSource::Autopilot => tr(l, "⚡ อัตโนมัติ", "⚡ Auto"),
+                                };
+                                let can_undo = !e.undone && e.undo.is_some();
+                                let eid = e.id.clone();
+                                let eid_check = e.id.clone();
+                                view! {
+                                    <div class="agent-log-item" class:undone=e.undone>
+                                        <span class="chip">{src}</span>
+                                        <span class="al-text">{e.summary}</span>
+                                        {if e.undone {
+                                            view! { <span class="muted small">{tr(l, "ย้อนกลับแล้ว", "Undone")}</span> }.into_any()
+                                        } else if can_undo {
+                                            view! {
+                                                <button type="button" class="link small"
+                                                    disabled=move || undoing_id.get().as_deref() == Some(eid_check.as_str())
+                                                    on:click=move |_| {
+                                                        let id = eid.clone();
+                                                        undoing_id.set(Some(id.clone()));
+                                                        spawn_local(async move {
+                                                            match crate::agent_log::undo_entry(st, &id).await {
+                                                                Ok(m) => st.notify(m),
+                                                                Err(err) => st.notify(err),
+                                                            }
+                                                            undoing_id.try_set(None);
+                                                        });
+                                                    }>
+                                                    {tr(l, "↩ ย้อนกลับ", "↩ Undo")}
+                                                </button>
+                                            }.into_any()
+                                        } else {
+                                            view! { <span class="muted small">"✓"</span> }.into_any()
+                                        }}
+                                    </div>
+                                }
+                            }).collect_view()}
+                        </div>
+                    }.into_any()
+                }
+            }}
+        </div>
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct BackupFile {
+    app: String,
+    format: u32,
+    #[serde(default)]
+    profile: Option<Profile>,
+    #[serde(default)]
+    transactions: Vec<Tx>,
+    #[serde(default)]
+    recurring: Vec<Recurring>,
+    #[serde(default)]
+    loans: Vec<Loan>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct RestorePlan {
+    profile: Option<Profile>,
+    txs: Vec<NewTx>,
+    recurring: Vec<NewRecurring>,
+    loans: Vec<(NewLoan, Option<LoanUpdate>)>,
+    skipped_dups: usize,
+    skipped_invalid: usize,
+}
+
+impl RestorePlan {
+    fn is_empty(&self) -> bool {
+        self.profile.is_none() && self.txs.is_empty() && self.recurring.is_empty() && self.loans.is_empty()
+    }
+}
+
+fn norm_note(n: Option<&str>) -> String {
+    n.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("").to_string()
+}
+
+fn parse_and_plan_restore(
+    json: &str,
+    existing_txs: &[Tx],
+    existing_recs: &[Recurring],
+    existing_loans: &[Loan],
+) -> Result<RestorePlan, &'static str> {
+    let backup: BackupFile = serde_json::from_str(json).map_err(|_| "invalid json")?;
+    if backup.app != "piggynote" || backup.format != 1 {
+        return Err("unsupported format");
+    }
+    if backup.transactions.len() > 10_000 || backup.recurring.len() > 200 || backup.loans.len() > 500 {
+        return Err("too many items");
+    }
+    let profile = match backup.profile {
+        Some(p) => {
+            model::validate_profile(&p)?;
+            Some(p)
+        }
+        None => None,
+    };
+
+    let mut avail_tx: HashMap<(Kind, i64, String, NaiveDate, String), usize> = HashMap::new();
+    for t in existing_txs {
+        let key = (t.kind, cash::satang(t.amount), t.category.clone(), t.date, norm_note(t.note.as_deref()));
+        *avail_tx.entry(key).or_default() += 1;
+    }
+    let mut avail_rec: HashMap<(Kind, String, i64, u32), usize> = HashMap::new();
+    for r in existing_recs {
+        let key = (r.kind, r.name.trim().to_lowercase(), cash::satang(r.amount), r.day);
+        *avail_rec.entry(key).or_default() += 1;
+    }
+    let mut avail_loan: HashMap<(bool, String, i64, NaiveDate), usize> = HashMap::new();
+    for l in existing_loans {
+        let key = (l.direction == LoanDir::Borrow, l.person.trim().to_lowercase(), cash::satang(l.amount), l.date);
+        *avail_loan.entry(key).or_default() += 1;
+    }
+
+    let mut txs = Vec::new();
+    let mut recurring = Vec::new();
+    let mut loans = Vec::new();
+    let mut skipped_dups = 0usize;
+    let mut skipped_invalid = 0usize;
+
+    for t in backup.transactions {
+        let amt = (t.amount * 100.0).round() / 100.0;
+        let note = t.note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let new_tx = NewTx { kind: t.kind, amount: amt, category: t.category, note, date: t.date };
+        if model::validate_new_tx(&new_tx).is_err() {
+            skipped_invalid += 1;
+            continue;
+        }
+        let key = (new_tx.kind, cash::satang(new_tx.amount), new_tx.category.clone(), new_tx.date, norm_note(new_tx.note.as_deref()));
+        if let Some(cnt) = avail_tx.get_mut(&key).filter(|c| **c > 0) {
+            *cnt -= 1;
+            skipped_dups += 1;
+            continue;
+        }
+        txs.push(new_tx);
+    }
+
+    for r in backup.recurring {
+        let amt = (r.amount * 100.0).round() / 100.0;
+        let new_rec = NewRecurring { kind: r.kind, name: r.name.trim().to_string(), amount: amt, day: r.day, category: r.category, start_date: r.start_date };
+        if model::validate_recurring(&new_rec).is_err() {
+            skipped_invalid += 1;
+            continue;
+        }
+        let key = (new_rec.kind, new_rec.name.to_lowercase(), cash::satang(new_rec.amount), new_rec.day);
+        if let Some(cnt) = avail_rec.get_mut(&key).filter(|c| **c > 0) {
+            *cnt -= 1;
+            skipped_dups += 1;
+            continue;
+        }
+        recurring.push(new_rec);
+    }
+
+    for l in backup.loans {
+        let amt = (l.amount * 100.0).round() / 100.0;
+        let note = l.note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let new_loan = NewLoan { direction: l.direction, person: l.person.trim().to_string(), amount: amt, date: l.date, due_date: l.due_date, note };
+        if model::validate_loan(&new_loan).is_err() {
+            skipped_invalid += 1;
+            continue;
+        }
+        let key = (new_loan.direction == LoanDir::Borrow, new_loan.person.to_lowercase(), cash::satang(new_loan.amount), new_loan.date);
+        if let Some(cnt) = avail_loan.get_mut(&key).filter(|c| **c > 0) {
+            *cnt -= 1;
+            skipped_dups += 1;
+            continue;
+        }
+        let paid = if l.paid.is_finite() { ((l.paid * 100.0).round() / 100.0).clamp(0.0, new_loan.amount) } else { 0.0 };
+        let settled = l.settled || paid >= new_loan.amount - 0.005;
+        let upd = (paid > 0.0 || settled).then_some(LoanUpdate { paid: if settled { new_loan.amount } else { paid }, settled });
+        loans.push((new_loan, upd));
+    }
+
+    Ok(RestorePlan { profile, txs, recurring, loans, skipped_dups, skipped_invalid })
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn rejects_wrong_app_or_version() {
+        assert!(parse_and_plan_restore(r#"{"app":"other","format":1}"#, &[], &[], &[]).is_err());
+        assert!(parse_and_plan_restore(r#"{"app":"piggynote","format":2}"#, &[], &[], &[]).is_err());
+        assert!(parse_and_plan_restore("{bad", &[], &[], &[]).is_err());
+    }
+
+    #[test]
+    fn plans_restore_with_multicount_dedup_and_validation() {
+        let existing_txs = vec![Tx {
+            id: "e1".into(),
+            kind: Kind::Expense,
+            amount: 50.0,
+            category: "drink".into(),
+            note: Some("กาแฟ".into()),
+            date: d("2026-11-10"),
+            created_at: None,
+            source_key: None,
+        }];
+        let backup = serde_json::json!({
+            "app": "piggynote",
+            "format": 1,
+            "profile": { "start_balance": 1200.0, "lang": "th" },
+            "transactions": [
+                { "id": "1", "kind": "expense", "amount": 50.0, "category": "drink", "note": " กาแฟ ", "date": "2026-11-10" },
+                { "id": "2", "kind": "expense", "amount": 50.0, "category": "drink", "note": "กาแฟ", "date": "2026-11-10" },
+                { "id": "3", "kind": "expense", "amount": -5.0, "category": "food", "date": "2026-11-10" }
+            ],
+            "recurring": [
+                { "id": "r1", "kind": "income", "name": "เงินเดือน", "amount": 20000.0, "day": 25, "category": "salary", "start_date": "2026-11-01", "active": true }
+            ],
+            "loans": [
+                { "id": "l1", "direction": "lend", "person": "บอน", "amount": 300.0, "paid": 100.0, "date": "2026-11-05", "settled": false }
+            ]
+        })
+        .to_string();
+        let plan = parse_and_plan_restore(&backup, &existing_txs, &[], &[]).unwrap();
+        assert!(plan.profile.is_some());
+        assert_eq!(plan.txs.len(), 1); // first coffee deduped, second identical coffee kept!
+        assert_eq!(plan.recurring.len(), 1);
+        assert_eq!(plan.loans.len(), 1);
+        assert_eq!(plan.loans[0].1, Some(LoanUpdate { paid: 100.0, settled: false }));
+        assert_eq!(plan.skipped_dups, 1);
+        assert_eq!(plan.skipped_invalid, 1);
     }
 }

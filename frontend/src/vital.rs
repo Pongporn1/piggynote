@@ -249,7 +249,16 @@ pub fn TeamHealth() -> impl IntoView {
                 } else {
                     tr(st.lang.get(), "เงินใกล้หมด ทีมเริ่มไม่ไหวแล้ว", "Money is almost gone — the team is getting weak")
                 }}</p>
-                <button class="btn primary" on:click=move |_| st.tab.set(Tab::Add)>{move || tr(st.lang.get(), "+ จดรายรับ", "+ Add income")}</button>
+                <button class="btn primary" on:click=move |_| {
+                    st.prefill.set(Some(crate::state::Prefill {
+                        kind: piggy_core::Kind::Income,
+                        category: "salary".into(),
+                        amount: None,
+                        note: None,
+                        date: None,
+                    }));
+                    st.tab.set(Tab::Add);
+                }>{move || tr(st.lang.get(), "+ จดรายรับ", "+ Add income")}</button>
             </div>
         </Show>
     }

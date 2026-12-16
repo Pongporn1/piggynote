@@ -1050,7 +1050,8 @@ pub fn insights(txs: &[Tx], s: &Series, recs: &[Recurring], tz_offset_min: i32) 
 
     // จ่ายทุกเดือนแต่ยังไม่ได้ตั้งเป็นรายการประจำ: เดือนละครั้ง ≥ 3 เดือน ยอดต่างกันไม่เกิน 15% วันที่ใกล้กัน
     let since = end - Duration::days(125);
-    let mut monthly: HashMap<(String, String), (String, BTreeMap<(i32, u32), Vec<(u32, f64)>>)> = HashMap::new();
+    type MonthBuckets = BTreeMap<(i32, u32), Vec<(u32, f64)>>;
+    let mut monthly: HashMap<(String, String), (String, MonthBuckets)> = HashMap::new();
     for t in txs.iter().filter(|t| manual(t) && t.date >= since && t.date <= end) {
         if let Some(key) = norm(&t.note) {
             let e = monthly
@@ -1087,7 +1088,8 @@ pub fn insights(txs: &[Tx], s: &Series, recs: &[Recurring], tz_offset_min: i32) 
 /// (ทุก 7 วัน ±1 หรือทุก 27–33 วัน) ยอดต่างกันไม่เกิน 20% และยังไม่ได้ตั้งเป็นรายรับประจำ
 fn income_rhythms(txs: &[Tx], recs: &[Recurring], end: NaiveDate) -> Vec<Insight> {
     let since = end - Duration::days(125);
-    let mut groups: BTreeMap<(String, String), (String, Vec<(NaiveDate, f64)>)> = BTreeMap::new();
+    type IncomeGroup = (String, Vec<(NaiveDate, f64)>);
+    let mut groups: BTreeMap<(String, String), IncomeGroup> = BTreeMap::new();
     for t in txs.iter().filter(|t| t.kind == Kind::Income && !t.is_auto() && t.date >= since && t.date <= end) {
         let key = norm(&t.note).unwrap_or_else(|| format!("#{}", t.category));
         let label = t.note.clone().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_default();
@@ -1098,7 +1100,7 @@ fn income_rhythms(txs: &[Tx], recs: &[Recurring], end: NaiveDate) -> Vec<Insight
         if v.len() < 3 {
             continue;
         }
-        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v.sort_by_key(|a| a.0);
         let gaps: Vec<i64> = v.windows(2).map(|w| (w[1].0 - w[0].0).num_days()).collect();
         let every = if gaps.iter().all(|g| (6..=8).contains(g)) {
             7
@@ -1227,6 +1229,7 @@ pub struct PurchaseImpact {
 }
 
 /// จำลอง "ถ้าซื้อของราคา `amount` วันนี้" โดยรวมกำหนดการรับ-จ่าย และใช้ `what_if_buy` เมื่อมีประวัติเพียงพอ
+#[allow(clippy::too_many_arguments)]
 pub fn simulate_purchase(
     balance: f64,
     spent_today: f64,
@@ -1362,11 +1365,11 @@ pub fn report_target(txs: &[Tx], today: NaiveDate) -> Option<(NaiveDate, NaiveDa
 }
 
 /// สร้างสรุปของสัปดาห์ที่เริ่ม `week_start` โดยใช้ข้อมูลถึง `through`
-pub fn week_report(txs: &[Tx], week_start: NaiveDate, through: NaiveDate, daily_budget: Option<f64>, recs: &[Recurring], tz_offset_min: i32) -> Option<WeekReport> {
+pub fn week_report(txs: &[Tx], week_start: NaiveDate, through: NaiveDate, daily_budget: Option<f64>, recs: &[Recurring], no_spend: &[NaiveDate], tz_offset_min: i32) -> Option<WeekReport> {
     if week_start > through {
         return None;
     }
-    let s = series(txs, through)?;
+    let s = series_with(txs, through, no_spend, recs)?;
     let days = ((through - week_start).num_days() + 1).max(1) as usize;
     let in_week = |t: &&Tx| t.date >= week_start && t.date <= through;
     let day_spend = |d: NaiveDate| -> f64 {
@@ -1398,7 +1401,7 @@ pub fn week_report(txs: &[Tx], week_start: NaiveDate, through: NaiveDate, daily_
     let prev_spent = (s.start <= prev_start).then(|| (0..days).map(|i| day_spend(prev_start + Duration::days(i as i64))).sum());
 
     // สมอง ณ ตอนก่อนเริ่มสัปดาห์ ทายสัปดาห์นี้ไว้เท่าไหร่
-    let before = series(txs, week_start - Duration::days(1)).filter(|b| b.days.len() >= 7);
+    let before = series_with(txs, week_start - Duration::days(1), no_spend, recs).filter(|b| b.days.len() >= 7);
     let predicted = before.map(|b| {
         let m = learn(&b).model;
         (0..days).map(|i| m.predict(week_start + Duration::days(i as i64))).sum()
@@ -1562,7 +1565,7 @@ mod tests {
         assert_eq!(report_target(&new, d("2026-11-15")), Some((d("2026-11-07"), d("2026-11-13"))));
         assert_eq!(report_target(&new[2..], d("2026-11-15")), None);
 
-        let r = week_report(&txs, d("2026-11-09"), d("2026-11-15"), Some(150.0), &[], 420).unwrap();
+        let r = week_report(&txs, d("2026-11-09"), d("2026-11-15"), Some(150.0), &[], &[], 420).unwrap();
         assert!(r.is_final());
         assert_eq!((r.days, r.no_spend_days, r.in_budget_days), (7, 0, Some(5)));
         assert!((r.spent - r.per_day * 7.0).abs() < 1e-9);
@@ -1576,6 +1579,10 @@ mod tests {
         assert_eq!((back.week_start, back.days, &back.insights, back.model), (r.week_start, r.days, &r.insights, r.model));
         assert!((back.spent - r.spent).abs() < 1e-6 && (back.next_week.unwrap() - r.next_week.unwrap()).abs() < 1e-6);
         assert!(json.contains("\"t\":\"habit\""));
+        // วันที่กด "ไม่ใช้เงิน" ต้องนับเป็นวันงดใช้เงิน (ไม่ถูกเติมค่าเฉลี่ย 50%)
+        let without_sat: Vec<Tx> = txs.into_iter().filter(|t| t.date != d("2026-11-14")).collect();
+        let r_ns = week_report(&without_sat, d("2026-11-09"), d("2026-11-15"), Some(150.0), &[], &[d("2026-11-14")], 420).unwrap();
+        assert_eq!(r_ns.no_spend_days, 1);
     }
 
     #[test]
@@ -1784,8 +1791,9 @@ mod tests {
             amount: 15000.0, day: 25, category: "salary".into(),
             start_date: d("2026-01-01"), active: true, last_posted: None,
         };
-        let w = World { txs: &txs, clock: Clock::end_of(today), balance: 3000.0, recs: &[rec.clone()], loans: &[], planned: &[], about: &About::default(), no_spend: &[], horizon_days: 365 };
-        let sim = simulate_purchase(3000.0, 0.0, 1500.0, today, target, &txs, &[rec], &[], &[], Some(w)).unwrap();
+        let recs = [rec];
+        let w = World { txs: &txs, clock: Clock::end_of(today), balance: 3000.0, recs: &recs, loans: &[], planned: &[], about: &About::default(), no_spend: &[], horizon_days: 365 };
+        let sim = simulate_purchase(3000.0, 0.0, 1500.0, today, target, &txs, &recs, &[], &[], Some(w)).unwrap();
         assert!(sim.chance_before.is_some() && sim.chance_after.is_some());
         assert!(sim.chance_after.unwrap() <= sim.chance_before.unwrap());
         assert_eq!(sim.next_income, Some((d("2026-11-25"), 15000.0)));

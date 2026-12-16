@@ -106,7 +106,10 @@ pub fn SavingsPage() -> impl IntoView {
             // เข้าคิวในเครื่องเมื่อออฟไลน์ — การซื้อต้องถูกจดแม้ไม่มีเน็ต
             match api::add_tx_or_queue(st, &tx).await {
                 Ok((saved, _queued)) => {
-                    st.txs.update(|v| v.insert(0, saved));
+                    st.txs.update(|v| {
+                        v.insert(0, saved);
+                        v.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
+                    });
                     st.update_discipline(move |d| d.goals.retain(|x| x.id != id));
                     st.persist_cache();
                     st.notify(tr(st.lang.get_untracked(), "ยินดีด้วย! บันทึกการซื้อแล้ว", "Congrats! Purchase recorded"));

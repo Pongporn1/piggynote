@@ -1,6 +1,7 @@
 //! จุดเริ่มต้นของหน้าเว็บ: Rust ถูกคอมไพล์เป็น WebAssembly แล้วรันในเบราว์เซอร์
 
 mod agent;
+mod agent_log;
 mod api;
 mod app;
 mod bridge;
@@ -17,6 +18,7 @@ mod lines;
 mod mascot;
 mod orb;
 mod pages;
+mod proactive;
 mod scroll;
 mod sketch;
 mod smart;

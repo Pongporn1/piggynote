@@ -133,7 +133,7 @@ pub fn drop_sentences(text: &str, bad: &[f64]) -> String {
     let mut i = 0;
     while i < chars.len() {
         cur.push(chars[i]);
-        let end_mark = matches!(chars[i], '\n' | '!' | '?') || (chars[i] == '.' && chars.get(i + 1).map_or(true, |n| !n.is_ascii_digit()));
+        let end_mark = matches!(chars[i], '\n' | '!' | '?') || (chars[i] == '.' && chars.get(i + 1).is_none_or(|n| !n.is_ascii_digit()));
         let thai_end = chars[i] == ' ' && ["ค่ะ ", "คะ ", "ครับ ", "นะ ", "จ้า ", "เลย "].iter().any(|e| cur.ends_with(e));
         if end_mark || thai_end {
             parts.push(std::mem::take(&mut cur));

@@ -39,6 +39,29 @@ fn agent_validation_matches_model_and_discipline_contracts() {
     } else {
         panic!("unexpected variant");
     }
+    let long_55 = "ก".repeat(55);
+    let mut dis_check = Discipline::default();
+    if let Action::AddPlanned { name, amount, date, category } =
+        agent::check(Action::AddPlanned { name: long_55.clone(), amount: 500.0, date: today, category: Some("bills".into()) }, today).unwrap()
+    {
+        assert_eq!(name.chars().count(), 40);
+        dis_check.planned.push(piggy_core::discipline::Planned {
+            id: "p1".into(), name, amount, date, category: category.unwrap_or_else(|| "other".into()),
+        });
+    }
+    if let Action::AddWish { name, price } =
+        agent::check(Action::AddWish { name: long_55.clone(), price: 999.0 }, today).unwrap()
+    {
+        assert_eq!(name.chars().count(), 40);
+        dis_check.wishlist.push(Wish { id: "w1".into(), name, price, category: "shopping".into(), added_ms: 1.0, status: WishStatus::Waiting });
+    }
+    if let Action::AddSavingsGoal { name, target, deadline } =
+        agent::check(Action::AddSavingsGoal { name: long_55, target: 2000.0, deadline: None }, today).unwrap()
+    {
+        assert_eq!(name.chars().count(), 40);
+        dis_check.goals.push(SavingsGoal { id: "g1".into(), name, target, saved: 0.0, deadline, icon: "star".into() });
+    }
+    assert!(discipline::validate(&dis_check).is_ok());
     // Invalid edit categories rejected
     assert!(agent::check(Action::EditLastTx { amount: None, category: Some("   ".into()), note: None }, today).is_err());
     assert!(agent::check(Action::EditLastTx { amount: None, category: Some("rockets".into()), note: None }, today).is_err());
@@ -139,7 +162,7 @@ fn panic_guards_across_plan_cash_brain_budget_payday_guess_meals_lookup() {
 
     // brain::week_report returns None when week_start > through
     let tx = Tx { id: "1".into(), kind: Kind::Expense, amount: 50.0, category: "food".into(), note: Some("ข้าว".into()), date: today, created_at: None, source_key: None };
-    assert!(brain::week_report(std::slice::from_ref(&tx), d("2026-11-20"), today, None, &[], 420).is_none());
+    assert!(brain::week_report(std::slice::from_ref(&tx), d("2026-11-20"), today, None, &[], &[], 420).is_none());
 
     // budget::forecast handles NaN/Inf, prev_month handles 0, to_csv blocks formula injection
     assert_eq!(budget::forecast(f64::NAN, Some(100.0), today), budget::Forecast::Broke);

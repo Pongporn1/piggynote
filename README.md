@@ -25,22 +25,29 @@ Cloudflare Worker ── /            → ไฟล์หน้าเว็บ (
 ```
 piggynote/
 ├─ core/                 ตรรกะคำนวณ ใช้ร่วมกันทั้งหน้าเว็บและ Worker (มีเทสต์)
-│  └─ src/budget.rs      เงินคงเหลือ, พยากรณ์วันเงินหมด, งบต่อวัน, สถิติ
-│  └─ src/category.rs    14 หมวดรายจ่าย + 4 หมวดรายรับ (ชื่อ 2 ภาษา, สี, ไอคอน)
-├─ frontend/             หน้าเว็บ Leptos
-│  ├─ index.html, style.css
-│  ├─ public/            manifest + ไอคอนแอป
 │  └─ src/
-│     ├─ app.rs          โครงแอป, หน้าล็อกอิน, เมนูล่าง, ป๊อปอัป
-│     ├─ api.rs          ล็อกอิน Google + เรียก /api/*
-│     ├─ icons.rs        ไอคอนวาดมือทั้งหมด (SVG)
-│     ├─ sketch.rs       กราฟ/แถบลายเส้นมือ
-│     ├─ i18n.rs         ไทย/อังกฤษ, รูปแบบเงินและวันที่
-│     └─ pages/          home, add, stats, history, settings
+│     ├─ budget.rs       เงินคงเหลือ, พยากรณ์วันเงินหมด, งบต่อวัน, สถิติ, ส่งออก CSV
+│     ├─ brain.rs        AI/สถิติพฤติกรรม, สอบย้อนหลัง, Monte Carlo, พยากรณ์รายสัปดาห์
+│     ├─ cash.rs, plan.rs กระแสเงินสดรายวันถึงวันเป้าหมาย, หนี้สิน, บิล/รายรับประจำ
+│     ├─ payday.rs, coach.rs แผนแบ่งเงินวันเงินเดือนออกและคำแนะนำลดรายจ่าย
+│     ├─ discipline.rs   งบรายเดือน/รายหมวด, สตรีค, เป้าออม, พักก่อนซื้อ, ชาเลนจ์
+│     ├─ category.rs     หมวดรายรับ/รายจ่าย (ชื่อ 2 ภาษา, สี, ไอคอน)
+│     └─ agent.rs, ask.rs, lookup.rs, meals.rs, payee.rs, quick.rs, routine.rs
+├─ frontend/             หน้าเว็บ Leptos (WASM)
+│  ├─ index.html, style.css
+│  ├─ public/            sw.js, _headers, manifest + ไอคอนแอป
+│  └─ src/
+│     ├─ app.rs, state.rs โครงแอป, ล็อกอิน/ล็อกเอาต์, สถานะ/แคช, คิววินัย
+│     ├─ api.rs          PKCE Auth, คิวออฟไลน์, เรียก /api/* พร้อม timeout
+│     ├─ cast.rs, mascot.rs, skin.rs, sky.rs, orb.rs, scroll.rs ตัวละคร สกิน และท้องฟ้า
+│     ├─ i18n.rs, fonts.rs, img.rs, icons.rs, lines.rs, smart.rs, vital.rs
+│     └─ pages/          home, add, stats, history, settings, scan, recurring,
+│                        loans, discipline, savings, wishlist, owl, ask
 ├─ worker/               Cloudflare Worker (API)
 │  ├─ wrangler.toml      ⚠️ ใส่ค่า Supabase ตรงนี้
-│  └─ src/lib.rs
-└─ supabase/schema.sql   สร้างตาราง + Row Level Security
+│  └─ src/               lib.rs, supa.rs, context.rs, ask.rs, brain.rs, cron.rs,
+│                        push.rs, receipt.rs, meals.rs, avatar.rs, usage.rs, verify.rs, write.rs
+└─ supabase/             schema.sql + 002_features.sql ถึง 007_security.sql (RLS)
 ```
 
 ---
@@ -58,7 +65,7 @@ npm install -g wrangler
 ## 2) ตั้งค่า Supabase
 
 1. สร้างโปรเจกต์ที่ <https://supabase.com/dashboard>
-2. **SQL Editor** → New query → รัน `supabase/schema.sql` ก่อน แล้วรัน `supabase/002_features.sql` ถึง `supabase/006_ai_usage.sql` ตามลำดับเลขไฟล์
+2. **SQL Editor** → New query → รัน `supabase/schema.sql` ก่อน แล้วรัน `supabase/002_features.sql` ถึง `supabase/007_security.sql` ตามลำดับเลขไฟล์
 3. **Project Settings → API** จดค่า `Project URL` และ `anon public key`
 4. เปิดล็อกอิน Google:
    1. ไปที่ <https://console.cloud.google.com> → APIs & Services → Credentials → **Create OAuth client ID** → Web application
@@ -81,8 +88,9 @@ anon key เป็นคีย์สาธารณะ ใส่ในไฟล�
 ## 4) รันในเครื่อง
 
 ```bash
-# เทสต์ตรรกะคำนวณ
-cargo test
+# เทสต์และตรวจ clippy ทั้ง workspace
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 
 # build หน้าเว็บ (ได้ไฟล์ที่ frontend/dist)
 cd frontend && trunk build && cd ..
@@ -114,27 +122,29 @@ cd worker && npx wrangler login && npx wrangler deploy
 
 ## ฟีเจอร์
 
-- **พอใช้ถึงวันไหน** — คิดจากค่าเฉลี่ยรายจ่าย 14 วันล่าสุด (ถ้าเพิ่งเริ่มใช้ 3 วัน ก็เฉลี่ยจาก 3 วัน)
-- **วันเป้าหมาย** (เช่นวันเงินเดือนออก) → บอกว่าใช้ได้วันละเท่าไหร่ และเตือนถ้าเงินจะหมดก่อน
-- **งบต่อวัน** ตั้งเองได้ แสดงเป็นแถบความคืบหน้า + เส้นประบนกราฟ
-- **งบรวมรายเดือน** เปิดหน้าวินัยการเงิน เลือกเดือน แล้วบันทึกงบเพื่อดูยอดใช้จริงและยอดที่เหลือ งบรายหมวดยังตั้งแยกได้ในหน้าเดียวกัน
-- **จัดมื้อประหยัด** ในแชต ลองถาม “มี 100 บาท กินอะไรให้พอ 1 วัน” เพื่อดูมื้อเช้า กลางวัน เย็น พร้อมราคาที่พบจาก ALL Online และลิงก์สินค้า
-- **ตั้งชื่อเพื่อน** จากเมนูในแชต แล้วใช้ `@` เรียกเพื่อนด้วยชื่อที่ตั้งไว้
-- **สถิติ** 7 วัน / 30 วัน / ทั้งหมด: เฉลี่ยต่อวัน, กราฟรายวัน, ใช้กับหมวดไหน, ซื้ออะไรบ่อย, วันไหนในสัปดาห์ใช้เยอะ
-- **จดเร็ว**: ปุ่ม +20/+50/+100/+500 และปุ่มลัดจากโน้ตที่เคยพิมพ์บ่อย
-- **แก้ยอดเงิน** ได้ตลอดถ้าไม่ตรงกับเงินจริง (ประวัติเดิมไม่หาย)
-- **ส่งออก CSV** เปิดใน Excel/Numbers ได้ รองรับภาษาไทย
-- เปิดแอปแล้วเห็นข้อมูลทันทีจากแคชในเครื่อง แล้วค่อยซิงก์ของใหม่
+- **พอใช้ถึงวันไหน & สมองหมู** — พยากรณ์กระแสเงินสดจากประวัติจริง, backtest, Monte Carlo, และแยกเงินเก็บในกระปุก/หนี้สิน/บิลล่วงหน้า
+- **วันเป้าหมาย & แบ่งเงินวันเงินเดือนออก** — คำนวณงบต่อวันถึงวันเงินเข้า และแนะนำหยอดกระปุกอัตโนมัติโดยไม่ชนบิลใกล้ตัว
+- **งบรายเดือน & รายหมวด** — ตั้งงบต่อวัน, งบต่อเดือน และงบเฉพาะหมวด พร้อมสตรีค "ไม่ได้ใช้เงิน" และชาเลนจ์รายสัปดาห์
+- **สแกนสลิป/ใบเสร็จ & AI ผู้ช่วย (แม่หมอเหมียว)** — อ่านสลิปโอนเงิน/ใบเสร็จ, ตรวจรายการซ้ำ, จัดมื้อประหยัดจากแคตตาล็อก, สรุปเดือน, และม้วนคัมภีร์รายสัปดาห์
+- **รายการประจำ / ยืม-ให้ยืม / เป้าออม / พักก่อนซื้อ** — จัดการบิลประจำ, หนี้สิน, หยอด-ถอนกระปุก, และจำลองผลกระทบก่อนซื้อของอยากได้
+- **แจ้งเตือน Web Push & ทำงานออฟไลน์** — เตือนจดรายจ่ายอัตโนมัติ และจดรายการแบบออฟไลน์แล้วซิงก์คิวเมื่อเน็ตกลับมา
+- **สำรองและกู้คืนข้อมูล (JSON) & ส่งออก CSV** — สำรอง/นำเข้าไฟล์ JSON (ป้องกันซ้ำ) และส่งออก CSV รองรับภาษาไทยใน Excel/Numbers
+- **ตั้งชื่อเพื่อน & ปรับแต่งหน้าตา** — ใช้ `@` เรียกเพื่อนในแชต, รองรับธีมสว่าง/มืดอัตโนมัติ และเลือกฟอนต์ไทย/อังกฤษแยกกันได้
 
 ## API (Worker)
 
-ทุกเส้นยกเว้น `/api/config` ต้องส่ง `Authorization: Bearer <access_token จาก Supabase>`
+ทุกเส้นยกเว้น `/api/config` และ `/api/rum` ต้องส่ง `Authorization: Bearer <access_token จาก Supabase>`
 
 | Method | Path | ทำอะไร |
 |---|---|---|
 | GET | `/api/config` | ค่า Supabase สาธารณะสำหรับหน้าเว็บ |
-| GET / PUT | `/api/profile` | อ่าน / บันทึกการตั้งค่า |
-| GET | `/api/transactions` | รายการทั้งหมด (ใหม่ → เก่า) |
-| POST | `/api/transactions` | เพิ่มรายการ (ตรวจจำนวนเงิน หมวด โน้ต ก่อนบันทึก) |
-| DELETE | `/api/transactions/:id` | ลบหนึ่งรายการ |
-| DELETE | `/api/all` | ลบข้อมูลทั้งหมดของตัวเอง |
+| GET / PUT | `/api/profile` | อ่าน / บันทึกโปรไฟล์และการตั้งค่า |
+| GET / POST | `/api/transactions` | อ่านรายการทั้งหมด / เพิ่มรายการ |
+| PUT / DELETE | `/api/transactions/:id` | แก้ไข / ลบรายการ |
+| GET / POST / PATCH / DELETE | `/api/recurring`, `/api/recurring/:id` | จัดการรายรับ-รายจ่ายประจำ |
+| GET / POST / PUT / PATCH / DELETE | `/api/loans`, `/api/loans/:id` | บันทึก แก้ไข และคืนเงินยืม-ให้ยืม |
+| POST | `/api/receipts/parse` | อ่านสลิป/ใบเสร็จและตรวจรายการซ้ำ |
+| POST | `/api/ask/*` | ถามแม่หมอเหมียว, จัดการคำพูดรายวัน, สรุปเดือน |
+| GET / POST | `/api/brain/*` | ดึง / สร้างสรุปพยากรณ์รายสัปดาห์ |
+| GET / POST | `/api/push/*` | ดึง VAPID key, สมัคร/ยกเลิก และทดสอบแจ้งเตือน Push |
+| GET / PUT / DELETE | `/api/avatar`, `/api/payees`, `/api/all` | รูปโปรไฟล์, คู่โอนจากสลิป, และลบข้อมูลทั้งหมด |

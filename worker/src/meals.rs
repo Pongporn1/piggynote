@@ -63,10 +63,13 @@ async fn catalog() -> Catalog {
         Some(url)
     });
     let pages = PAGES.into_iter().filter_map(|p| Url::parse(&format!("{STORE}{p}")).ok());
-    let results = futures_util::future::join_all(pages.chain(queries).map(page)).await;
+    let urls: Vec<Url> = pages.chain(queries).collect();
     let mut products = Vec::<Product>::new();
-    for p in results.into_iter().flatten() {
-        if !products.iter().any(|old| old.url == p.url) { products.push(p); }
+    for chunk in urls.chunks(4) {
+        let results = futures_util::future::join_all(chunk.iter().cloned().map(page)).await;
+        for p in results.into_iter().flatten() {
+            if !products.iter().any(|old| old.url == p.url) { products.push(p); }
+        }
     }
     let current = products.iter().any(meals::food_option);
     let prices = if current {

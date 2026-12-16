@@ -288,7 +288,7 @@ impl Snapshot {
 }
 
 pub fn snapshot(st: AppState) -> Snapshot {
-    let today = st.clock.get().today;
+    let today = st.today.get();
     let profile = st.profile.get().unwrap_or_default();
     let recs = st.recurring.get();
     let loans = st.loans.get();

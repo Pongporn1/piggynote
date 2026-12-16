@@ -58,6 +58,12 @@ pub struct Discipline {
     /// นิสัยแม่หมอเหมียวในแชต (None = "auto" แม่หมอดั้งเดิม)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cat_persona: Option<String>,
+    /// ความจำกฎ/เป้าหมายการเงินระยะยาวของผู้ใช้ (สูงสุด 20 ข้อ — AI ใช้อ้างอิงทุกครั้งที่คุย)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memories: Vec<MemoryRule>,
+    /// การตั้งค่าผู้ช่วย AI Agent (ระดับความอัตโนมัติแบบ opt-in + การ์ดเตือนเชิงรุก)
+    #[serde(default, skip_serializing_if = "AgentPrefs::is_default")]
+    pub agent: AgentPrefs,
 }
 
 /// ชั่วโมงที่เลือกให้แจ้งเตือนได้ (6 โมงเช้า – 5 ทุ่ม) — Worker ส่งทุกต้นชั่วโมงตามนี้
@@ -205,6 +211,80 @@ fn default_wish_cat() -> String {
     "shopping".into()
 }
 
+/// ชนิดของความจำการเงินที่ผู้ใช้ให้ AI จำระยะยาว
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryKind {
+    /// ข้อห้าม/ขอบเขต เช่น "ห้ามแตะเงินฉุกเฉิน 5,000"
+    Constraint,
+    /// เป้าหมายระยะกลาง/ยาว เช่น "กำลังเก็บเงินซื้อ MacBook ปลายปี"
+    Goal,
+    /// นิสัย/ความชอบ เช่น "ชอบกินกาแฟทุกเช้า อย่าบอกให้เลิก"
+    #[default]
+    Preference,
+}
+
+/// กฎหรือข้อเท็จจริงการเงิน 1 ข้อที่ AI จะจำข้ามแชต
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryRule {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub kind: MemoryKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<NaiveDate>,
+}
+
+pub const MAX_MEMORIES: usize = 20;
+pub const MAX_MEMORY_LEN: usize = 120;
+pub const MIN_AUTO_MAX_BAHT: f64 = 10.0;
+pub const MAX_AUTO_MAX_BAHT: f64 = 5_000.0;
+pub const DEFAULT_AUTO_MAX_BAHT: f64 = 100.0;
+
+/// ระดับความอัตโนมัติของ AI Agent (ค่าเริ่มต้นปลอดภัยสุดคือ ConfirmAll เสมอ)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutonomyTier {
+    /// ยืนยันทุกครั้งก่อนแก้ข้อมูล (ค่าเริ่มต้น)
+    #[default]
+    ConfirmAll,
+    /// อนุญาตให้จดรายจ่ายที่มั่นใจสูง (สลิปผู้รับเดิม/กิจวัตรประจำ) ไม่เกินเพดานอัตโนมัติ พร้อมปุ่มย้อนกลับได้ทุกเมื่อ
+    AutoSafe,
+}
+
+fn default_auto_max_baht() -> f64 {
+    DEFAULT_AUTO_MAX_BAHT
+}
+fn default_true() -> bool {
+    true
+}
+
+/// การตั้งค่าผู้ช่วย AI Agent แบบ opt-in
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentPrefs {
+    #[serde(default)]
+    pub tier: AutonomyTier,
+    #[serde(default = "default_auto_max_baht")]
+    pub auto_max_baht: f64,
+    /// แสดงการ์ดเตือนเชิงรุก (Cash-Cliff / Payday Autopilot / Watchdog) บนหน้าแรก
+    #[serde(default = "default_true")]
+    pub proactive: bool,
+}
+
+impl Default for AgentPrefs {
+    fn default() -> Self {
+        Self { tier: AutonomyTier::ConfirmAll, auto_max_baht: DEFAULT_AUTO_MAX_BAHT, proactive: true }
+    }
+}
+
+impl AgentPrefs {
+    pub fn is_default(&self) -> bool {
+        self.tier == AutonomyTier::ConfirmAll
+            && (self.auto_max_baht - DEFAULT_AUTO_MAX_BAHT).abs() < 1e-9
+            && self.proactive
+    }
+}
+
 /// ตรวจข้อมูลก่อนบันทึก (Worker เรียก) — กันข้อมูลเพี้ยน/ใหญ่เกิน
 pub fn validate(d: &Discipline) -> Result<(), &'static str> {
     let ok_money = |v: f64| v.is_finite() && (0.0..=100_000_000.0).contains(&v);
@@ -215,6 +295,23 @@ pub fn validate(d: &Discipline) -> Result<(), &'static str> {
     }
     if d.no_spend.len() > 150 || d.auto_log.len() > 30 || d.auto_no.len() > 100 {
         return Err("too many items");
+    }
+    if d.memories.len() > MAX_MEMORIES {
+        return Err("too many items");
+    }
+    if d.memories.iter().any(|m| {
+        let t = m.text.trim();
+        m.id.is_empty()
+            || m.id.len() > 40
+            || m.id.chars().any(char::is_control)
+            || !(1..=MAX_MEMORY_LEN).contains(&t.chars().count())
+            || m.text.chars().any(char::is_control)
+            || m.created.is_some_and(|day| !ok_date(day))
+    }) {
+        return Err("invalid memory");
+    }
+    if !d.agent.auto_max_baht.is_finite() || !(MIN_AUTO_MAX_BAHT..=MAX_AUTO_MAX_BAHT).contains(&d.agent.auto_max_baht) {
+        return Err("invalid agent preferences");
     }
     crate::payee::validate(&d.payees)?;
     if d.no_spend.iter().any(|day| !ok_date(*day)) {
@@ -717,5 +814,38 @@ mod tests {
         let p = challenge_progress(&c, &txs, today, 200.0);
         assert_eq!(p.value, 0.0);
         assert_ne!(p.won, Some(false));
+    }
+
+    #[test]
+    fn memories_and_agent_prefs_validate_and_roundtrip() {
+        // Legacy JSON without memories/agent still deserializes cleanly to safe defaults
+        let legacy: Discipline = serde_json::from_str("{}").unwrap();
+        assert!(legacy.memories.is_empty());
+        assert_eq!(legacy.agent.tier, AutonomyTier::ConfirmAll);
+        assert_eq!(legacy.agent.auto_max_baht, DEFAULT_AUTO_MAX_BAHT);
+        assert!(legacy.agent.proactive);
+        assert!(validate(&legacy).is_ok());
+
+        let mut ok = Discipline::default();
+        ok.memories.push(MemoryRule {
+            id: "m1234567".into(),
+            text: "ห้ามแตะเงินสำรองฉุกเฉิน 5,000 บาท".into(),
+            kind: MemoryKind::Constraint,
+            created: Some(d("2026-11-15")),
+        });
+        ok.agent = AgentPrefs { tier: AutonomyTier::AutoSafe, auto_max_baht: 250.0, proactive: true };
+        assert!(validate(&ok).is_ok());
+        let rt: Discipline = serde_json::from_str(&serde_json::to_string(&ok).unwrap()).unwrap();
+        assert_eq!(rt.memories.len(), 1);
+        assert_eq!(rt.agent.tier, AutonomyTier::AutoSafe);
+
+        // Bounds checks
+        let bad_cap = Discipline { agent: AgentPrefs { auto_max_baht: 9999.0, ..Default::default() }, ..Default::default() };
+        assert!(validate(&bad_cap).is_err());
+        let bad_mem = Discipline {
+            memories: vec![MemoryRule { id: "m1".into(), text: "bad\nline".into(), kind: MemoryKind::Goal, created: None }],
+            ..Default::default()
+        };
+        assert!(validate(&bad_mem).is_err());
     }
 }

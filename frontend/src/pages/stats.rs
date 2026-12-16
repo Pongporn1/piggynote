@@ -178,19 +178,19 @@ fn MonthRecap() -> impl IntoView {
                     let (good, bad) = (p < 0.0, p >= 10.0);
                     view! { <p class="small" class:green=good class:red=bad>{t}</p> }
                 });
-                let fixed = (s.fixed > 0.0).then(|| {
+                let fixed = if s.fixed > 0.0 {
                     let t = match l {
                         Lang::Th => format!("รายจ่ายประจำ {} · ทั่วไป {}/วัน", money(s.fixed), money(s.per_day)),
                         Lang::En => format!("Bills {} · everyday {}/day", money(s.fixed), money(s.per_day)),
                     };
                     view! { <p class="small muted">{t}</p> }
-                }).unwrap_or_else(|| {
+                } else {
                     let t = match l {
                         Lang::Th => format!("เฉลี่ย {}/วัน", money(s.per_day)),
                         Lang::En => format!("{}/day avg", money(s.per_day)),
                     };
                     view! { <p class="small muted">{t}</p> }
-                });
+                };
                 let no_spend = (s.no_spend_days > 0).then(|| {
                     let t = match l {
                         Lang::Th => format!("ไม่ใช้เงิน {} / {} วัน", s.no_spend_days, s.days),
@@ -238,14 +238,20 @@ fn MonthStory(y: i32, m: u32) -> impl IntoView {
     let st = use_app();
     let today = st.clock.get_untracked().today;
     let finished = (y, m) < (today.year(), today.month());
-    let l0 = st.lang.get_untracked();
-    // เดือนที่จบแล้ว: เรื่องเดียวตลอด / เดือนนี้: ใหม่ทุกวัน
-    let key = format!("{y}-{m:02}|{}|{}", if l0 == Lang::Th { "th" } else { "en" }, if finished { "final".to_string() } else { today.to_string() });
-    let cached = LocalStorage::get::<std::collections::HashMap<String, String>>(KEY).unwrap_or_default().get(&key).cloned();
-    let key = StoredValue::new(key);
-    let story = RwSignal::new(cached);
+    let key_for = move |l: Lang| {
+        format!("{y}-{m:02}|{}|{}", if l == Lang::Th { "th" } else { "en" }, if finished { "final".to_string() } else { today.to_string() })
+    };
+    let read_cached = move |l: Lang| {
+        LocalStorage::get::<std::collections::HashMap<String, String>>(KEY).unwrap_or_default().get(&key_for(l)).cloned()
+    };
+    let story = RwSignal::new(read_cached(st.lang.get_untracked()));
     let busy = RwSignal::new(false);
     let failed = RwSignal::new(false);
+    Effect::new(move |_| {
+        let l = st.lang.get();
+        story.set(read_cached(l));
+        failed.set(false);
+    });
     let has_data = st.txs.with_untracked(|t| piggy_core::lookup::month_facts(t, y, m, today, true).is_some());
     let tell = move |_| {
         let l = st.lang.get_untracked();
@@ -256,7 +262,7 @@ fn MonthStory(y: i32, m: u32) -> impl IntoView {
         }
         busy.set(true);
         failed.set(false);
-        let key = key.get_value();
+        let key = key_for(l);
         leptos::task::spawn_local(async move {
             match crate::api::ai_month(st, if th { "th" } else { "en" }, &facts).await {
                 Ok(text) => {
@@ -269,9 +275,15 @@ fn MonthStory(y: i32, m: u32) -> impl IntoView {
                     }
                     all.insert(key, text.clone());
                     let _ = LocalStorage::set(KEY, &all);
-                    story.try_set(Some(text));
+                    if st.lang.get_untracked() == l {
+                        story.try_set(Some(text));
+                    }
                 }
-                Err(_) => { failed.try_set(true); }
+                Err(_) => {
+                    if st.lang.get_untracked() == l {
+                        failed.try_set(true);
+                    }
+                }
             }
             busy.try_set(false);
         });
@@ -381,7 +393,7 @@ fn BrainCard() -> impl IntoView {
     let st = use_app();
     move || {
         let l = st.lang.get();
-        let today = st.clock.get().today;
+        let today = st.today.get();
         let Some(m) = st.mind.get() else {
             return view! {
                 <div class="card tape brain">

@@ -401,7 +401,7 @@ mod tests {
         assert_eq!(project(1000.0, Some(100.0), t, &[], &[], &[], 365), Projection::Until { until: d("2026-11-23"), days: 10 });
         // เงินเดือน 3000 เข้าวันที่ 20 → อยู่ได้นานขึ้นอีก 30 วัน
         let r = rec(20, 3000.0, "2026-01-01");
-        assert_eq!(project(1000.0, Some(100.0), t, &[r.clone()], &[], &[], 40), Projection::Beyond { horizon: d("2026-12-23") });
+        assert_eq!(project(1000.0, Some(100.0), t, std::slice::from_ref(&r), &[], &[], 40), Projection::Beyond { horizon: d("2026-12-23") });
         // ใช้วันละ 300: วันที่ 14-19 หมด 1800 > 1000 → หมดก่อนเงินเดือนเข้า (16 พ.ย. ยังเหลือ 100)
         assert_eq!(project(1000.0, Some(300.0), t, &[r], &[], &[], 40), Projection::Until { until: d("2026-11-16"), days: 3 });
         // ต้องคืนหนี้ 500 วันที่ 15 → หมดเร็วขึ้น
@@ -436,8 +436,8 @@ mod tests {
         let t = d("2026-11-13");
         let trip = Planned { id: "p".into(), name: "ทริป".into(), amount: 500.0, date: d("2026-11-15"), category: "fun".into() };
         // เหมือนมีค่าหอ 500 วันที่ 15: หมดเร็วขึ้น 5 วัน
-        assert_eq!(project(1000.0, Some(100.0), t, &[], &[], &[trip.clone()], 365), Projection::Until { until: d("2026-11-18"), days: 5 });
-        assert_eq!(money_until(1000.0, t, d("2026-11-30"), &[], &[], &[trip.clone()]), 500.0);
+        assert_eq!(project(1000.0, Some(100.0), t, &[], &[], std::slice::from_ref(&trip), 365), Projection::Until { until: d("2026-11-18"), days: 5 });
+        assert_eq!(money_until(1000.0, t, d("2026-11-30"), &[], &[], std::slice::from_ref(&trip)), 500.0);
         // Pending today stays reserved; entries after the target are excluded.
         let past = Planned { date: d("2026-11-13"), ..trip.clone() };
         assert_eq!(money_until(1000.0, t, d("2026-11-14"), &[], &[], &[trip, past]), 500.0);

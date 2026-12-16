@@ -21,7 +21,9 @@ fn simulate_wish(st: AppState, amount: f64) -> Option<PurchaseImpact> {
     let p = st.profile.get().unwrap_or_default();
     let recs = st.recurring.get();
     let loans = st.loans.get();
-    let clock = st.clock.get();
+    let today = st.today.get();
+    let c = st.clock.get_untracked();
+    let clock = piggy_core::brain::Clock { today, minute: (c.minute / 30) * 30, tz_offset_min: c.tz_offset_min };
     st.txs.with(|t| {
         let w = World {
             txs: t,
@@ -79,6 +81,7 @@ pub fn WishlistPage() -> impl IntoView {
     let price = RwSignal::new(String::new());
     let cat = RwSignal::new("shopping".to_string());
     let expanded = RwSignal::new(None::<String>);
+    let buying = RwSignal::new(false);
     // นาฬิกา: อัปเดตทุกนาทีให้นับถอยหลังขยับ
     let now = RwSignal::new(js_sys::Date::now());
     if let Ok(h) = set_interval_with_handle(move || now.set(js_sys::Date::now()), Duration::from_secs(60)) {
@@ -105,26 +108,39 @@ pub fn WishlistPage() -> impl IntoView {
 
     let decide = move |w: Wish, buy: bool| {
         let id = w.id.clone();
-        st.update_discipline(move |d| {
-            if let Some(x) = d.wishlist.iter_mut().find(|x| x.id == id) {
-                x.status = if buy { WishStatus::Bought } else { WishStatus::Skipped };
-            }
-        });
         let l = st.lang.get_untracked();
         if buy {
+            if buying.get_untracked() {
+                return;
+            }
+            buying.set(true);
             let tx = NewTx { kind: Kind::Expense, amount: w.price, category: w.category.clone(), note: Some(w.name.clone()), date: i18n::today() };
             spawn_local(async move {
-                // เข้าคิวในเครื่องเมื่อออฟไลน์ — การซื้อต้องถูกจดแม้ไม่มีเน็ต
+                // บันทึกรายจ่ายให้สำเร็จ (หรือเข้าคิวออฟไลน์) ก่อนค่อยเปลี่ยนสถานะเป็นซื้อแล้ว — กันค้างซื้อแล้วโดยไม่ตัดเงิน
                 match api::add_tx_or_queue(st, &tx).await {
                     Ok((saved, _queued)) => {
-                        st.txs.update(|v| v.insert(0, saved));
+                        st.txs.update(|v| {
+                            v.insert(0, saved);
+                            v.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
+                        });
+                        st.update_discipline(move |d| {
+                            if let Some(x) = d.wishlist.iter_mut().find(|x| x.id == id) {
+                                x.status = WishStatus::Bought;
+                            }
+                        });
                         st.persist_cache();
                         st.notify(tr(st.lang.get_untracked(), "คิดมาดีแล้ว บันทึกการซื้อแล้ว", "Thought through — purchase recorded"));
                     }
                     Err(e) => st.notify(e),
                 }
+                buying.try_set(false);
             });
         } else {
+            st.update_discipline(move |d| {
+                if let Some(x) = d.wishlist.iter_mut().find(|x| x.id == id) {
+                    x.status = WishStatus::Skipped;
+                }
+            });
             let msg = match l {
                 Lang::Th => format!("เก่งมาก! ประหยัดไปได้ {}", money(w.price)),
                 Lang::En => format!("Nice! You saved {}", money(w.price)),

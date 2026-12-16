@@ -39,9 +39,6 @@ pub fn worth_splitting(income: f64, pace_per_day: Option<f64>) -> bool {
     income >= 300.0 && income >= pace_per_day.unwrap_or(0.0) * 3.0
 }
 
-fn round_down(v: f64, step: f64) -> f64 {
-    (v / step).floor() * step
-}
 
 /// วางแผนแบ่งเงิน
 ///
@@ -51,35 +48,51 @@ fn round_down(v: f64, step: f64) -> f64 {
 /// - เลือกเป้าที่ "ต้องออมต่อวันมากสุด" (ใกล้กำหนดสุด) ก่อน ไม่มีกำหนดเลย → เป้าที่ใกล้ครบที่สุด
 pub fn plan(income: f64, schedule: &Schedule, bills: Vec<Bill>, goals: &[SavingsGoal], pace: Option<f64>, spent_today: f64) -> Split {
     let today = schedule.today;
-    let base = schedule.allowance(spent_today).per_day;
     let mut open: Vec<&SavingsGoal> = goals.iter().filter(|g| g.target - g.saved >= 1.0).collect();
     open.sort_by(|a, b| {
         let need = |g: &SavingsGoal| goal_per_day(g, today).unwrap_or(0.0);
         need(b).total_cmp(&need(a)).then((a.target - a.saved).total_cmp(&(b.target - b.saved)))
     });
     let mut save = None;
+    let mut after_schedule = schedule.clone();
     if let Some(g) = open.first() {
-        // ไม่เกิน 10% ของที่เข้า ไม่เกินที่เป้าขาด ปัดลงเป็นหลักสิบ
-        let cap = if income.is_finite() && income > 0.0 && g.target.is_finite() && g.saved.is_finite() {
-            round_down((income * 0.10).min((g.target - g.saved).max(0.0)), 10.0)
+        // ไม่เกิน 10% ของที่เข้า ไม่เกินที่เป้าขาด ปัดลงเป็นหลักสิบ (คิดเป็นสตางค์กัน float drift)
+        let cap_cents = if income.is_finite() && income > 0.0 && g.target.is_finite() && g.saved.is_finite() {
+            let ten_pct = crate::cash::satang(income * 0.10);
+            let left = (crate::cash::satang(g.target) - crate::cash::satang(g.saved)).max(0);
+            ten_pct.min(left).max(0)
         } else {
-            0.0
+            0
         };
-        // หยอดแล้วงบต่อวันต้องยังไม่ต่ำกว่าที่ใช้ปกติ (คำนวณแบบ O(1) กันลูปค้าง)
-        let days = schedule.days().max(1) as f64;
-        let amount = match pace.filter(|p| p.is_finite()) {
-            Some(p) => {
-                let headroom = ((base - p) * days).max(0.0);
-                cap.min(round_down(headroom + 1e-9, 10.0))
+        let cap_steps = cap_cents / 1000;
+        let ok = |steps: i64| -> bool {
+            let saved = (steps * 10) as f64;
+            let after = schedule.with_balance_delta(-saved);
+            if after.assess(0.0, spent_today).first_gap.is_some() {
+                return false;
             }
-            None => cap,
+            match pace.filter(|p| p.is_finite() && *p > 0.0) {
+                Some(p) => after.allowance(spent_today).per_day + 1e-9 >= p,
+                None => true,
+            }
         };
-        if amount >= 10.0 {
+        let mut lo = 0i64;
+        let mut hi = if ok(0) { cap_steps } else { 0 };
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2;
+            if ok(mid) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        if lo >= 1 {
+            let amount = (lo * 10) as f64;
+            after_schedule = schedule.with_balance_delta(-amount);
             save = Some((g.id.clone(), g.name.clone(), amount));
         }
     }
-    let saved = save.as_ref().map(|s| s.2).unwrap_or(0.0);
-    let per_day = (base - saved / schedule.days().max(1) as f64).max(0.0).floor();
+    let per_day = after_schedule.allowance(spent_today).per_day.max(0.0).floor();
     let mut bills = bills;
     bills.sort_by(|a, b| a.date.cmp(&b.date).then(a.name.cmp(&b.name)));
     Split { income, bills, save, per_day, until: schedule.target, days: schedule.days() }
@@ -88,6 +101,7 @@ pub fn plan(income: f64, schedule: &Schedule, bills: Vec<Bill>, goals: &[Savings
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Kind, Recurring};
     use chrono::Duration;
 
     fn d(s: &str) -> NaiveDate {
@@ -127,6 +141,54 @@ mod tests {
         assert_eq!(plan(1000.0, &s, vec![], &almost, None, 0.0).save.map(|s| s.2), Some(30.0));
         // ไม่มีเป้า → ไม่หยอด
         assert_eq!(plan(1000.0, &s, vec![], &[], None, 0.0).save, None);
+    }
+
+    #[test]
+    fn cash_cliff_prevents_saving_past_near_term_bills_and_preserves_satang_precision() {
+        let today = d("2026-12-01");
+        let recs = [
+            Recurring {
+                id: "bill".into(),
+                kind: Kind::Expense,
+                name: "rent".into(),
+                amount: 2000.0,
+                day: 2,
+                category: "housing".into(),
+                start_date: today,
+                active: true,
+                last_posted: None,
+            },
+            Recurring {
+                id: "sal".into(),
+                kind: Kind::Income,
+                name: "salary".into(),
+                amount: 4000.0,
+                day: 3,
+                category: "salary".into(),
+                start_date: today,
+                active: true,
+                last_posted: None,
+            },
+        ];
+        let s = Schedule::new(2200.0, today, d("2026-12-30"), &[], &recs, &[], &[]);
+        let goals = [goal("phone", 5000.0, 0.0, None)];
+        // base allowance on Dec 1-2 = (2200 - 2000) / 2 = 100/day (Dec 3 salary brings +4000 afterwards)
+        let p_pace = plan(2000.0, &s, vec![], &goals, Some(90.0), 0.0);
+        assert_eq!(p_pace.save.map(|x| x.2), Some(20.0));
+        assert_eq!(p_pace.per_day, 90.0);
+        // Without pace floor, saving 200 leaves exact 0/day before Dec 2 rent (not 93/day)
+        let p_free = plan(2000.0, &s, vec![], &goals, None, 0.0);
+        assert_eq!(p_free.save.map(|x| x.2), Some(200.0));
+        assert_eq!(p_free.per_day, 0.0);
+        // Larger Dec 2 bill = 2100 → saving 200 would cause Dec 2 shortfall, capped at 100!
+        let tight_rec = [Recurring { amount: 2100.0, ..recs[0].clone() }, recs[1].clone()];
+        let s_tight = Schedule::new(2200.0, today, d("2026-12-30"), &[], &tight_rec, &[], &[]);
+        let p_tight = plan(2000.0, &s_tight, vec![], &goals, None, 0.0);
+        assert_eq!(p_tight.save.map(|x| x.2), Some(100.0));
+        // Satang precision: 100.1 - 50.1 = 50.0 exact
+        let s_dec = Schedule::new(100.1, today, today, &[], &[], &[], &[]);
+        let p_dec = plan(500.0, &s_dec, vec![], &goals, Some(50.1), 0.0);
+        assert_eq!(p_dec.save.map(|x| x.2), Some(50.0));
     }
 
     #[test]

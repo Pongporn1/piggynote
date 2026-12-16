@@ -78,6 +78,7 @@ pub struct AppState {
     /// สมองหมู: สิ่งที่เรียนรู้จากรายการทั้งหมด — Memo = คิดใหม่เองเฉพาะตอนข้อมูลเปลี่ยน แล้วจำผลไว้
     /// (None = ข้อมูลยังไม่ถึง 3 วัน)
     pub mind: Memo<Option<Mind>>,
+    pub today: Memo<chrono::NaiveDate>,
     pub clock: RwSignal<brain::Clock>,
     /// สรุปรายสัปดาห์ที่เซิร์ฟเวอร์เก็บไว้ (ใหม่สุดก่อน)
     pub weeks: RwSignal<Vec<crate::api::BrainWeek>>,
@@ -125,11 +126,27 @@ impl AppState {
         let recurring = RwSignal::new(Vec::<Recurring>::new());
         let loans = RwSignal::new(Vec::<Loan>::new());
         let clock = RwSignal::new(crate::i18n::clock());
-        // สมองคิดใหม่เมื่อ รายการ / โปรไฟล์ / รายการประจำ / หนี้ เปลี่ยน
+        let today = Memo::new(move |_| clock.get().today);
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        struct ClockBucket {
+            today: chrono::NaiveDate,
+            half_hour: u32,
+            tz_offset_min: i32,
+        }
+        let mind_clock = Memo::new(move |_| {
+            let c = clock.get();
+            ClockBucket { today: c.today, half_hour: c.minute / 30, tz_offset_min: c.tz_offset_min }
+        });
+        // สมองคิดใหม่เมื่อ รายการ / โปรไฟล์ / รายการประจำ / หนี้ เปลี่ยน (ปัดเวลาทุก 30 นาทีกันวาดใหม่ทุกนาที)
         let mind = Memo::new(move |_| {
             let p = profile.get().unwrap_or_default();
             let (recs, loans) = (recurring.get(), loans.get());
-            let now = clock.get();
+            let bucket = mind_clock.get();
+            let now = brain::Clock {
+                today: bucket.today,
+                minute: bucket.half_hour * 30,
+                tz_offset_min: bucket.tz_offset_min,
+            };
             txs.with(|t| {
                 let balance = piggy_core::cash::balance_as_of(&p, t, &loans, discipline::savings_total(&p.discipline), now.today);
                 brain::think(brain::World {
@@ -156,6 +173,7 @@ impl AppState {
             recurring,
             loans,
             mind,
+            today,
             clock,
             weeks: RwSignal::new(crate::api::load_weeks()),
             avatar: RwSignal::new(crate::api::load_avatar()),

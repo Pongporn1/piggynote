@@ -394,7 +394,7 @@ fn ChatScreen(closing: RwSignal<bool>, on_scrim: impl Fn() + Copy + 'static) -> 
         let _ = target.add_event_listener_with_callback("resize", cb.as_ref().unchecked_ref());
         let _ = target.add_event_listener_with_callback("scroll", cb.as_ref().unchecked_ref());
         // วาดครั้งแรกหลัง node พร้อม
-        request_animation_frame(move || fit());
+        request_animation_frame(fit);
         let cb = StoredValue::new_local(cb);
         on_cleanup(move || {
             cb.try_with_value(|cb| {

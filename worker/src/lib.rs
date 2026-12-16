@@ -17,6 +17,7 @@ mod push;
 mod receipt;
 mod rum;
 mod supa;
+mod tools;
 mod usage;
 
 use piggy_core::model::{validate_loan, validate_loan_edit, validate_recurring, validate_recurring_update, LoanEdit, LoanUpdate, RecurringUpdate};
@@ -403,7 +404,11 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
                 )
                 .await?;
             if !(200..300).contains(&st) {
-                return if st == 400 { error(400, "amount below repaid") } else { forward(st, b) };
+                return if st == 400 && (b.contains("check") || b.contains("paid") || b.contains("amount")) {
+                    error(400, "amount below repaid")
+                } else {
+                    forward(st, b)
+                };
             }
             let row = first_row(&b)?;
             if row == "null" {
@@ -475,6 +480,9 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
                 .rest(Method::Post, "push_subscriptions?on_conflict=endpoint", &token, Some(row.to_string()), Some("resolution=merge-duplicates"))
                 .await?;
             if !(200..300).contains(&st) {
+                if st == 403 || st == 409 {
+                    return error(403, "push endpoint owned by another account");
+                }
                 return forward(st, b);
             }
             json_response(200, "{\"ok\":true}".into())

@@ -72,10 +72,9 @@ fn stamp(st: AppState, l: Lang) -> String {
 /// คอยดูข้อมูล: จดรายการใหม่ / เปลี่ยนภาษา / ข้ามวัน / พลังทีมเปลี่ยนระดับ → ขอคำพูดชุดใหม่
 /// (ขอใหม่เฉพาะตอนสภาพเปลี่ยนจริง เช่น จากยังไม่จด → จดแล้ว จึงเพิ่มแค่ไม่กี่ครั้งต่อวัน)
 pub fn watch(st: AppState) {
-    let today = Memo::new(move |_| st.clock.get().today);
     Effect::new(move |_| {
         st.txs.track();
-        today.track();
+        st.today.track();
         let l = st.lang.get();
         let want = stamp(st, l);
         let changed = WANT.with(|w| {

@@ -170,10 +170,7 @@ fn is_mask_token(tok: &str) -> bool {
     // เลขบัญชีหรือเบอร์ที่ถูกปิดบางส่วน เช่น xxx-x-x1234-x, 081-xxx-1234, x1234
     let has_mask = clean.chars().any(|c| matches!(c, 'x' | '*' | '•' | '●' | '×'));
     let all_mask_or_digit = clean.chars().all(|c| c.is_ascii_digit() || matches!(c, 'x' | '*' | '•' | '●' | '×'));
-    if has_mask && all_mask_or_digit && clean.chars().any(|c| c.is_ascii_digit()) {
-        return true;
-    }
-    false
+    has_mask && all_mask_or_digit && clean.chars().any(|c| c.is_ascii_digit())
 }
 
 fn is_thai_phone_or_acct(tok: &str) -> bool {
@@ -184,7 +181,7 @@ fn is_thai_phone_or_acct(tok: &str) -> bool {
 
 /// ตัดตัวปิดบัง `xxx` / `***` ที่ติดท้ายคำ (เช่น "สมชายxxxxx" หรือ "ส***") แต่ไม่แตะคำอังกฤษปกติที่มี x เดียวเช่น "max"
 fn strip_attached_mask(tok: &str) -> &str {
-    let mut s = tok.trim_end_matches(|c| matches!(c, '*' | '•' | '●' | '×' | '_'));
+    let mut s = tok.trim_end_matches(['*', '•', '●', '×', '_']);
     let x_tail = s.chars().rev().take_while(|&c| c == 'x').count();
     if x_tail >= 3 {
         let keep = s.len().saturating_sub(x_tail);
@@ -451,22 +448,33 @@ pub fn insert(links: &mut Vec<PayeeLink>, mut link: PayeeLink) -> bool {
     true
 }
 
-/// ชื่อที่ผู้ใช้มักตั้งให้ผู้รับนี้ (ไม่นับโน้ตที่ยังเป็นชื่อเดิมบนสลิป) — None = ยังไม่เคยตั้งชื่อเอง
+/// ชื่อที่ผู้ใช้มักตั้งให้ผู้รับนี้ (รวมกรณีคงชื่อร้านเดิมไว้แต่แก้หมวดหมู่) — None = ยังไม่เคยตั้งชื่อ/หมวดเอง
 pub fn pick<'a>(links: &[PayeeLink], payee: &str, income: bool, entries: impl IntoIterator<Item = Entry<'a>>) -> Option<Pick> {
     pick_with_amount(links, payee, income, None, entries)
 }
 
-/// เหมือน [`pick`] แต่รับยอดเงินบนสลิปด้วย เพื่อแยกกรณีผู้รับคนเดียวกันแต่จ่ายหลายอย่าง (เช่น ค่าหอ ฿4,500 vs ค่าข้าว ฿60)
-pub fn pick_with_amount<'a>(
+struct RankedPick {
+    pick: Pick,
+    score: f64,
+    latest: NaiveDate,
+    /// มีประวัติที่ยอดใกล้เคียงกับสลิปใบนี้ไหม (หรือไม่มีข้อมูลยอดให้เทียบ)
+    amount_compatible: bool,
+}
+
+fn is_default_other(cat: &str) -> bool {
+    matches!(cat.trim(), "" | "other" | "other_in")
+}
+
+fn rank_groups<'a>(
     links: &[PayeeLink],
     payee: &str,
     income: bool,
     slip_amount: Option<f64>,
     entries: impl IntoIterator<Item = Entry<'a>>,
-) -> Option<Pick> {
+) -> Vec<RankedPick> {
     let k = key(payee);
     if k.chars().count() < 2 {
-        return None;
+        return Vec::new();
     }
     // id รายการ → (กุญแจผู้รับที่นอร์มัลไลซ์แล้ว, คะแนนความตรงกัน)
     let mut matched: HashMap<&str, (String, u32)> = HashMap::new();
@@ -478,10 +486,10 @@ pub fn pick_with_amount<'a>(
         }
     }
     if matched.is_empty() {
-        return None;
+        return Vec::new();
     }
     // เก็บรายการที่ผ่านเงื่อนไขก่อน เพื่อหาวันล่าสุดสำหรับคำนวณน้ำหนักความสดใหม่ (recency)
-    let mut valid: Vec<(Entry<'a>, u32)> = Vec::new();
+    let mut valid: Vec<(Entry<'a>, u32, bool)> = Vec::new();
     for e in entries {
         let Some((link_key, score)) = matched.get(e.id) else {
             continue;
@@ -491,61 +499,125 @@ pub fn pick_with_amount<'a>(
             continue;
         }
         let nk = key(note);
-        // ข้ามรายการที่ผู้ใช้ไม่ได้แก้ชื่อ (ยังเป็นชื่อเดียวกับบนสลิปเดิมหรือสลิปนี้)
-        if nk == k || nk == *link_key {
+        let same_as_raw = nk == k || nk == *link_key;
+        // ข้ามเฉพาะรายการที่ผู้ใช้ไม่ได้แก้ทั้งชื่อและหมวด (ยังเป็นชื่อบนสลิป + หมวด "อื่นๆ")
+        // ถ้าผู้ใช้คงชื่อร้านเดิมไว้แต่แก้หมวด/ไอคอน (เช่น "7-ELEVEN" -> snack) ให้จำหมวดไว้ได้!
+        if same_as_raw && is_default_other(e.category) {
             continue;
         }
-        valid.push((e, *score));
+        valid.push((e, *score, !same_as_raw));
     }
-    let newest_date = valid.iter().map(|(e, _)| e.date).max()?;
+    let Some(newest_date) = valid.iter().map(|(e, _, _)| e.date).max() else {
+        return Vec::new();
+    };
 
-    // ชื่อ (ตัวเล็ก) → (ชื่อที่แสดงล่าสุด, จำนวนครั้ง, คะแนนรวม, วันล่าสุด, หมวด → (คะแนน, จำนวน))
-    let mut groups: HashMap<String, (String, usize, f64, NaiveDate, HashMap<String, (f64, usize)>)> = HashMap::new();
+    // ชื่อ (ตัวเล็ก) → (ชื่อที่แสดงล่าสุด, จำนวนครั้ง, คะแนนรวม, วันล่าสุด, หมวด → (คะแนน, จำนวน), มีประวัติยอดเข้ากันไหม, มีประวัติยอด > 0 ไหม)
+    type CatScores = HashMap<String, (f64, usize)>;
+    type PayeeGroup = (String, usize, f64, NaiveDate, CatScores, bool, bool);
+    let mut groups: HashMap<String, PayeeGroup> = HashMap::new();
     let slip_amt = slip_amount.filter(|a| a.is_finite() && *a > 0.0);
-    for (e, score) in valid {
+    for (e, score, renamed) in valid {
         let note = e.note.trim();
         let quality = f64::from(score) / 100.0;
         let age_days = (newest_date - e.date).num_days().max(0) as f64;
         // รายการล่าสุดน้ำหนัก 1.0 · เก่า 3 เดือน ~0.5 · เก่า 1 ปี ~0.2
         let recency = 1.0 / (1.0 + age_days / 90.0);
-        let amount_boost = match (slip_amt, e.amount) {
+        let rename_boost = if renamed { 1.15 } else { 1.0 };
+        let (amount_boost, has_pos_amt, amt_ok) = match (slip_amt, e.amount) {
             (Some(sa), ea) if ea.is_finite() && ea > 0.0 => {
                 let diff = (sa - ea).abs();
-                let rel = diff / sa.max(ea);
-                if diff < 1.0 || rel <= 0.02 {
-                    3.5
+                let hi = sa.max(ea);
+                let lo = sa.min(ea).max(0.01);
+                let rel = diff / hi;
+                let ratio = hi / lo;
+                let boost = if diff < 1.0 || rel <= 0.02 {
+                    4.0
                 } else if rel <= 0.15 {
-                    1.6
-                } else {
+                    2.0
+                } else if ratio <= 2.5 {
                     1.0
-                }
+                } else if ratio <= 4.0 {
+                    0.35
+                } else {
+                    0.12
+                };
+                (boost, true, ratio <= 3.0)
             }
-            _ => 1.0,
+            _ => (1.0, false, true),
         };
-        let weight = quality * recency * amount_boost;
-        let g = groups.entry(note.to_lowercase()).or_insert_with(|| (note.to_string(), 0, 0.0, e.date, HashMap::new()));
+        let weight = quality * recency * rename_boost * amount_boost;
+        let g = groups
+            .entry(note.to_lowercase())
+            .or_insert_with(|| (note.to_string(), 0, 0.0, e.date, HashMap::new(), false, false));
         g.1 += 1;
         g.2 += weight;
         if e.date >= g.3 {
             g.0 = note.to_string();
             g.3 = e.date;
         }
+        if has_pos_amt {
+            g.6 = true;
+            if amt_ok {
+                g.5 = true;
+            }
+        }
         let c = g.4.entry(e.category.to_string()).or_insert((0.0, 0));
         c.0 += weight;
         c.1 += 1;
     }
-    let (_, (note, times, _, _, cats)) = groups.into_iter().max_by(|a, b| {
-        a.1 .2
-            .total_cmp(&b.1 .2)
-            .then(a.1 .1.cmp(&b.1 .1))
-            .then(a.1 .3.cmp(&b.1 .3))
-            .then(b.0.cmp(&a.0))
-    })?;
-    let category = cats
+
+    let mut ranked: Vec<RankedPick> = groups
+        .into_values()
+        .filter_map(|(note, times, score, latest, cats, any_amt_ok, any_pos_amt)| {
+            let category = cats
+                .into_iter()
+                .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0).then(a.1 .1.cmp(&b.1 .1)).then(b.0.cmp(&a.0)))?
+                .0;
+            let amount_compatible = slip_amt.is_none() || !any_pos_amt || any_amt_ok;
+            Some(RankedPick { pick: Pick { note, category, times }, score, latest, amount_compatible })
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then(b.pick.times.cmp(&a.pick.times))
+            .then(b.latest.cmp(&a.latest))
+            .then(a.pick.note.cmp(&b.pick.note))
+    });
+    ranked
+}
+
+/// เหมือน [`pick`] แต่รับยอดเงินบนสลิปด้วย เพื่อแยกกรณีผู้รับคนเดียวกันแต่จ่ายหลายอย่าง (เช่น ค่าหอ ฿4,500 vs ค่าข้าว ฿60)
+/// และไม่เดาอัตโนมัติถ้ายอดบนสลิปห่างจากประวัติทั้งหมดเกิน 3 เท่า (กันเดา "กาแฟ ฿45" ใส่สลิป ฿4,500)
+pub fn pick_with_amount<'a>(
+    links: &[PayeeLink],
+    payee: &str,
+    income: bool,
+    slip_amount: Option<f64>,
+    entries: impl IntoIterator<Item = Entry<'a>>,
+) -> Option<Pick> {
+    let ranked = rank_groups(links, payee, income, slip_amount, entries);
+    ranked.into_iter().find(|r| r.amount_compatible).map(|r| r.pick)
+}
+
+/// คืนตัวเลือกประวัติชื่อ+หมวดของผู้รับนี้สูงสุด `limit` รายการ (ไว้แสดงเป็นปุ่มเลือกเร็วบนหน้าสแกน/แชท)
+/// รวมรายการที่ยอดต่างกันด้วย เพื่อให้ผู้ใช้เลือกเองได้เมื่อโอนให้คนเดิมในวัตถุประสงค์อื่น
+pub fn suggest_with_amount<'a>(
+    links: &[PayeeLink],
+    payee: &str,
+    income: bool,
+    slip_amount: Option<f64>,
+    entries: impl IntoIterator<Item = Entry<'a>>,
+    limit: usize,
+) -> Vec<Pick> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    rank_groups(links, payee, income, slip_amount, entries)
         .into_iter()
-        .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0).then(a.1 .1.cmp(&b.1 .1)).then(b.0.cmp(&a.0)))?
-        .0;
-    Some(Pick { note, category, times })
+        .take(limit)
+        .map(|r| r.pick)
+        .collect()
 }
 
 /// รายการผู้รับที่แอปจำชื่อไว้แล้ว (ไว้แสดงในหน้าตั้งค่า)
@@ -795,5 +867,40 @@ mod tests {
         assert!(validate(&many).is_ok());
         assert!(validate(&[PayeeLink { p: String::new(), id: "x".into(), raw: String::new() }]).is_err());
         assert!(validate(&[PayeeLink { p: "abc".into(), id: "x".into(), raw: "bad\nraw".into() }]).is_err());
+    }
+
+    #[test]
+    fn remembers_category_only_edits_and_gates_extreme_amount_mismatch() {
+        // คงชื่อร้านบนสลิปไว้เหมือนเดิม แต่แก้หมวดจาก other -> drink → ครั้งหน้าต้องจำหมวด drink ให้!
+        let mut links = vec![];
+        remember(&mut links, "CAFE AMAZON 0412", "c1");
+        let txs = [e_amt("c1", "CAFE AMAZON 0412", "drink", d(5), 65.0)];
+        let picked = pick_with_amount(&links, "CAFE AMAZON 0999", false, Some(70.0), txs).unwrap();
+        assert_eq!(picked.category, "drink");
+
+        // เคยโอนให้คนนี้แค่ ฿45 กาแฟ → ถ้าสลิปใหม่ ฿4,500 (ต่างกัน 100 เท่า) ห้ามเติมอัตโนมัติเป็น "กาแฟ"
+        let mut links2 = vec![];
+        remember(&mut links2, "นาย สมชาย ใจดี", "k1");
+        let txs2 = [e_amt("k1", "กาแฟ", "drink", d(10), 45.0)];
+        assert!(pick_with_amount(&links2, "นาย สมชาย ใจดี", false, Some(4500.0), txs2).is_none());
+        // แต่ suggest_with_amount ยังคืนให้แสดงเป็นปุ่มเลือกเร็วได้
+        let chips = suggest_with_amount(&links2, "นาย สมชาย ใจดี", false, Some(4500.0), txs2, 3);
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].note, "กาแฟ");
+
+        // ถ้ามีหลายรายการ (7-Eleven ซื้อทั้งขนมและของใช้) suggest_with_amount คืนครบตามลำดับ
+        let mut links3 = vec![];
+        for id in ["s1", "s2", "s3"] {
+            remember(&mut links3, "7-ELEVEN 12345", id);
+        }
+        let txs3 = [
+            e_amt("s1", "ขนมเซเว่น", "snack", d(10), 40.0),
+            e_amt("s2", "ขนมเซเว่น", "snack", d(12), 45.0),
+            e_amt("s3", "ของใช้เซเว่น", "household", d(11), 220.0),
+        ];
+        let chips3 = suggest_with_amount(&links3, "7-ELEVEN 67890", false, Some(50.0), txs3, 3);
+        assert_eq!(chips3.len(), 2);
+        assert_eq!(chips3[0].note, "ขนมเซเว่น");
+        assert_eq!(chips3[1].note, "ของใช้เซเว่น");
     }
 }

@@ -442,7 +442,7 @@ fn purchase_answer(st: AppState, amount: f64, l: Lang) -> Option<(Answer, &'stat
             format!("หยุดก่อน {name} เงินในมือยังขาดอีก {} จะโอนด้วยอะไรเอ่ย 💅", m(amount - r.balance)),
         ])),
         ("genz", Verdict::TooTight { .. }) => Some(pick(&[
-            format!("ถ้ากดตอนนี้คือมาม่ารอแล้วนะแม่ ใจเย็นก่อน!"),
+            "ถ้ากดตอนนี้คือมาม่ารอแล้วนะแม่ ใจเย็นก่อน!".to_string(),
             format!("พักก่อน {name} ซื้อปุ๊บงบตุยก่อนถึงวันเป้าเลยนะ"),
         ])),
         ("genz", Verdict::Fine { .. }) => Some(pick(&["ตัวมัมงบเหลือๆ จัดไปเลยค่า 💅".into(), "อันนี้จึ้ง งบยังปังอยู่ ลุยได้!".into()])),
@@ -1070,6 +1070,7 @@ fn Bubble(m: Msg) -> impl IntoView {
     };
     let sources = m.sources.iter().filter(|s| s.url.starts_with("https://www.allonline.7eleven.co.th/p/")).cloned().collect::<Vec<_>>();
     let (msg_id, actions, slips) = (m.id, m.actions.clone(), m.slips.clone());
+    let fresh_msg = m.at > 0.0 && (js_sys::Date::now() - m.at).abs() < 30_000.0;
     // ใครพูดฟองนี้ — แม่หมอไม่ต้องขึ้นชื่อ (เป็นเจ้าของแชตอยู่แล้ว) ตัวอื่นขึ้นชื่อ + หน้าที่
     let who = Who::from_key(&m.who).unwrap_or(Who::Cat);
     let guest = !m.me && who != Who::Cat;
@@ -1103,7 +1104,7 @@ fn Bubble(m: Msg) -> impl IntoView {
                     </div>
                 })}
                 {chip.map(|(icon, th, en)| view! { <span class="model-chip">{icon}" "{move || tr(st.lang.get(), th, en)}</span> })}
-                {(!actions.is_empty()).then(|| view! { <ActionCards msg_id=msg_id actions=actions.clone() slips=slips.clone()/> })}
+                {(!actions.is_empty()).then(|| view! { <ActionCards msg_id=msg_id actions=actions.clone() slips=slips.clone() fresh=fresh_msg/> })}
                 {(count > 0).then(|| view! {
                     <button class="chat-more" on:click=move |_| shown.update(|n| *n = if *n == 0 { 30 } else { 0 })>
                         {move || if shown.get() == 0 { format!("{} ({count})", tr(st.lang.get(), "ดูรายการประกอบ", "Supporting entries")) } else { tr(st.lang.get(), "ซ่อนรายการ", "Hide entries").to_string() }}
@@ -1113,8 +1114,10 @@ fn Bubble(m: Msg) -> impl IntoView {
                     let l = st.lang.get();
                     let n = shown.get();
                     evidence.with_value(|ev| ev.iter().take(n).map(|t| {
-                        let c = piggy_core::category::find_or_other(Kind::Expense, &t.category);
-                        view! { <div class="ask-evidence"><span>{format!("{} · {}", i18n::date_short(l, t.date), cat_name(l, c))}<br/>{t.note.clone().unwrap_or_default()}</span><b>{i18n::money(t.amount)}</b></div> }
+                        let c = piggy_core::category::find_or_other(t.kind, &t.category);
+                        let income = t.kind == Kind::Income;
+                        let amt = if income { format!("+{}", i18n::money(t.amount)) } else { i18n::money(t.amount) };
+                        view! { <div class="ask-evidence"><span>{format!("{} · {}", i18n::date_short(l, t.date), cat_name(l, c))}<br/>{t.note.clone().unwrap_or_default()}</span><b class:income=income>{amt}</b></div> }
                     }).collect_view())
                 }}
                 <Show when=move || { shown.get() > 0 && shown.get() < count }>
@@ -1125,9 +1128,9 @@ fn Bubble(m: Msg) -> impl IntoView {
     }
 }
 
-/// การ์ด "แม่หมอเหมียวจะทำ…" — กดยืนยันก่อนทุกครั้ง แล้วค่อยลงมือ (ดู agent.rs)
+/// การ์ด "แม่หมอเหมียวจะทำ…" — กดยืนยันก่อนทุกครั้ง แล้วค่อยลงมือ (หรือ AutoSafe แบบ opt-in สำหรับสลิปผู้รับเดิมยอดเล็ก พร้อมปุ่มย้อนกลับ)
 #[component]
-fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>) -> impl IntoView {
+fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>, fresh: bool) -> impl IntoView {
     let st = use_app();
     let chat = expect_context::<Chat>();
     let ask_open = use_context::<crate::cast::AskOpen>();
@@ -1147,7 +1150,7 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>) 
             candidates.next().is_none().then(|| found.clone())
         })
         .collect();
-    // การ์ดที่มาจากสลิป: ให้แก้ชื่อได้ทันทีบนการ์ดก่อนกดยืนยัน (แล้วแอปจะจำชื่อนี้ไว้ให้ครั้งหน้า)
+    // การ์ด AddTx: ให้แก้ชื่อ (สำหรับสลิป) และเลือกหมวด/ไอคอนได้ทันทีบนการ์ดก่อนกดยืนยัน
     let notes: Vec<Option<RwSignal<String>>> = actions
         .iter()
         .zip(&payees)
@@ -1156,33 +1159,116 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>) 
             _ => None,
         })
         .collect();
+    let cats: Vec<Option<RwSignal<String>>> = actions
+        .iter()
+        .map(|a| match a {
+            Action::AddTx { category, .. } => Some(RwSignal::new(category.clone())),
+            _ => None,
+        })
+        .collect();
+    let picked_cats: Vec<Option<RwSignal<bool>>> = actions
+        .iter()
+        .map(|a| match a {
+            Action::AddTx { .. } => Some(RwSignal::new(false)),
+            _ => None,
+        })
+        .collect();
     let actions = StoredValue::new(actions);
     let payees = StoredValue::new(payees);
     let notes = StoredValue::new(notes);
+    let cats = StoredValue::new(cats);
+    let picked_cats = StoredValue::new(picked_cats);
+    let undoing = RwSignal::new(HashMap::<usize, bool>::new());
     let key = move |i: usize| format!("{msg_id}:{i}");
+    let act_key = move |i: usize| format!("chat:{msg_id}:{i}");
     let state = move |i: usize| chat.cards.with(|c| c.get(&key(i)).cloned().unwrap_or(Card::Pending));
-    let prepare = move |i: usize| -> Option<(Action, Option<String>)> {
+
+    let effective_action = move |i: usize, track: bool| -> Option<Action> {
         let mut a = actions.try_with_value(|v| v.get(i).cloned())??;
-        let payee = payees.try_with_value(|v| v.get(i).cloned().flatten()).flatten();
-        if let Some(sig) = notes.try_with_value(|v| v.get(i).copied().flatten()).flatten() {
-            if let Action::AddTx { ref mut note, .. } = a {
-                let n: String = sig.get_untracked().trim().chars().take(80).collect();
+        if let Action::AddTx { ref mut note, ref mut category, .. } = a {
+            if let Some(sig) = notes.try_with_value(|v| v.get(i).copied().flatten()).flatten() {
+                let raw = if track { sig.get() } else { sig.get_untracked() };
+                let n: String = raw.trim().chars().take(80).collect();
                 *note = (!n.is_empty()).then_some(n);
             }
+            if let Some(csig) = cats.try_with_value(|v| v.get(i).copied().flatten()).flatten() {
+                *category = if track { csig.get() } else { csig.get_untracked() };
+            }
         }
+        Some(a)
+    };
+
+    let prepare = move |i: usize| -> Option<(Action, Option<String>)> {
+        let a = effective_action(i, false)?;
+        let payee = payees.try_with_value(|v| v.get(i).cloned().flatten()).flatten();
         Some((a, payee.map(|s| s.payee)))
     };
+
     let run = move |i: usize| {
         let Some((a, payee)) = prepare(i) else { return };
         if !matches!(state(i), Card::Pending | Card::Failed(_)) {
             return;
         }
         chat.set_card(key(i), Card::Working);
+        let ak = act_key(i);
         spawn_local(async move {
-            let r = crate::agent::run(st, a, ask_open, payee).await;
-            chat.set_card(key(i), match r { Ok(msg) => Card::Done(msg), Err(e) => Card::Failed(e) });
+            let r = crate::agent::run_tracked(st, &ak, crate::agent_log::AgentSource::Chat, a, ask_open, payee).await;
+            chat.set_card(key(i), match r { Ok((msg, _)) => Card::Done(msg), Err(e) => Card::Failed(e) });
         });
     };
+
+    // Opt-in Autonomy Tier (AutoSafe): ถ้าผู้ใช้เปิดโหมดจดอัตโนมัติในตั้งค่า → จดสลิปผู้รับเดิมยอดเล็กไม่เกินเพดาน (เฉพาะข้อความใหม่รอบนี้) พร้อมปุ่มย้อนกลับ
+    let auto_checked = StoredValue::new(false);
+    Effect::new(move |_| {
+        if !fresh || auto_checked.get_value() {
+            return;
+        }
+        auto_checked.set_value(true);
+        let prefs = st.profile.with_untracked(|p| p.as_ref().map(|x| x.discipline.agent.clone()).unwrap_or_default());
+        if prefs.tier != piggy_core::discipline::AutonomyTier::AutoSafe {
+            return;
+        }
+        let uid = crate::agent_log::account_id(st);
+        let candidates: Vec<(usize, Action, String)> = actions.with_value(|v| {
+            v.iter()
+                .enumerate()
+                .filter_map(|(i, a)| {
+                    let cur = chat.cards.with_untracked(|c| c.get(&key(i)).cloned().unwrap_or(Card::Pending));
+                    if !matches!(cur, Card::Pending) {
+                        return None;
+                    }
+                    let p = payees.with_value(|ps| ps.get(i).cloned().flatten())?;
+                    if !p.remembered {
+                        return None;
+                    }
+                    if crate::agent::has_duplicate(st, a) {
+                        return None;
+                    }
+                    let ak = act_key(i);
+                    if crate::agent_log::is_executed(&uid, &ak) {
+                        return None;
+                    }
+                    if !piggy_core::agent::can_auto_apply(&prefs, a, true) {
+                        return None;
+                    }
+                    Some((i, a.clone(), p.payee))
+                })
+                .collect()
+        });
+        for (i, a, payee) in candidates {
+            chat.set_card(key(i), Card::Working);
+            let ak = act_key(i);
+            spawn_local(async move {
+                let l = st.lang.get_untracked();
+                let r = crate::agent::run_tracked(st, &ak, crate::agent_log::AgentSource::Autopilot, a, ask_open, Some(payee)).await;
+                chat.set_card(key(i), match r {
+                    Ok((msg, _)) => Card::Done(format!("⚡ {} · {msg}", tr(l, "จดอัตโนมัติ", "Auto-logged"))),
+                    Err(e) => Card::Failed(e),
+                });
+            });
+        }
+    });
+
     // "ยืนยันทั้งหมด" ข้ามการ์ดที่น่าจะจดซ้ำ — ต้องกด "จดซ้ำอยู่ดี" ทีละใบเอง
     let dup = move |a: &Action| crate::agent::has_duplicate(st, a);
     let batch = move || actions.with_value(|v| (0..v.len()).filter(|i| v[*i].changes_data() && !dup(&v[*i]) && matches!(state(*i), Card::Pending)).collect::<Vec<usize>>());
@@ -1195,9 +1281,13 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>) 
                 actions.with_value(|v| v.iter().enumerate().map(|(i, a)| {
                     let s = state(i);
                     let note_sig = notes.with_value(|n| n.get(i).copied().flatten());
+                    let cat_sig = cats.with_value(|c| c.get(i).copied().flatten());
+                    let picked_sig = picked_cats.with_value(|c| c.get(i).copied().flatten());
                     let payee = payees.with_value(|p| p.get(i).cloned().flatten());
                     let is_pending = matches!(s, Card::Pending);
                     let a_for_text = a.clone();
+                    let tx_kind = match a { Action::AddTx { kind, .. } => Some(*kind), _ => None };
+                    let tx_amount = match a { Action::AddTx { amount, .. } => Some(*amount), _ => None };
                     let open = !a.changes_data();
                     let twin = matches!(s, Card::Pending) && dup(a);
                     let twin_label = if matches!(a, Action::AddRecurring { .. }) {
@@ -1209,20 +1299,28 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>) 
                     let cls = format!("agent-card{}{}", if danger { " danger" } else { "" }, match &s { Card::Done(_) => " done", Card::Cancelled => " cancelled", Card::Failed(_) => " failed", _ => "" });
                     let boss = crate::agent::owner(a);
                     let show_edit = matches!(s, Card::Pending | Card::Failed(_)) && note_sig.is_some();
-                    let remembered = show_edit && payee.is_some_and(|s| s.remembered);
+                    let show_cat_pick = matches!(s, Card::Pending | Card::Failed(_)) && cat_sig.is_some() && tx_kind.is_some();
+                    let remembered = show_edit && payee.as_ref().is_some_and(|s| s.remembered);
+                    let raw_payee_str = payee.as_ref().map(|p| p.payee.clone());
+                    let show_impact = matches!(s, Card::Pending | Card::Failed(_)) && a.changes_data();
                     view! {
                         <div class=cls>
                             <span class="agent-boss" title=boss.display_name(st, l)>{sticker(boss, l, 30)}</span>
                             <span class="agent-text">{move || {
-                                let shown = match (&a_for_text, note_sig) {
-                                    (Action::AddTx { kind, amount, category, date, .. }, Some(sig)) => {
-                                        let n: String = sig.get().trim().chars().take(80).collect();
-                                        Action::AddTx { kind: *kind, amount: *amount, category: category.clone(), note: (!n.is_empty()).then_some(n), date: *date }
-                                    }
-                                    _ => a_for_text.clone(),
-                                };
+                                let shown = effective_action(i, true).unwrap_or_else(|| a_for_text.clone());
                                 crate::agent::card_text(st, &shown, l, is_pending)
                             }}</span>
+                            // Impact Preview (ก่อน → หลัง) คำนวณสดจาก cash::Schedule
+                            {show_impact.then(|| view! {
+                                {move || {
+                                    let shown = effective_action(i, true)?;
+                                    let imp = crate::agent::preview_actions(st, &[shown])?;
+                                    let (txt, risk_cls) = crate::agent::format_impact(&imp, st.lang.get());
+                                    (!txt.is_empty()).then(|| view! {
+                                        <div class=format!("agent-impact {risk_cls}")>{txt}</div>
+                                    })
+                                }}
+                            })}
                             {show_edit.then(|| {
                                 let sig = note_sig.unwrap();
                                 let hint = if remembered {
@@ -1230,13 +1328,82 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>) 
                                 } else {
                                     tr(l, "ตั้งชื่อเรียกไว้ได้เลย ครั้งหน้าสลิปนี้จะเติมให้อัตโนมัติ", "Rename here — remembered for this payee next time")
                                 };
+                                let raw_for_chips = raw_payee_str.clone();
                                 view! {
                                     <div class="agent-note-wrap">
                                         <input class="agent-note" type="text" maxlength="80"
                                             placeholder=tr(l, "ชื่อรายการ / ร้าน", "Entry name / shop")
                                             prop:value=move || sig.get()
-                                            on:input=move |e| sig.set(event_target_value(&e))/>
+                                            on:input=move |e| {
+                                                let val = event_target_value(&e);
+                                                sig.set(val.clone());
+                                                if let (Some(k), Some(csig), Some(psig)) = (tx_kind, cat_sig, picked_sig) {
+                                                    if !psig.get_untracked() {
+                                                        if let Some(g) = st.txs.with_untracked(|txs| piggy_core::guess::category_for(&val, k, txs)) {
+                                                            csig.set(g);
+                                                        }
+                                                    }
+                                                }
+                                            }/>
+                                        // ชิปเลือกเร็วจากประวัติผู้รับคนนี้ (ถ้าเคยใช้หลายอย่าง)
+                                        {move || {
+                                            let raw = raw_for_chips.as_deref()?;
+                                            let k = tx_kind?;
+                                            let csig = cat_sig?;
+                                            let psig = picked_sig?;
+                                            let picks = crate::smart::suggest_payees(st, raw, k == Kind::Income, tx_amount, 3);
+                                            let cur_note = sig.get();
+                                            let cur_cat = csig.get();
+                                            let useful = picks.len() > 1 || picks.iter().any(|p| p.note != cur_note || p.category != cur_cat);
+                                            if picks.is_empty() || !useful {
+                                                return None;
+                                            }
+                                            Some(view! {
+                                                <div class="payee-chips">
+                                                    {picks.into_iter().map(|p| {
+                                                        let c = piggy_core::category::find_or_other(k, &p.category);
+                                                        let note_txt = p.note.clone();
+                                                        let note_click = p.note.clone();
+                                                        let cat_click = c.id.to_string();
+                                                        let active = cur_note == p.note && cur_cat == c.id;
+                                                        view! {
+                                                            <button type="button" class="payee-chip" class:on=active on:click=move |_| {
+                                                                sig.set(note_click.clone());
+                                                                csig.set(cat_click.clone());
+                                                                psig.set(true);
+                                                            }>
+                                                                <span class="pc-ico" inner_html=crate::icons::svg(c.icon, 15, c.color)></span>
+                                                                <span>{note_txt}</span>
+                                                            </button>
+                                                        }
+                                                    }).collect_view()}
+                                                </div>
+                                            })
+                                        }}
                                         <small class="agent-note-hint">{hint}</small>
+                                    </div>
+                                }
+                            })}
+                            // แถวเลือกหมวด/ไอคอนบนการ์ด AddTx ก่อนกดยืนยัน (แก้ไอคอนผิดได้ใน 1 แตะ)
+                            {show_cat_pick.then(|| {
+                                let k = tx_kind.unwrap();
+                                let csig = cat_sig.unwrap();
+                                let psig = picked_sig.unwrap();
+                                view! {
+                                    <div class="agent-cat-row" role="group" aria-label=tr(l, "เลือกหมวดหมู่", "Choose category")>
+                                        {piggy_core::category::list(k).iter().map(|c| {
+                                            let id = c.id;
+                                            view! {
+                                                <button type="button" class="agent-cat-btn" class:on=move || csig.get() == id
+                                                    title=cat_name(l, c)
+                                                    on:click=move |_| {
+                                                        csig.set(id.to_string());
+                                                        psig.set(true);
+                                                    }>
+                                                    <span inner_html=crate::icons::svg(c.icon, 18, c.color)></span>
+                                                </button>
+                                            }
+                                        }).collect_view()}
                                     </div>
                                 }
                             })}
@@ -1246,8 +1413,38 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>) 
                                     <button class="link small" on:click=move |_| chat.set_card(key(i), Card::Cancelled)>{tr(l, "ไม่เอา", "No")}</button>
                                 }.into_any(),
                                 Card::Interrupted => view! { <span class="agent-status">{tr(l, "ยังยืนยันผลไม่ได้ กรุณาตรวจประวัติก่อนสั่งใหม่", "Result uncertain. Check your history before requesting again.")}</span> }.into_any(),
-                            Card::Working => view! { <span class="agent-status">{tr(l, "กำลังทำ…", "Working…")}</span> }.into_any(),
-                                Card::Done(msg) => view! { <span class="agent-status ok">"✓ "{msg}</span> }.into_any(),
+                                Card::Working => view! { <span class="agent-status">{tr(l, "กำลังทำ…", "Working…")}</span> }.into_any(),
+                                Card::Done(msg) => {
+                                    let ak = act_key(i);
+                                    view! {
+                                        <span class="agent-status ok">"✓ "{msg}</span>
+                                        {move || {
+                                            crate::agent_log::track_version();
+                                            let l = st.lang.get();
+                                            let uid = crate::agent_log::account_id(st);
+                                            let entry = crate::agent_log::list_log(&uid).into_iter().find(|e| e.action_key == ak)?;
+                                            if entry.undone {
+                                                return Some(view! { <span class="agent-status">"↩ "{tr(l, "ย้อนกลับแล้ว", "Undone")}</span> }.into_any());
+                                            }
+                                            entry.undo.as_ref()?;
+                                            let eid = entry.id.clone();
+                                            let busy_undo = undoing.with(|m| m.get(&i).copied().unwrap_or(false));
+                                            Some(view! {
+                                                <button type="button" class="link small" disabled=busy_undo on:click=move |_| {
+                                                    let eid = eid.clone();
+                                                    undoing.update(|m| { m.insert(i, true); });
+                                                    spawn_local(async move {
+                                                        match crate::agent_log::undo_entry(st, &eid).await {
+                                                            Ok(m) => st.notify(m),
+                                                            Err(e) => st.notify(e),
+                                                        }
+                                                        undoing.try_update(|m| { m.insert(i, false); });
+                                                    });
+                                                }>{if busy_undo { tr(l, "กำลังย้อน…", "Undoing…") } else { tr(l, "↩ ย้อนกลับ", "↩ Undo") }}</button>
+                                            }.into_any())
+                                        }}
+                                    }.into_any()
+                                }
                                 Card::Cancelled => view! { <span class="agent-status">{tr(l, "ยกเลิกแล้ว", "Cancelled")}</span> }.into_any(),
                                 Card::Failed(e) => view! {
                                     <span class="agent-status bad">"✗ "{e}</span>
@@ -1259,6 +1456,17 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>) 
                 }).collect_view())
             }}
             <Show when=move || { pending() > 1 }>
+                {move || {
+                    let todo = batch();
+                    let list: Vec<Action> = todo.iter().filter_map(|&i| effective_action(i, true)).collect();
+                    let imp = crate::agent::preview_actions(st, &list)?;
+                    let (txt, risk_cls) = crate::agent::format_impact(&imp, st.lang.get());
+                    (!txt.is_empty()).then(|| view! {
+                        <div class=format!("agent-impact bundle {risk_cls}")>
+                            {tr(st.lang.get(), "รวมทั้งหมด: ", "Combined: ")}{txt}
+                        </div>
+                    })
+                }}
                 <button class="btn small agent-all" on:click=move |_| {
                     // ทีละงานตามลำดับ (บางงานพึ่งงานก่อนหน้า)
                     let todo: Vec<usize> = batch();
@@ -1266,8 +1474,9 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>) 
                     spawn_local(async move {
                         for i in todo {
                             let Some((a, payee)) = prepare(i) else { continue };
-                            let r = crate::agent::run(st, a, ask_open, payee).await;
-                            chat.set_card(key(i), match r { Ok(msg) => Card::Done(msg), Err(e) => Card::Failed(e) });
+                            let ak = act_key(i);
+                            let r = crate::agent::run_tracked(st, &ak, crate::agent_log::AgentSource::Chat, a, ask_open, payee).await;
+                            chat.set_card(key(i), match r { Ok((msg, _)) => Card::Done(msg), Err(e) => Card::Failed(e) });
                         }
                     });
                 }>{move || tr(st.lang.get(), "ยืนยันทั้งหมด", "Confirm all")}</button>
@@ -1699,6 +1908,10 @@ pub fn AskPiggy() -> impl IntoView {
                 on:touchend=move |_| {
                     drag_from.set_value(None);
                     if drag.get_untracked() > 110.0 { close(); } else { drag.set(0.0); }
+                }
+                on:touchcancel=move |_| {
+                    drag_from.set_value(None);
+                    drag.set(0.0);
                 }>
                 <span class="chat-grip" aria-hidden="true"></span>
                 <button type="button" class="chat-back" on:click=move |_| close() aria-label=move || tr(st.lang.get(), "ปิดแชต", "Close chat")>
@@ -1893,7 +2106,7 @@ pub fn AskPiggy() -> impl IntoView {
                     prop:value=move || input.get()
                     on:input=move |ev| input.set(event_target_value(&ev))
                     // Enter = ส่ง, Shift+Enter = ขึ้นบรรทัดใหม่
-                    on:keydown=move |ev| { if ev.key() == "Enter" && !ev.shift_key() { ev.prevent_default(); submit(input.get_untracked()); } }
+                    on:keydown=move |ev| { if ev.key() == "Enter" && !ev.shift_key() && !ev.is_composing() { ev.prevent_default(); submit(input.get_untracked()); } }
                     placeholder=move || if photos.with(|p| !p.is_empty()) { tr(st.lang.get(), "ถามเกี่ยวกับรูปนี้ (หรือส่งเลย)…", "Ask about this photo (or just send)…") } else { tr(st.lang.get(), "สั่งหรือถามได้เลย เช่น \"จดกาแฟ 60\"…", "Ask or tell me, e.g. \"log coffee 60\"…") }></textarea>
                 <button class="chat-send" type="submit" disabled=move || chat.busy.get() || shrinking.get() || (input.get().trim().is_empty() && photos.with(|p| p.is_empty()))
                     aria-label=move || tr(st.lang.get(), "ส่ง", "Send")>

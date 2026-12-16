@@ -114,6 +114,12 @@ impl Schedule {
     pub fn known_spending(&self, day: NaiveDate) -> f64 { baht(self.known_daily.get(&day).copied().unwrap_or(0)) }
     pub fn balance(&self) -> i64 { self.balance }
 
+    pub fn with_balance_delta(&self, delta_baht: f64) -> Self {
+        let mut s = self.clone();
+        s.balance = s.balance.saturating_add(satang(delta_baht));
+        s
+    }
+
     /// Never refund spending already made today, or let later income hide an earlier gap.
     pub fn assess(&self, per_day: f64, spent_today: f64) -> Assessment {
         let rate = satang(per_day).max(0);
