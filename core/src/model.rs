@@ -79,6 +79,9 @@ pub struct Profile {
     /// สตรีค งบรายหมวด ชาเลนจ์ เป้าออม รายการอยากได้ (ดู discipline.rs)
     #[serde(default)]
     pub discipline: crate::discipline::Discipline,
+    /// เวลาแก้ไขล่าสุดจากเซิร์ฟเวอร์ (ใช้ตรวจ Optimistic Lock กัน 2 เครื่องเขียนทับกัน)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
 }
 
 /// ตรวจข้อมูลก่อนบันทึก — Worker เรียกใช้เพื่อไม่ให้ข้อมูลเพี้ยนเข้าฐานข้อมูล
@@ -124,6 +127,11 @@ pub fn validate_profile(p: &Profile) -> Result<(), &'static str> {
     if let Some(l) = &p.lang {
         if l != "th" && l != "en" {
             return Err("lang must be th or en");
+        }
+    }
+    if let Some(ts) = &p.updated_at {
+        if ts.len() > 64 {
+            return Err("invalid updated_at");
         }
     }
     crate::discipline::validate(&p.discipline)

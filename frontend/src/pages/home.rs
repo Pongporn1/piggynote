@@ -554,6 +554,7 @@ fn Welcome() -> impl IntoView {
             discipline: Default::default(),
             nickname: Some(nick.get_untracked().trim().to_string()).filter(|s| !s.is_empty()),
             lang: Some(l.code().to_string()),
+            updated_at: None,
         };
         saving.set(true);
         spawn_local(async move {

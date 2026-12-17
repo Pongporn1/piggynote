@@ -27,7 +27,7 @@ use supa::{bearer, error, first_row, forward, json_response, Supa};
 use worker::*;
 
 const TX_COLS: &str = "id,kind,amount,category,note,date,created_at,source_key";
-const PROFILE_COLS: &str = "start_balance,goal_date,daily_budget,nickname,lang,email_reminders,discipline";
+const PROFILE_COLS: &str = "start_balance,goal_date,daily_budget,nickname,lang,email_reminders,discipline,updated_at";
 const REC_COLS: &str = "id,kind,name,amount,day,category,start_date,active,last_posted";
 const LOAN_COLS: &str = "id,direction,person,amount,paid,date,due_date,note,settled";
 
@@ -75,6 +75,113 @@ fn user_id(token: &str) -> std::result::Result<String, Result<Response>> {
     }
 }
 
+/// เข้ารหัสค่าสำหรับ PostgREST query string (สำคัญมากกับ '+' ใน timestamp เช่น +00:00)
+fn encode_pg_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// ดึงรายการรับ-จ่ายทั้งหมด (หรือเฉพาะตั้งแต่ `since`) แบบแบ่งหน้าทีละ 1,000 แถว
+async fn fetch_transactions_all(s: &Supa, token: &str, since: Option<&str>) -> Result<std::result::Result<Vec<serde_json::Value>, (u16, String)>> {
+    const PAGE: usize = 1000;
+    let since_filter = since
+        .map(|ts| format!("&created_at=gte.{}", encode_pg_value(ts.trim())))
+        .unwrap_or_default();
+    let mut all: Vec<serde_json::Value> = Vec::new();
+    for page in 0..50 {
+        let path = format!(
+            "transactions?select={TX_COLS}{since_filter}&order=date.desc,created_at.desc&limit={PAGE}&offset={}",
+            page * PAGE
+        );
+        let (st, b) = s.rest(Method::Get, &path, token, None, None).await?;
+        if st != 200 {
+            return Ok(Err((st, b)));
+        }
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&b)?;
+        let n = rows.len();
+        all.extend(rows);
+        if n < PAGE {
+            break;
+        }
+    }
+    Ok(Ok(all))
+}
+
+/// ลงรายการประจำที่ถึงกำหนดทั้งหมดในคำสั่ง batch เดียว (ลดจาก 2*N เหลือ ~2 subrequests)
+async fn run_recurring_sync(
+    s: &Supa,
+    token: &str,
+    uid: &str,
+    today: chrono::NaiveDate,
+) -> Result<std::result::Result<usize, (u16, String)>> {
+    let (st, b) = s.rest(Method::Get, &format!("recurring_incomes?select={REC_COLS}&active=eq.true"), token, None, None).await?;
+    if st != 200 {
+        return Ok(Err((st, b)));
+    }
+    let recs: Vec<Recurring> = serde_json::from_str(&b)?;
+    let mut all_rows: Vec<serde_json::Value> = Vec::new();
+    let mut by_last_posted: std::collections::BTreeMap<chrono::NaiveDate, Vec<String>> = std::collections::BTreeMap::new();
+    for r in &recs {
+        let dates = plan::due_dates(r, today);
+        let Some(last) = dates.last().copied() else { continue };
+        for d in dates {
+            all_rows.push(serde_json::json!({
+                "user_id": uid,
+                "kind": r.kind,
+                "amount": r.amount,
+                "category": r.category,
+                "note": r.name,
+                "date": d,
+                "source_key": plan::source_key(&r.id, d),
+            }));
+        }
+        by_last_posted.entry(last).or_default().push(r.id.clone());
+    }
+    if all_rows.is_empty() {
+        return Ok(Ok(0));
+    }
+    let mut added = 0usize;
+    for chunk in all_rows.chunks(200) {
+        let (st, b) = s
+            .rest(
+                Method::Post,
+                "transactions?on_conflict=user_id,source_key&select=id",
+                token,
+                Some(serde_json::to_string(chunk)?),
+                Some("resolution=ignore-duplicates,return=representation"),
+            )
+            .await?;
+        if !(200..300).contains(&st) {
+            return Ok(Err((st, b)));
+        }
+        added += serde_json::from_str::<Vec<serde_json::Value>>(&b).map(|v| v.len()).unwrap_or(0);
+    }
+    for (last, ids) in by_last_posted {
+        for id_chunk in ids.chunks(40) {
+            let (st, b) = s
+                .rest(
+                    Method::Patch,
+                    &format!("recurring_incomes?id=in.({})", id_chunk.join(",")),
+                    token,
+                    Some(serde_json::json!({ "last_posted": last }).to_string()),
+                    None,
+                )
+                .await?;
+            if !(200..300).contains(&st) {
+                return Ok(Err((st, b)));
+            }
+        }
+    }
+    Ok(Ok(added))
+}
+
 #[derive(Deserialize)]
 struct PushKeys {
     p256dh: String,
@@ -106,6 +213,81 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             let s = Supa::from_env(&ctx.env)?;
             json_response(200, serde_json::to_string(&PublicConfig { supabase_url: s.url, supabase_anon_key: s.anon })?)
         })
+        // ตรวจสุขภาพระบบ + การเชื่อมต่อฐานข้อมูล (ไม่มีข้อมูลส่วนตัว)
+        .get_async("/api/health", |_, ctx| async move {
+            let s = Supa::from_env(&ctx.env)?;
+            let db_ok = s.ping(3).await;
+            let now_ms = Date::now().as_millis() as i64;
+            let now_iso = chrono::DateTime::from_timestamp_millis(now_ms)
+                .map(|d| d.to_rfc3339())
+                .unwrap_or_default();
+            let body = serde_json::json!({
+                "ok": db_ok,
+                "service": "piggynote-api",
+                "db": if db_ok { "ok" } else { "degraded" },
+                "time": now_iso,
+            });
+            json_response(if db_ok { 200 } else { 503 }, body.to_string())
+        })
+        // โหลดข้อมูลเริ่มต้นทั้งแอปใน 1 รอบ (ซิงค์รายการประจำ + ดึง profile/txs/recurring/loans ขนานกันใน Worker)
+        .get_async("/api/bootstrap", |req, ctx| async move {
+            let (token, s) = auth!(req, ctx);
+            let uid = match user_id(&token) { Ok(u) => u, Err(r) => return r };
+            let server_today = supa::today_bangkok();
+            let client_today = req
+                .url()
+                .ok()
+                .and_then(|u| u.query_pairs().find(|(k, _)| k == "today").map(|(_, v)| v.to_string()))
+                .and_then(|s| chrono::NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok());
+            let today = match client_today {
+                Some(d) if (d - server_today).num_days().abs() <= 2 => d,
+                _ => server_today,
+            };
+            let added = match run_recurring_sync(&s, &token, &uid, today).await? {
+                Ok(n) => n,
+                Err((401, b)) => return forward(401, b),
+                Err(_) => 0,
+            };
+            let p_path = format!("profiles?select={PROFILE_COLS}");
+            let r_path = format!("recurring_incomes?select={REC_COLS}&order=day.asc");
+            let l_path = format!("loans?select={LOAN_COLS}&order=settled.asc,due_date.asc.nullslast,date.desc");
+            let (p_res, t_res, r_res, l_res) = futures_util::try_join!(
+                s.rest(Method::Get, &p_path, &token, None, None),
+                fetch_transactions_all(&s, &token, None),
+                s.rest(Method::Get, &r_path, &token, None, None),
+                s.rest(Method::Get, &l_path, &token, None, None),
+            )?;
+            if p_res.0 != 200 {
+                return forward(p_res.0, p_res.1);
+            }
+            let txs = match t_res {
+                Ok(rows) => rows,
+                Err((st, b)) => return forward(st, b),
+            };
+            if r_res.0 != 200 {
+                return forward(r_res.0, r_res.1);
+            }
+            if l_res.0 != 200 {
+                return forward(l_res.0, l_res.1);
+            }
+            let profile: serde_json::Value = serde_json::from_str(&first_row(&p_res.1)?)?;
+            let recurring: serde_json::Value = serde_json::from_str(&r_res.1)?;
+            let loans: serde_json::Value = serde_json::from_str(&l_res.1)?;
+            let now_ms = Date::now().as_millis() as i64;
+            let server_time = chrono::DateTime::from_timestamp_millis(now_ms).map(|d| d.to_rfc3339()).unwrap_or_default();
+            json_response(
+                200,
+                serde_json::json!({
+                    "profile": profile,
+                    "txs": txs,
+                    "recurring": recurring,
+                    "loans": loans,
+                    "added": added,
+                    "server_time": server_time,
+                })
+                .to_string(),
+            )
+        })
         // ───── การตั้งค่า ─────
         .get_async("/api/profile", |req, ctx| async move {
             let (token, s) = auth!(req, ctx);
@@ -118,11 +300,53 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
         .put_async("/api/profile", |mut req, ctx| async move {
             let (token, s) = auth!(req, ctx);
             let uid = match user_id(&token) { Ok(u) => u, Err(r) => return r };
-            let profile = body!(req, Profile, 128 * 1024);
+            let if_match = req
+                .headers()
+                .get("If-Match")
+                .ok()
+                .flatten()
+                .map(|v| v.trim().trim_matches('"').to_string())
+                .filter(|v| !v.is_empty());
+            let mut profile = body!(req, Profile, 128 * 1024);
             if let Err(e) = model::validate_profile(&profile) {
                 return error(400, e);
             }
+            // ดึง updated_at ที่คาดหวังสำหรับ Optimistic Lock แล้วล้างออกจาก payload (ให้ trigger บน DB กำหนดเอง)
+            let expected = if_match.or_else(|| profile.updated_at.take());
+            profile.updated_at = None;
+            if let Some(ref ts) = expected {
+                if !supa::valid_iso_ts(ts) {
+                    return error(400, "invalid updated_at");
+                }
+            }
             let row = serde_json::to_string(&ProfileRow { user_id: &uid, profile: &profile })?;
+            if let Some(expected_ts) = expected {
+                let path = format!("profiles?user_id=eq.{uid}&updated_at=eq.{}&select={PROFILE_COLS}", encode_pg_value(&expected_ts));
+                let (st, b) = s
+                    .rest(Method::Patch, &path, &token, Some(row.clone()), Some("return=representation"))
+                    .await?;
+                if !(200..300).contains(&st) {
+                    return forward(st, b);
+                }
+                let updated = first_row(&b)?;
+                if updated != "null" {
+                    return json_response(200, updated);
+                }
+                // ไม่มีแถวตรงกับ updated_at → เช็กว่าอีกเครื่องเพิ่งอัปเดตไปก่อน (409) หรือยังไม่มีแถวเลย (insert)
+                let (gst, gb) = s.rest(Method::Get, &format!("profiles?select={PROFILE_COLS}&user_id=eq.{uid}"), &token, None, None).await?;
+                if gst != 200 {
+                    return forward(gst, gb);
+                }
+                let current_raw = first_row(&gb)?;
+                if current_raw != "null" {
+                    let current: serde_json::Value = serde_json::from_str(&current_raw).unwrap_or(serde_json::Value::Null);
+                    supa::log_event("profile_conflict", serde_json::json!({ "status": 409 }));
+                    return json_response(
+                        409,
+                        serde_json::json!({ "error": "profile conflict", "current": current }).to_string(),
+                    );
+                }
+            }
             let (st, b) = s
                 .rest(Method::Post, &format!("profiles?on_conflict=user_id&select={PROFILE_COLS}"), &token, Some(row),
                     Some("resolution=merge-duplicates,return=representation"))
@@ -139,27 +363,29 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
         // ───── รายการรับ-จ่าย ─────
         .get_async("/api/transactions", |req, ctx| async move {
             let (token, s) = auth!(req, ctx);
-            // Supabase ให้ครั้งละไม่เกิน 1000 แถว → วนดึงทีละหน้าแล้วรวม
-            const PAGE: usize = 1000;
-            let mut all: Vec<serde_json::Value> = Vec::new();
-            for page in 0..50 {
-                let path = format!("transactions?select={TX_COLS}&order=date.desc,created_at.desc&limit={PAGE}&offset={}", page * PAGE);
-                let (st, b) = s.rest(Method::Get, &path, &token, None, None).await?;
-                if st != 200 {
-                    return forward(st, b);
-                }
-                let rows: Vec<serde_json::Value> = serde_json::from_str(&b)?;
-                let n = rows.len();
-                all.extend(rows);
-                if n < PAGE {
-                    break;
+            let since = req
+                .url()
+                .ok()
+                .and_then(|u| u.query_pairs().find(|(k, _)| k == "since").map(|(_, v)| v.to_string()))
+                .filter(|s| !s.trim().is_empty());
+            if let Some(ref ts) = since {
+                if !supa::valid_iso_ts(ts) {
+                    return error(400, "invalid since timestamp");
                 }
             }
-            json_response(200, serde_json::to_string(&all)?)
+            match fetch_transactions_all(&s, &token, since.as_deref()).await? {
+                Ok(all) => json_response(200, serde_json::to_string(&all)?),
+                Err((st, b)) => forward(st, b),
+            }
         })
         .post_async("/api/transactions", |mut req, ctx| async move {
             let (token, s) = auth!(req, ctx);
             let uid = match user_id(&token) { Ok(u) => u, Err(r) => return r };
+            let raw_idem = req.headers().get("Idempotency-Key").ok().flatten();
+            let idem_key = match supa::normalize_idempotency_key(raw_idem.as_deref()) {
+                Ok(k) => k,
+                Err(e) => return error(400, e),
+            };
             let mut tx = body!(req, NewTx);
             tx.note = tx.note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
             tx.amount = (tx.amount * 100.0).round() / 100.0;
@@ -168,6 +394,43 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             }
             let mut v = serde_json::to_value(&tx)?;
             v["user_id"] = uid.into();
+            if let Some(skey) = idem_key {
+                v["source_key"] = skey.clone().into();
+                let (st, b) = s
+                    .rest(
+                        Method::Post,
+                        &format!("transactions?on_conflict=user_id,source_key&select={TX_COLS}"),
+                        &token,
+                        Some(v.to_string()),
+                        Some("resolution=ignore-duplicates,return=representation"),
+                    )
+                    .await?;
+                if !(200..300).contains(&st) {
+                    return forward(st, b);
+                }
+                let row = first_row(&b)?;
+                if row != "null" {
+                    return json_response(201, row);
+                }
+                // ซ้ำกับคีย์เดิมที่บันทึกไปแล้ว → คืนรายการเดิม (idempotent) ไม่สร้างซ้ำ
+                let (gst, gb) = s
+                    .rest(
+                        Method::Get,
+                        &format!("transactions?select={TX_COLS}&source_key=eq.{}&limit=1", encode_pg_value(&skey)),
+                        &token,
+                        None,
+                        None,
+                    )
+                    .await?;
+                if gst != 200 {
+                    return forward(gst, gb);
+                }
+                let existing = first_row(&gb)?;
+                if existing == "null" {
+                    return error(409, "duplicate transaction conflict");
+                }
+                return json_response(200, existing);
+            }
             let (st, b) = s
                 .rest(Method::Post, &format!("transactions?select={TX_COLS}"), &token, Some(v.to_string()), Some("return=representation"))
                 .await?;
@@ -289,39 +552,10 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             let SyncRequest { today } = body!(req, SyncRequest, 1024);
             let server_today = supa::today_bangkok();
             let today = if (today - server_today).num_days().abs() <= 2 { today } else { server_today };
-            let (st, b) = s.rest(Method::Get, &format!("recurring_incomes?select={REC_COLS}&active=eq.true"), &token, None, None).await?;
-            if st != 200 {
-                return forward(st, b);
+            match run_recurring_sync(&s, &token, &uid, today).await? {
+                Ok(added) => json_response(200, serde_json::json!({ "added": added }).to_string()),
+                Err((st, b)) => forward(st, b),
             }
-            let recs: Vec<Recurring> = serde_json::from_str(&b)?;
-            let mut added = 0usize;
-            for r in &recs {
-                let dates = plan::due_dates(r, today);
-                let Some(last) = dates.last().copied() else { continue };
-                let rows: Vec<serde_json::Value> = dates
-                    .iter()
-                    .map(|d| serde_json::json!({
-                        "user_id": uid, "kind": r.kind, "amount": r.amount, "category": r.category,
-                        "note": r.name, "date": d, "source_key": plan::source_key(&r.id, *d),
-                    }))
-                    .collect();
-                let (st, b) = s
-                    .rest(Method::Post, "transactions?on_conflict=user_id,source_key&select=id", &token,
-                        Some(serde_json::to_string(&rows)?), Some("resolution=ignore-duplicates,return=representation"))
-                    .await?;
-                if !(200..300).contains(&st) {
-                    return forward(st, b);
-                }
-                added += serde_json::from_str::<Vec<serde_json::Value>>(&b).map(|v| v.len()).unwrap_or(0);
-                let (st, b) = s
-                    .rest(Method::Patch, &format!("recurring_incomes?id=eq.{}", r.id), &token,
-                        Some(serde_json::json!({ "last_posted": last }).to_string()), None)
-                    .await?;
-                if !(200..300).contains(&st) {
-                    return forward(st, b);
-                }
-            }
-            json_response(200, serde_json::json!({ "added": added }).to_string())
         })
         // ───── ยืม / ให้ยืม ─────
         .get_async("/api/loans", |req, ctx| async move {
@@ -531,16 +765,21 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             }
             json_response(200, serde_json::json!({ "sent": sent }).to_string())
         })
-        // ───── ลบข้อมูลทั้งหมดของตัวเอง ─────
+        // ───── ลบข้อมูลทั้งหมดของตัวเอง (atomic ผ่าน RPC delete_my_data, fallback ลบทีละตารางถ้ายังไม่ได้รัน 008) ─────
         .delete_async("/api/all", |req, ctx| async move {
             let (token, s) = auth!(req, ctx);
             let uid = match user_id(&token) { Ok(u) => u, Err(r) => return r };
-            for table in ["transactions", "recurring_incomes", "loans", "push_subscriptions", "brain_weeks", "profiles"] {
-                // PostgREST บังคับให้ DELETE มีเงื่อนไขเสมอ
-                let (st, b) = s.rest(Method::Delete, &format!("{table}?user_id=eq.{uid}"), &token, None, None).await?;
-                if !(200..300).contains(&st) {
-                    return forward(st, b);
+            let (rpc_st, rpc_b) = s.rest(Method::Post, "rpc/delete_my_data", &token, Some("{}".into()), None).await?;
+            if rpc_st == 404 {
+                for table in ["transactions", "recurring_incomes", "loans", "push_subscriptions", "brain_weeks", "profiles"] {
+                    // PostgREST บังคับให้ DELETE มีเงื่อนไขเสมอ
+                    let (st, b) = s.rest(Method::Delete, &format!("{table}?user_id=eq.{uid}"), &token, None, None).await?;
+                    if !(200..300).contains(&st) {
+                        return forward(st, b);
+                    }
                 }
+            } else if !(200..300).contains(&rpc_st) {
+                return forward(rpc_st, rpc_b);
             }
             // รูปโปรไฟล์ใน R2 (ลบไม่สำเร็จก็ไม่ให้ทั้งคำสั่งล้ม — ข้อมูลหลักลบไปแล้ว)
             if let Err(e) = avatar::remove(&ctx.env, &uid).await {
@@ -578,4 +817,18 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         }
     }
     usage::flush(&env).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_postgrest_timestamps_and_source_keys_safely() {
+        assert_eq!(
+            encode_pg_value("2026-12-17T20:30:00.123456+00:00"),
+            "2026-12-17T20%3A30%3A00.123456%2B00%3A00"
+        );
+        assert_eq!(encode_pg_value("client:tx-123_abc.1"), "client%3Atx-123_abc.1");
+    }
 }

@@ -45,9 +45,9 @@ piggynote/
 │                        loans, discipline, savings, wishlist, owl, ask
 ├─ worker/               Cloudflare Worker (API)
 │  ├─ wrangler.toml      ⚠️ ใส่ค่า Supabase ตรงนี้
-│  └─ src/               lib.rs, supa.rs, context.rs, ask.rs, brain.rs, cron.rs,
+│  └─ src/               lib.rs, supa.rs, context.rs, ask.rs, tools.rs, brain.rs, cron.rs,
 │                        push.rs, receipt.rs, meals.rs, avatar.rs, usage.rs, verify.rs, write.rs
-└─ supabase/             schema.sql + 002_features.sql ถึง 007_security.sql (RLS)
+└─ supabase/             schema.sql + 002_features.sql ถึง 008_backend_hardening.sql (RLS + RPC)
 ```
 
 ---
@@ -65,7 +65,7 @@ npm install -g wrangler
 ## 2) ตั้งค่า Supabase
 
 1. สร้างโปรเจกต์ที่ <https://supabase.com/dashboard>
-2. **SQL Editor** → New query → รัน `supabase/schema.sql` ก่อน แล้วรัน `supabase/002_features.sql` ถึง `supabase/007_security.sql` ตามลำดับเลขไฟล์
+2. **SQL Editor** → New query → รัน `supabase/schema.sql` ก่อน แล้วรัน `supabase/002_features.sql` ถึง `supabase/008_backend_hardening.sql` ตามลำดับเลขไฟล์
 3. **Project Settings → API** จดค่า `Project URL` และ `anon public key`
 4. เปิดล็อกอิน Google:
    1. ไปที่ <https://console.cloud.google.com> → APIs & Services → Credentials → **Create OAuth client ID** → Web application

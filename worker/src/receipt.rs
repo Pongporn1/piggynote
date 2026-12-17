@@ -41,7 +41,7 @@ pub async fn scan(mut req: Request, ctx: RouteContext<()>) -> Result<Response> {
     let Some(uid) = piggy_core::jwt::claims(&token).map(|c| c.sub).filter(|s| piggy_core::is_uuid(s)) else {
         return error(401, "bad token");
     };
-    if !crate::usage::check_user_limit(&uid) {
+    if !crate::usage::check_user_limit_shared(&uid).await {
         return error(429, "too many requests");
     }
     let body: ScanRequest = match crate::supa::read_json(&mut req, MAX_DATA_URL + 4096).await {

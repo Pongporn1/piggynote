@@ -29,7 +29,7 @@ async fn read(req: &mut Request, ctx: &RouteContext<()>) -> std::result::Result<
     let Some(uid) = piggy_core::jwt::claims(&token).map(|c| c.sub).filter(|s| piggy_core::is_uuid(s)) else {
         return Err(error(401, "bad token"));
     };
-    if !crate::usage::check_user_limit(&uid) {
+    if !crate::usage::check_user_limit_shared(&uid).await {
         return Err(error(429, "too many requests"));
     }
     let mut bytes = Vec::new();

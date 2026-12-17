@@ -51,8 +51,9 @@ pub fn SettingsPage() -> impl IntoView {
                 }
             }
         };
-        // ใช้ข้อมูลวินัยล่าสุด (อาจเปลี่ยนไปหลังเปิดหน้านี้)
-        let mut disc = st.profile.get_untracked().unwrap_or_default().discipline;
+        // ใช้ข้อมูลวินัยและ updated_at ล่าสุด (อาจเปลี่ยนไปหลังเปิดหน้านี้)
+        let cur = st.profile.get_untracked().unwrap_or_default();
+        let mut disc = cur.discipline;
         disc.daily_budget_scope = daily_scope.get_untracked();
         let p = Profile {
             // เงินในมือ = ยอดตั้งต้น + รายรับ − รายจ่าย + ผลของยืม/ให้ยืม → ย้อนหายอดตั้งต้น
@@ -65,6 +66,7 @@ pub fn SettingsPage() -> impl IntoView {
             lang: Some(l.code().to_string()),
             email_reminders: Some(reminders.get_untracked()),
             discipline: disc,
+            updated_at: cur.updated_at,
         };
         saving.set(true);
         spawn_local(async move {
@@ -86,12 +88,16 @@ pub fn SettingsPage() -> impl IntoView {
     Effect::new(move |prev: Option<i18n::Lang>| {
         let l = st.lang.get();
         if prev.is_some() && prev != Some(l) {
-            if let Some(mut p) = st.profile.get_untracked() {
+            if let Some(p) = st.profile.get_untracked() {
                 if p.lang.as_deref() != Some(l.code()) {
-                    p.lang = Some(l.code().to_string());
+                    let code = l.code().to_string();
                     let gen = api::session_gen();
                     spawn_local(async move {
-                        if let Ok(saved) = api::save_profile(st, &p).await {
+                        if let Ok((_, saved)) = api::save_profile_merged(st, |prof| {
+                            prof.lang = Some(code.clone());
+                        })
+                        .await
+                        {
                             if api::session_gen() == gen && st.session.get_untracked().is_some() {
                                 st.profile.set(Some(saved));
                                 st.persist_cache();
@@ -190,7 +196,8 @@ pub fn SettingsPage() -> impl IntoView {
         spawn_local(async move {
             let mut added = 0usize;
             let mut failed = 0usize;
-            if let Some(p) = plan.profile {
+            if let Some(mut p) = plan.profile {
+                p.updated_at = st.profile.get_untracked().and_then(|c| c.updated_at);
                 match api::save_profile(st, &p).await {
                     Ok(saved) => {
                         st.profile.set(Some(saved));

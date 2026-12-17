@@ -296,11 +296,14 @@ impl AppState {
                             break;
                         }
                         if !DISCIPLINE_DIRTY.with(|d| d.get()) {
-                            let prev = DISCIPLINE_ROLLBACK.with(|rb| rb.borrow().clone());
-                            if let Some((g, p)) = prev.filter(|(g, _)| *g == run_gen) {
-                                let _ = g;
-                                st.profile.set(Some(p));
-                                st.persist_cache();
+                            let server_updated = st.profile.get_untracked().and_then(|p| p.updated_at);
+                            if server_updated == snapshot.updated_at {
+                                let prev = DISCIPLINE_ROLLBACK.with(|rb| rb.borrow().clone());
+                                if let Some((g, p)) = prev.filter(|(g, _)| *g == run_gen) {
+                                    let _ = g;
+                                    st.profile.set(Some(p));
+                                    st.persist_cache();
+                                }
                             }
                             st.notify(e);
                             break;
@@ -311,15 +314,12 @@ impl AppState {
         });
     }
 
-    pub async fn save_preferences(self, change: impl FnOnce(&mut discipline::Discipline)) -> Result<(), String> {
+    pub async fn save_preferences(self, mut change: impl FnMut(&mut discipline::Discipline)) -> Result<(), String> {
         if self.preferences_saving.get_untracked() {
             return Err(crate::i18n::tr(self.lang.get_untracked(), "กำลังบันทึกอยู่", "A save is in progress").into());
         }
         let account = || self.session.get_untracked().and_then(|s| piggy_core::jwt::claims(&s.access_token).map(|c| c.sub));
         let owner = account().ok_or("not signed in")?;
-        let mut profile = self.profile.get_untracked().unwrap_or_default();
-        change(&mut profile.discipline);
-        discipline::validate(&profile.discipline)?;
         struct PrefGuard(RwSignal<bool>);
         impl Drop for PrefGuard {
             fn drop(&mut self) {
@@ -328,9 +328,9 @@ impl AppState {
         }
         self.preferences_saving.set(true);
         let _guard = PrefGuard(self.preferences_saving);
-        let result = crate::api::save_profile(self, &profile).await;
+        let result = crate::api::save_profile_merged(self, |p| change(&mut p.discipline)).await;
         drop(_guard);
-        let saved = result?;
+        let (_, saved) = result?;
         if account().as_deref() != Some(owner.as_str()) {
             return Err("account changed".into());
         }

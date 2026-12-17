@@ -214,7 +214,7 @@ pub async fn refresh(mut req: Request, ctx: RouteContext<()>) -> Result<Response
     let Some(uid) = jwt::claims(&token).map(|c| c.sub).filter(|s| piggy_core::is_uuid(s)) else {
         return error(401, "bad token");
     };
-    if !crate::usage::check_user_limit(&uid) {
+    if !crate::usage::check_user_limit_shared(&uid).await {
         return error(429, "too many requests");
     }
     let server_today = today_bangkok();

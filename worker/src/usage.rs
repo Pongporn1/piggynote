@@ -59,6 +59,13 @@ thread_local! {
     static PROBE: Cell<Option<(f64, bool)>> = const { Cell::new(None) };
     /// ตัวสำรองที่เพิ่งโดนจำกัด (429) → พักไว้ถึงเวลานี้ (ms) แล้วค่อยลองใหม่
     static COOL_UNTIL: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(Vec::new()) };
+    /// คิว cooldown ใหม่ที่รอบันทึกขึ้น Supabase ใน ctx.wait_until (แชร์ข้าม isolate)
+    static PENDING_COOLDOWNS: RefCell<Vec<(&'static str, u32)>> = const { RefCell::new(Vec::new()) };
+    /// เวลาล่าสุดที่ดึง shared cooldowns จาก Supabase (ms)
+    static COOLDOWN_SYNC_AT: Cell<f64> = const { Cell::new(0.0) };
+    /// ถ้า RPC/ตารางรอบ 8 ยังไม่ได้รัน (404) → ข้าม 10 นาที ไม่ยิงซ้ำทุกคำขอ
+    static SHARED_LIMIT_MISSING_AT: Cell<Option<f64>> = const { Cell::new(None) };
+    static COOLDOWN_MISSING_AT: Cell<Option<f64>> = const { Cell::new(None) };
 }
 
 fn check_user_limit_at(uid: &str, now_ms: u64) -> bool {
@@ -90,9 +97,39 @@ fn check_user_limit_at(uid: &str, now_ms: u64) -> bool {
     })
 }
 
-/// ตรวจโควต้าเรียก AI รายผู้ใช้ (15 ครั้ง/นาที และ 150 ครั้ง/วัน UTC)
+/// ตรวจโควต้าเรียก AI รายผู้ใช้ใน isolate (15 ครั้ง/นาที และ 150 ครั้ง/วัน UTC)
 pub fn check_user_limit(uid: &str) -> bool {
     check_user_limit_at(uid, Date::now().as_millis())
+}
+
+/// ตรวจโควต้าเรียก AI รายผู้ใช้แบบข้าม isolate (L1 ใน isolate ก่อน แล้วเช็กยอดรายวันกลางใน Supabase)
+/// ถ้าฐานข้อมูลยังไม่ได้รัน 008_backend_hardening.sql หรือช้ากว่า 3 วิ → fallback ไปใช้ L1 โดยไม่ทำให้แชตล่ม
+pub async fn check_user_limit_shared(uid: &str) -> bool {
+    if !check_user_limit(uid) {
+        return false;
+    }
+    let now = Date::now().as_millis() as f64;
+    if SHARED_LIMIT_MISSING_AT.with(Cell::get).is_some_and(|at| now - at < 10.0 * 60_000.0) {
+        return true;
+    }
+    let Some((url, key)) = STORE.with(|s| s.borrow().clone()) else {
+        return true;
+    };
+    let s = Supa { url: url.clone(), anon: key.clone() };
+    let rpc = format!("{url}/rest/v1/rpc/check_rate_limit");
+    let body = serde_json::json!({
+        "p_key": format!("ai_day:{uid}:{}", today_utc()),
+        "p_window_secs": 86_400,
+        "p_limit": USER_AI_PER_DAY,
+    });
+    match s.raw_timeout(Method::Post, &rpc, &key, &key, Some(body.to_string()), None, 3).await {
+        Ok((200..=299, text)) => serde_json::from_str::<bool>(text.trim()).unwrap_or(true),
+        Ok((404, _)) => {
+            SHARED_LIMIT_MISSING_AT.with(|c| c.set(Some(now)));
+            true
+        }
+        _ => true,
+    }
 }
 
 fn check_push_test_limit_at(uid: &str, now_ms: u64) -> bool {
@@ -243,21 +280,114 @@ async fn used_today() -> Option<f64> {
     Some(stored + pending_for(&today))
 }
 
+/// ชื่อ provider ที่รู้จักสำหรับแชร์ cooldown ข้าม isolate
+fn known_provider_name(name: &str) -> Option<&'static str> {
+    if name == "cloudflare" {
+        return Some("cloudflare");
+    }
+    BACKUPS_ORDER.iter().find(|b| b.name == name).map(|b| b.name)
+}
+
+fn parse_cooldown_rows(body: &str, now_ms: f64) -> Vec<(&'static str, f64)> {
+    let Ok(rows) = serde_json::from_str::<Vec<Value>>(body) else { return Vec::new() };
+    let mut out = Vec::new();
+    for r in rows {
+        let Some(name) = r.get("provider").and_then(Value::as_str).and_then(known_provider_name) else {
+            continue;
+        };
+        let Some(ts) = r.get("until_at").and_then(Value::as_str) else { continue };
+        let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) else { continue };
+        let until_ms = dt.timestamp_millis() as f64;
+        if until_ms > now_ms {
+            out.push((name, until_ms));
+        }
+    }
+    out
+}
+
+fn queue_cooldown(provider: &'static str, secs: u32) {
+    PENDING_COOLDOWNS.with(|cell| {
+        let mut q = cell.borrow_mut();
+        if let Some((_, existing)) = q.iter_mut().find(|(p, _)| *p == provider) {
+            if secs > *existing {
+                *existing = secs;
+            }
+        } else {
+            q.push((provider, secs));
+        }
+    });
+}
+
+/// ดึง cooldown ของผู้ให้บริการ AI ที่ isolate อื่นเพิ่งพักไว้ (เช็กไม่เกินนาทีละครั้ง, timeout 2 วิ)
+async fn sync_shared_cooldowns() {
+    let now = Date::now().as_millis() as f64;
+    if COOLDOWN_MISSING_AT.with(Cell::get).is_some_and(|at| now - at < 10.0 * 60_000.0) {
+        return;
+    }
+    if now - COOLDOWN_SYNC_AT.with(Cell::get) < 60_000.0 {
+        return;
+    }
+    let Some((url, key)) = STORE.with(|s| s.borrow().clone()) else { return };
+    COOLDOWN_SYNC_AT.with(|c| c.set(now));
+    let s = Supa { url: url.clone(), anon: key.clone() };
+    let q = format!("{url}/rest/v1/ai_cooldowns?select=provider,until_at");
+    match s.raw_timeout(Method::Get, &q, &key, &key, None, None, 2).await {
+        Ok((200..=299, body)) => {
+            let entries = parse_cooldown_rows(&body, now);
+            for (name, until_ms) in entries {
+                if name == "cloudflare" {
+                    let synthetic_at = until_ms - 30.0 * 60_000.0;
+                    CF_EMPTY_AT.with(|c| {
+                        if c.get().is_none_or(|cur| synthetic_at > cur) {
+                            c.set(Some(synthetic_at));
+                        }
+                    });
+                } else {
+                    COOL_UNTIL.with(|c| {
+                        let mut v = c.borrow_mut();
+                        if let Some((_, cur)) = v.iter_mut().find(|(n, _)| *n == name) {
+                            if until_ms > *cur {
+                                *cur = until_ms;
+                            }
+                        } else {
+                            v.push((name, until_ms));
+                        }
+                    });
+                }
+            }
+        }
+        Ok((404, _)) => {
+            COOLDOWN_MISSING_AT.with(|c| c.set(Some(now)));
+        }
+        _ => {}
+    }
+}
+
 /// มีลูกแก้วสำรองพร้อมใช้อย่างน้อยหนึ่งเจ้าไหม
 pub fn has_backup() -> bool {
     BACKUPS.with(|v| !v.borrow().is_empty())
 }
 
-/// อุ่นแคชยอดใช้วันนี้ล่วงหน้า (เรียกขนานกับ auth/gather ก่อนส่งเข้า AI)
+/// อุ่นแคชยอดใช้วันนี้ + shared cooldowns ล่วงหน้า (เรียกขนานกับ auth/gather ก่อนส่งเข้า AI)
 pub async fn warm_used_today() {
-    if has_backup() && !cf_known_empty() {
-        let _ = used_today().await;
+    if has_backup() {
+        let (_, _) = futures_util::future::join(
+            async {
+                if !cf_known_empty() {
+                    let _ = used_today().await;
+                }
+            },
+            sync_shared_cooldowns(),
+        )
+        .await;
     }
 }
 
-/// มียอดค้างหรือธงเต็มโควตาที่รอ flush ลงฐานข้อมูลไหม
+/// มียอดค้าง ธงเต็มโควตา หรือ cooldown ที่รอ flush ลงฐานข้อมูลไหม
 pub fn has_pending() -> bool {
-    pending_for(&today_utc()) > 0.0 || FULL.with(|f| f.borrow().is_some())
+    pending_for(&today_utc()) > 0.0
+        || FULL.with(|f| f.borrow().is_some())
+        || PENDING_COOLDOWNS.with(|c| !c.borrow().is_empty())
 }
 
 /// (neurons ต่อ 1 ล้าน token ขาเข้า, ขาออก) — ตามตารางราคา Workers AI
@@ -328,7 +458,12 @@ fn record_cf_err(es: &str) {
             FULL.with(|f| *f.borrow_mut() = Some(day));
         }
         CF_EMPTY_AT.with(|c| c.set(Some(Date::now().as_millis() as f64)));
+        queue_cooldown("cloudflare", 1800);
     }
+}
+
+fn cf_text_timeout_for(deep: bool) -> u64 {
+    if deep { CF_TEXT_DEEP_TIMEOUT_SECS } else { CF_TEXT_FAST_TIMEOUT_SECS }
 }
 
 async fn cf_run_timeout(ai: &Ai, model: &str, input: Value, timeout_secs: u64) -> Result<Value> {
@@ -343,18 +478,39 @@ async fn cf_run_timeout(ai: &Ai, model: &str, input: Value, timeout_secs: u64) -
     }
 }
 
+fn log_ai_call(provider: &str, deep: bool, vision: bool, fallback: bool, ok: bool, start_ms: u64) {
+    let ms = Date::now().as_millis().saturating_sub(start_ms);
+    crate::supa::log_event(
+        "ai_call",
+        serde_json::json!({
+            "provider": provider,
+            "tier": if deep { "deep" } else { "fast" },
+            "vision": vision,
+            "fallback": fallback,
+            "ok": ok,
+            "ms": ms,
+        }),
+    );
+}
+
 /// เหมือน run แต่บอกเองว่าเป็นคำถามซับซ้อนไหม (แชตใช้ตัวนี้ — ตัดสินจากคำถามของผู้ใช้)
 /// deep = true → ตัวสำรองเรียงตาม DEEP_ORDER (Gemini คิดนานก่อน) · false → FAST_ORDER (ตัวตอบไวก่อน)
 pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<Value> {
+    let start_ms = Date::now().as_millis();
     let image = has_image(&input);
     if has_backup() {
+        sync_shared_cooldowns().await;
         // เพิ่งรู้ว่าโควตาหมด → ไปตัวสำรองเลย (ประหยัดเวลารอคำปฏิเสธ)
         if cf_known_empty() {
-            return backup(&input, deep).await;
+            let res = backup(&input, deep).await;
+            log_ai_call("backup", deep, image, true, res.is_ok(), start_ms);
+            return res;
         }
         // ใช้ใกล้ครบโควตาฟรีแล้ว → หยุดก่อนเกิน (ไม่มีตัวสำรองก็ใช้ Workers AI ต่อจนหมดจริง)
         if used_today().await.is_some_and(|n| n >= SOFT_CAP) {
-            return backup(&input, deep).await;
+            let res = backup(&input, deep).await;
+            log_ai_call("backup", deep, image, true, res.is_ok(), start_ms);
+            return res;
         }
     }
     if image {
@@ -369,6 +525,7 @@ pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<
             return match futures_util::future::select(cf, hedged).await {
                 futures_util::future::Either::Left((Ok(v), _)) => {
                     add_pending(&today_utc(), neurons(model, &v));
+                    log_ai_call("cloudflare", deep, true, false, true, start_ms);
                     Ok(v)
                 }
                 futures_util::future::Either::Left((Err(e), _)) => {
@@ -376,8 +533,10 @@ pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<
                     record_cf_err(&es);
                     console_log!("workers ai vision failed ({es}), using backup");
                     if let Ok(v) = backup(&input, false).await {
+                        log_ai_call("backup", deep, true, true, true, start_ms);
                         return Ok(v);
                     }
+                    log_ai_call("backup", deep, true, true, false, start_ms);
                     Err(e)
                 }
                 futures_util::future::Either::Right((Ok(v), _)) => {
@@ -385,6 +544,7 @@ pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<
                     // คำขอ Workers AI ที่ยังค้างถูกทิ้ง → Cloudflare ยังคิดบิลอยู่ จึงต้องจองค่าประมาณไว้ด้วย
                     // ไม่งั้นยอดใช้วันนี้นับต่ำกว่าจริงและเพดาน SOFT_CAP รั่ว (ถ้าคำขอค้างพังเองภายหลัง = นับเกินเล็กน้อย ปลอดภัยกว่า)
                     add_pending(&today_utc(), vision_neurons_estimate(model, &input));
+                    log_ai_call("backup_hedge", deep, true, true, true, start_ms);
                     Ok(v)
                 }
                 futures_util::future::Either::Right((Err(_), cf)) => {
@@ -393,6 +553,7 @@ pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<
                         Ok(v) => add_pending(&today_utc(), neurons(model, v)),
                         Err(e) => record_cf_err(&e.to_string()),
                     }
+                    log_ai_call("cloudflare", deep, true, false, r.is_ok(), start_ms);
                     r
                 }
             };
@@ -402,34 +563,33 @@ pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<
             Ok(v) => add_pending(&today_utc(), neurons(model, v)),
             Err(e) => record_cf_err(&e.to_string()),
         }
+        log_ai_call("cloudflare", deep, true, false, r.is_ok(), start_ms);
         return r;
     }
-    let r: Result<Value> = ai.run(model, input.clone()).await;
+    let r: Result<Value> = cf_run_timeout(ai, model, input.clone(), cf_text_timeout_for(deep)).await;
     match &r {
         Ok(v) => {
             add_pending(&today_utc(), neurons(model, v));
+            log_ai_call("cloudflare", deep, false, false, true, start_ms);
             return r;
         }
         // 4006 / 3036 = ใช้โควตาฟรีรายวันหมดแล้ว (Cloudflare ใช้ทั้งสองรหัส)
         Err(e) if is_quota(&e.to_string()) => {
-            // ตั้งยอดเป็น "เต็ม" เฉพาะรหัส 3036 (โควตาหมดจริงตามเอกสาร Cloudflare)
-            // 4006 ไม่มีในเอกสาร และวันที่ 17 พ.ย. เกิดทั้งที่ใช้ไป 0 แล้วหายเองกลางวัน (น่าจะเป็นเหตุขัดข้องฝั่ง Cloudflare)
-            // → แค่พักไว้ 30 นาที ไม่ตั้งยอดเต็ม ไม่งั้นเพดาน 9,000 จะส่งทุกคำขอไปตัวสำรองยาวทั้งวัน
-            if is_hard_quota(&e.to_string()) {
-                let day = today_utc();
-                FULL.with(|f| *f.borrow_mut() = Some(day));
-            }
-            CF_EMPTY_AT.with(|c| c.set(Some(Date::now().as_millis() as f64)));
+            record_cf_err(&e.to_string());
         }
         Err(_) => {}
     }
-    // Workers AI ใช้ไม่ได้ (โควตาหมด หรือ error ชั่วคราว) → ลองตัวสำรองครั้งเดียว
+    // Workers AI ใช้ไม่ได้ (โควตาหมด, หมดเวลา หรือ error ชั่วคราว) → ลองตัวสำรองครั้งเดียว
     if has_backup() {
         let e = r.as_ref().err().map(|e| e.to_string()).unwrap_or_default();
         console_log!("workers ai failed ({e}), using backup");
         if let Ok(v) = backup(&input, deep).await {
+            log_ai_call("backup", deep, false, true, true, start_ms);
             return Ok(v);
         }
+        log_ai_call("backup", deep, false, true, false, start_ms);
+    } else {
+        log_ai_call("cloudflare", deep, false, false, false, start_ms);
     }
     r
 }
@@ -588,6 +748,7 @@ async fn try_one(b: &'static Backup, key: &str, input: &Value) -> Result<Value> 
                     c.retain(|(n, _)| *n != b.name);
                     c.push((b.name, now + minutes * 60_000.0));
                 });
+                queue_cooldown(b.name, (minutes * 60.0) as u32);
             }
             Err(e)
         }
@@ -599,6 +760,9 @@ const BACKUP_TIMEOUT_SECS: u64 = 15;
 const GEMINI_TIMEOUT_SECS: u64 = 25;
 const VISION_HEDGE_SECS: u64 = 4;
 const CF_VISION_TIMEOUT_SECS: u64 = 16;
+const CF_TEXT_FAST_TIMEOUT_SECS: u64 = 18;
+const CF_TEXT_DEEP_TIMEOUT_SECS: u64 = 28;
+const CF_PROBE_TIMEOUT_SECS: u64 = 8;
 const VISION_BACKUP_TIMEOUT_SECS: u64 = 10;
 const VISION_GEMINI_TIMEOUT_SECS: u64 = 16;
 /// รหัสสถานะสมมติสำหรับ "หมดเวลา" (ใช้ตัดสินใจพักตัวนั้น)
@@ -660,49 +824,69 @@ fn today_utc() -> String {
     chrono::DateTime::from_timestamp_millis(ms).map(|d| d.date_naive()).unwrap_or_default().to_string()
 }
 
-/// บันทึกยอดที่ค้างไว้ลงฐานข้อมูล — เรียกท้ายทุกคำขอ (ไม่มีอะไรค้าง = ไม่ทำอะไร, ล้มเหลว = ไม่ทำให้คำตอบพัง)
+/// บันทึกยอดและ shared cooldown ที่ค้างไว้ลงฐานข้อมูล — เรียกท้ายทุกคำขอ (ไม่มีอะไรค้าง = ไม่ทำอะไร, ล้มเหลว = ไม่ทำให้คำตอบพัง)
 pub async fn flush(env: &Env) {
+    let cooldowns = PENDING_COOLDOWNS.with(|c| std::mem::take(&mut *c.borrow_mut()));
     let pending = PENDING.with(|p| p.borrow_mut().take());
     let full_day = FULL.with(|f| f.borrow_mut().take());
-    let (day, n, full) = match (pending, full_day) {
-        (Some((d, n)), Some(fd)) if d == fd => (d, n, true),
+    let usage_item = match (pending, full_day) {
+        (Some((d, n)), Some(fd)) if d == fd => Some((d, n, true)),
         (Some((d, n)), Some(fd)) => {
             if fd > d {
                 FULL.with(|f| *f.borrow_mut() = Some(fd));
-                (d, n, false)
+                Some((d, n, false))
             } else {
                 PENDING.with(|p| *p.borrow_mut() = Some((d, n)));
-                (fd, 0.0, true)
+                Some((fd, 0.0, true))
             }
         }
-        (Some((d, n)), None) => (d, n, false),
-        (None, Some(fd)) => (fd, 0.0, true),
-        (None, None) => return,
+        (Some((d, n)), None) => Some((d, n, false)),
+        (None, Some(fd)) => Some((fd, 0.0, true)),
+        (None, None) => None,
     };
-    if n <= 0.0 && !full {
+    let has_usage = usage_item.as_ref().is_some_and(|(_, n, full)| *n > 0.0 || *full);
+    if !has_usage && cooldowns.is_empty() {
         return;
     }
     let Some(service) = crate::cron::secret(env, "SUPABASE_SERVICE_ROLE_KEY") else { return };
     let Ok(s) = Supa::from_env(env) else { return };
-    let body = serde_json::json!({
-        "p_day": day,
-        "p_neurons": (n * 100.0).round() / 100.0,
-        "p_floor": if full { FREE_NEURONS } else { 0.0 },
-    });
-    let url = format!("{}/rest/v1/rpc/ai_usage_add", s.url);
-    let ok = matches!(s.raw(Method::Post, &url, &service, &service, Some(body.to_string()), None).await, Ok((st, _)) if (200..300).contains(&st));
-    if !ok {
-        // เขียนไม่สำเร็จ (เช่น ยังไม่ได้รัน 006_ai_usage.sql) → คืนยอดไว้ลองใหม่คำขอหน้า
-        add_pending(&day, n);
-        if full {
-            FULL.with(|f| {
-                let mut cur = f.borrow_mut();
-                if cur.is_none() {
-                    *cur = Some(day);
-                }
-            });
+
+    if let Some((day, n, full)) = usage_item.filter(|(_, n, full)| *n > 0.0 || *full) {
+        let body = serde_json::json!({
+            "p_day": day,
+            "p_neurons": (n * 100.0).round() / 100.0,
+            "p_floor": if full { FREE_NEURONS } else { 0.0 },
+        });
+        let url = format!("{}/rest/v1/rpc/ai_usage_add", s.url);
+        let ok = matches!(s.raw_timeout(Method::Post, &url, &service, &service, Some(body.to_string()), None, 5).await, Ok((st, _)) if (200..300).contains(&st));
+        if !ok {
+            // เขียนไม่สำเร็จ (เช่น ยังไม่ได้รัน 006_ai_usage.sql) → คืนยอดไว้ลองใหม่คำขอหน้า
+            add_pending(&day, n);
+            if full {
+                FULL.with(|f| {
+                    let mut cur = f.borrow_mut();
+                    if cur.is_none() {
+                        *cur = Some(day);
+                    }
+                });
+            }
+            console_error!("ai usage not saved");
         }
-        console_error!("ai usage not saved");
+    }
+
+    if !cooldowns.is_empty() {
+        let now = Date::now().as_millis() as f64;
+        if COOLDOWN_MISSING_AT.with(Cell::get).is_some_and(|at| now - at < 10.0 * 60_000.0) {
+            return;
+        }
+        let url = format!("{}/rest/v1/rpc/ai_cooldown_set", s.url);
+        for (provider, secs) in cooldowns {
+            let body = serde_json::json!({ "p_provider": provider, "p_seconds": secs });
+            if let Ok((404, _)) = s.raw_timeout(Method::Post, &url, &service, &service, Some(body.to_string()), None, 3).await {
+                COOLDOWN_MISSING_AT.with(|c| c.set(Some(now)));
+                break;
+            }
+        }
     }
 }
 
@@ -758,7 +942,7 @@ async fn main_alive(ai: &Ai) -> bool {
         }
     }
     let input = serde_json::json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1});
-    let r: Result<Value> = ai.run("@cf/meta/llama-4-scout-17b-16e-instruct", input).await;
+    let r: Result<Value> = cf_run_timeout(ai, "@cf/meta/llama-4-scout-17b-16e-instruct", input, CF_PROBE_TIMEOUT_SECS).await;
     let ok = match &r {
         Ok(_) => true,
         Err(e) if is_quota(&e.to_string()) => {
@@ -956,5 +1140,35 @@ mod tests {
         assert!(!selftest_allowed(Some("2000"), 1000.0, Some("s3cr3t"), Some("wrong")));
         assert!(!selftest_allowed(Some("500"), 1000.0, Some("s3cr3t"), Some("s3cr3t")));
         assert!(!selftest_allowed(None, 1000.0, Some("s3cr3t"), Some("s3cr3t")));
+    }
+
+    #[test]
+    fn shared_cooldowns_and_text_timeout_tiers() {
+        assert_eq!(cf_text_timeout_for(false), CF_TEXT_FAST_TIMEOUT_SECS);
+        assert_eq!(cf_text_timeout_for(true), CF_TEXT_DEEP_TIMEOUT_SECS);
+        assert!(cf_text_timeout_for(true) > cf_text_timeout_for(false));
+
+        let now_ms = chrono::DateTime::parse_from_rfc3339("2026-12-17T12:00:00Z").unwrap().timestamp_millis() as f64;
+        let body = serde_json::json!([
+            { "provider": "cloudflare", "until_at": "2026-12-17T12:30:00Z" },
+            { "provider": "gemini-hydrogen", "until_at": "2026-12-17T12:10:00Z" },
+            { "provider": "nemotron-ultra", "until_at": "2026-12-17T11:59:00Z" },
+            { "provider": "unknown-provider", "until_at": "2026-12-17T13:00:00Z" }
+        ])
+        .to_string();
+        let parsed = parse_cooldown_rows(&body, now_ms);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "cloudflare");
+        assert_eq!(parsed[1].0, "gemini-hydrogen");
+
+        PENDING_COOLDOWNS.with(|c| c.borrow_mut().clear());
+        queue_cooldown("gemini-hydrogen", 600);
+        queue_cooldown("gemini-hydrogen", 300); // shorter does not shrink longer cooldown
+        queue_cooldown("gemini-hydrogen", 3600); // longer extends cooldown
+        PENDING_COOLDOWNS.with(|c| {
+            let v = c.borrow();
+            assert_eq!(v.as_slice(), &[("gemini-hydrogen", 3600)]);
+        });
+        PENDING_COOLDOWNS.with(|c| c.borrow_mut().clear());
     }
 }

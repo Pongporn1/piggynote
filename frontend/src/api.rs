@@ -440,8 +440,8 @@ enum M {
     Delete,
 }
 
-/// ส่งคำขอพร้อม token — ถ้าเจอ 401 จะต่ออายุ token แล้วลองใหม่ 1 ครั้ง
-async fn authed(st: AppState, m: M, path: &str, body: Option<String>) -> Result<String, String> {
+/// ส่งคำขอพร้อม token + extra headers — คืน (status, raw_body) หลังจัดการ 401 refresh อัตโนมัติ
+async fn authed_raw(st: AppState, m: M, path: &str, body: Option<String>, headers: &[(&str, &str)]) -> Result<(u16, String), String> {
     let cfg = st.config.get_untracked().ok_or("no config")?;
     let mut session = st.session.get_untracked().ok_or("not signed in")?;
 
@@ -453,7 +453,7 @@ async fn authed(st: AppState, m: M, path: &str, body: Option<String>) -> Result<
     }
 
     for attempt in 0..2 {
-        let b: RequestBuilder = match m {
+        let mut b: RequestBuilder = match m {
             M::Get => Request::get(path),
             M::Post => Request::post(path),
             M::Put => Request::put(path),
@@ -462,6 +462,9 @@ async fn authed(st: AppState, m: M, path: &str, body: Option<String>) -> Result<
         }
         .header("Authorization", &format!("Bearer {}", session.access_token))
         .header("Content-Type", "application/json");
+        for (k, v) in headers {
+            b = b.header(k, v);
+        }
         let r = send_with_timeout(b, body.as_deref(), timeout_for_path(path)).await?;
         if r.status() == 401 && attempt == 0 {
             match refresh_once(st, &cfg, &session).await {
@@ -474,20 +477,30 @@ async fn authed(st: AppState, m: M, path: &str, body: Option<String>) -> Result<
                 Err(_) => break,
             }
         }
+        let status = r.status();
         let text = r.text().await.map_err(|e| e.to_string())?;
-        if r.ok() {
-            return Ok(text);
-        }
-        // อ่านข้อความ error จาก Worker
-        let msg = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| v.get("error")?.as_str().map(String::from))
-            .unwrap_or_else(|| format!("HTTP {}", r.status()));
-        return Err(msg);
+        return Ok((status, text));
     }
     // ต่ออายุไม่ได้ → ให้ล็อกอินใหม่
     logout(st).await;
     Err("session expired".into())
+}
+
+fn parse_api_error(status: u16, text: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|v| v.get("error")?.as_str().map(String::from))
+        .unwrap_or_else(|| format!("HTTP {status}"))
+}
+
+/// ส่งคำขอพร้อม token — ถ้าเจอ 401 จะต่ออายุ token แล้วลองใหม่ 1 ครั้ง
+async fn authed(st: AppState, m: M, path: &str, body: Option<String>) -> Result<String, String> {
+    let (status, text) = authed_raw(st, m, path, body, &[]).await?;
+    if (200..300).contains(&status) {
+        Ok(text)
+    } else {
+        Err(parse_api_error(status, &text))
+    }
 }
 
 /// เรียก API แล้วแปลงผลเป็น type ที่ต้องการ
@@ -503,8 +516,91 @@ fn to_json<T: Serialize>(v: &T) -> Result<Option<String>, String> {
 pub async fn fetch_profile(st: AppState) -> Result<Option<Profile>, String> {
     call(st, M::Get, "/api/profile", None).await
 }
+
+enum SaveProfileOutcome {
+    Saved(Profile),
+    Conflict(Option<Profile>),
+}
+
+async fn put_profile_checked(st: AppState, p: &Profile) -> Result<SaveProfileOutcome, String> {
+    let hdr_val = p.updated_at.clone();
+    let hdrs: Vec<(&str, &str)> = hdr_val.as_deref().map(|ts| vec![("If-Match", ts)]).unwrap_or_default();
+    let (status, text) = authed_raw(st, M::Put, "/api/profile", to_json(p)?, &hdrs).await?;
+    if (200..300).contains(&status) {
+        let saved: Profile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        return Ok(SaveProfileOutcome::Saved(saved));
+    }
+    if status == 409 {
+        let current = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("current").cloned())
+            .and_then(|c| serde_json::from_value::<Profile>(c).ok());
+        return Ok(SaveProfileOutcome::Conflict(current));
+    }
+    Err(parse_api_error(status, &text))
+}
+
 pub async fn save_profile(st: AppState, p: &Profile) -> Result<Profile, String> {
-    call(st, M::Put, "/api/profile", to_json(p)?).await
+    match put_profile_checked(st, p).await? {
+        SaveProfileOutcome::Saved(saved) => Ok(saved),
+        SaveProfileOutcome::Conflict(current) => {
+            if let Some(fresh) = current {
+                st.profile.set(Some(fresh));
+                st.persist_cache();
+            }
+            let l = st.lang.get_untracked();
+            Err(crate::i18n::tr(
+                l,
+                "อีกเครื่องเพิ่งแก้ไขข้อมูลนี้ไป — โหลดค่าล่าสุดมาให้แล้ว ลองกดบันทึกอีกครั้งนะ",
+                "Another device updated your profile — refreshed with the latest version, please save again",
+            )
+            .into())
+        }
+    }
+}
+
+/// บันทึกการเปลี่ยนโปรไฟล์แบบ merge อัตโนมัติถ้าเจอ 409 Conflict (กัน 2 เครื่องเขียนทับกัน)
+/// คืน (ค่าก่อนแก้, ค่าที่เซิร์ฟเวอร์บันทึกแล้ว)
+pub async fn save_profile_merged(
+    st: AppState,
+    mut change: impl FnMut(&mut Profile),
+) -> Result<(Profile, Profile), String> {
+    let gen = SESSION_GEN.with(std::cell::Cell::get);
+    let before = st.profile.get_untracked().unwrap_or_default();
+    let mut candidate = before.clone();
+    change(&mut candidate);
+    piggy_core::discipline::validate(&candidate.discipline)?;
+    match put_profile_checked(st, &candidate).await? {
+        SaveProfileOutcome::Saved(saved) => Ok((before, saved)),
+        SaveProfileOutcome::Conflict(current) => {
+            if SESSION_GEN.with(std::cell::Cell::get) != gen {
+                return Err("session expired".into());
+            }
+            let fresh = match current {
+                Some(p) => p,
+                None => fetch_profile(st).await?.unwrap_or_default(),
+            };
+            let mut merged = fresh.clone();
+            change(&mut merged);
+            piggy_core::discipline::validate(&merged.discipline)?;
+            match put_profile_checked(st, &merged).await? {
+                SaveProfileOutcome::Saved(saved) => Ok((fresh, saved)),
+                SaveProfileOutcome::Conflict(latest) => {
+                    if let Some(p) = latest {
+                        st.profile.set(Some(p));
+                        st.persist_cache();
+                    }
+                    let l = st.lang.get_untracked();
+                    Err(crate::i18n::tr(
+                        l,
+                        "ข้อมูลมีการแก้พร้อมกันจากอีกเครื่อง ลองใหม่อีกครั้งนะ",
+                        "Profile was updated on another device — please try again",
+                    )
+                    .into())
+                }
+            }
+        }
+    }
 }
 
 pub async fn fetch_txs(st: AppState) -> Result<Vec<Tx>, String> {
@@ -512,6 +608,14 @@ pub async fn fetch_txs(st: AppState) -> Result<Vec<Tx>, String> {
 }
 pub async fn add_tx(st: AppState, tx: &NewTx) -> Result<Tx, String> {
     call(st, M::Post, "/api/transactions", to_json(tx)?).await
+}
+pub async fn add_tx_with_key(st: AppState, tx: &NewTx, idempotency_key: &str) -> Result<Tx, String> {
+    let (status, text) = authed_raw(st, M::Post, "/api/transactions", to_json(tx)?, &[("Idempotency-Key", idempotency_key)]).await?;
+    if (200..300).contains(&status) {
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    } else {
+        Err(parse_api_error(status, &text))
+    }
 }
 /// แก้ไขรายการ — รายการที่ยังรอส่ง (จดตอนไม่มีเน็ต) แก้ในคิวในเครื่อง
 pub async fn update_tx(st: AppState, id: &str, tx: &NewTx) -> Result<Tx, String> {
@@ -545,7 +649,7 @@ pub async fn delete_tx(st: AppState, id: &str) -> Result<(), String> {
 // ───────────────────────── จดตอนไม่มีเน็ต ─────────────────────────
 //
 // จดแล้วส่งไม่ได้เพราะไม่มีเน็ต → เก็บรายการไว้ในเครื่อง (localStorage) พร้อม id ชั่วคราว "local-..."
-// พอเน็ตกลับมา (หรือเปิดแอปครั้งถัดไป) ค่อยส่งขึ้นเซิร์ฟเวอร์ทีละรายการตามลำดับ แล้วเปลี่ยนเป็น id จริง
+// และ client_key (Idempotency-Key) — พอเน็ตกลับมาค่อยส่งซ้ำด้วยคีย์เดิม กันรายการเบิ้ลบนเซิร์ฟเวอร์
 
 const LOCAL_PREFIX: &str = "local-";
 
@@ -555,6 +659,12 @@ struct QueuedTx {
     tx: Tx,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     slip_payee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_key: Option<String>,
+}
+
+fn new_client_key() -> String {
+    format!("tx-{}-{}", now_ms() as u64, (js_sys::Math::random() * 1_000_000.0) as u32)
 }
 
 pub fn load_queue() -> Vec<Tx> {
@@ -579,6 +689,7 @@ pub async fn add_tx_or_queue(st: AppState, tx: &NewTx) -> Result<(Tx, bool), Str
 
 pub async fn add_tx_with_payee(st: AppState, tx: &NewTx, slip_payee: Option<String>) -> Result<(Tx, bool), String> {
     let gen = SESSION_GEN.with(std::cell::Cell::get);
+    let client_key = new_client_key();
     // ถ้ามีรายการรอส่งค้างอยู่ ลองส่งคิวก่อน (กรณีเน็ตกลับมาแล้วจะได้ไม่ต้องค้างออฟไลน์)
     if !queued_entries().is_empty() {
         flush_queue(st).await;
@@ -587,7 +698,7 @@ pub async fn add_tx_with_payee(st: AppState, tx: &NewTx, slip_payee: Option<Stri
         }
     }
     if queued_entries().is_empty() {
-        let result = add_tx(st, tx).await;
+        let result = add_tx_with_key(st, tx, &client_key).await;
         if SESSION_GEN.with(std::cell::Cell::get) != gen {
             return Err("session expired".into());
         }
@@ -611,7 +722,7 @@ pub async fn add_tx_with_payee(st: AppState, tx: &NewTx, slip_payee: Option<Stri
         source_key: None,
     };
     let mut q = queued_entries();
-    q.push(QueuedTx { tx: local.clone(), slip_payee });
+    q.push(QueuedTx { tx: local.clone(), slip_payee, client_key: Some(client_key) });
     save_queue(&q);
     st.pending.set(q.len());
     st.offline.set(true);
@@ -637,7 +748,7 @@ fn should_retry_queue_err(err: &str) -> bool {
 pub async fn flush_queue(st: AppState) -> usize {
     let gen = SESSION_GEN.with(std::cell::Cell::get);
     let mut sent = 0;
-    while let Some(QueuedTx { tx: local, slip_payee }) = queued_entries().into_iter().next() {
+    while let Some(QueuedTx { tx: local, slip_payee, client_key }) = queued_entries().into_iter().next() {
         let new = NewTx {
             kind: local.kind,
             amount: local.amount,
@@ -645,7 +756,8 @@ pub async fn flush_queue(st: AppState) -> usize {
             note: local.note.clone(),
             date: local.date,
         };
-        let result = add_tx(st, &new).await;
+        let idem = client_key.as_deref().unwrap_or(&local.id);
+        let result = add_tx_with_key(st, &new, idem).await;
         if SESSION_GEN.with(std::cell::Cell::get) != gen {
             return sent;
         }
@@ -704,7 +816,7 @@ fn stage_payee(payee: Option<&str>, id: &str) {
     }
 }
 
-/// เก็บชื่อผู้รับรอไว้จนกว่าโปรไฟล์จะบันทึกสำเร็จ แล้วค่อยเอาออกจากคิว
+/// เก็บชื่อผู้รับรอไว้จนกว่าโปรไฟล์จะบันทึกสำเร็จ แล้วค่อยเอาออกจากคิว (merge อัตโนมัติถ้าอีกเครื่องเพิ่งแก้โปรไฟล์)
 pub async fn sync_payees(st: AppState) {
     if SYNCING_PAYEES.with(|r| r.replace(true)) {
         return;
@@ -716,21 +828,20 @@ pub async fn sync_payees(st: AppState) {
         if pending.is_empty() {
             break;
         }
-        let Some(mut profile) = st.profile.get_untracked() else { break };
-        let learn = |p: &mut Profile| {
+        if st.profile.get_untracked().is_none() {
+            break;
+        }
+        let saved = match save_profile_merged(st, |p| {
             for link in &pending {
                 piggy_core::payee::insert(&mut p.discipline.payees, link.clone());
             }
+        })
+        .await
+        {
+            Ok((_, saved)) if SESSION_GEN.with(std::cell::Cell::get) == gen => saved,
+            _ => break,
         };
-        learn(&mut profile);
-        if save_profile(st, &profile).await.is_err() || SESSION_GEN.with(std::cell::Cell::get) != gen {
-            break;
-        }
-        st.profile.try_update(|p| {
-            if let Some(p) = p {
-                learn(p);
-            }
-        });
+        st.profile.set(Some(saved));
         let mut remaining = pending_payees();
         remaining.retain(|link| !pending.contains(link));
         save_pending_payees(&remaining);
@@ -990,22 +1101,48 @@ pub async fn reload(st: AppState) {
     reload_inner(st).await;
 }
 
+#[derive(Deserialize)]
+struct BootstrapResponse {
+    profile: Option<Profile>,
+    txs: Vec<Tx>,
+    recurring: Vec<Recurring>,
+    loans: Vec<Loan>,
+    #[serde(default)]
+    added: usize,
+}
+
 async fn reload_inner(st: AppState) {
     let gen = SESSION_GEN.with(std::cell::Cell::get);
     let flushed = flush_queue(st).await;
     if SESSION_GEN.with(std::cell::Cell::get) != gen {
         return;
     }
-    let added = sync_recurring(st).await.unwrap_or(0);
-    let (p, t, r, l) = futures_util::future::join4(
-        fetch_profile(st),
-        fetch_txs(st),
-        fetch_recurring(st),
-        fetch_loans(st),
-    )
-    .await;
-    match (p, t, r, l) {
-        (Ok(p), Ok(mut t), Ok(r), Ok(l)) => {
+    let boot_path = format!("/api/bootstrap?today={}", crate::i18n::today());
+    let loaded: Result<BootstrapResponse, String> =
+        match authed_raw(st, M::Get, &boot_path, None, &[]).await {
+            Ok((200..=299, body)) => serde_json::from_str::<BootstrapResponse>(&body).map_err(|e| e.to_string()),
+            // Rolling deploy fallback: ถ้า Worker ยังไม่มี /api/bootstrap → ใช้เส้นทางเดิม
+            Ok((404, _)) => {
+                let added = sync_recurring(st).await.unwrap_or(0);
+                let (p, t, r, l) = futures_util::future::join4(
+                    fetch_profile(st),
+                    fetch_txs(st),
+                    fetch_recurring(st),
+                    fetch_loans(st),
+                )
+                .await;
+                match (p, t, r, l) {
+                    (Ok(profile), Ok(txs), Ok(recurring), Ok(loans)) => {
+                        Ok(BootstrapResponse { profile, txs, recurring, loans, added })
+                    }
+                    (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => Err(e),
+                }
+            }
+            Ok((st_code, body)) => Err(parse_api_error(st_code, &body)),
+            Err(e) => Err(e),
+        };
+    match loaded {
+        Ok(BootstrapResponse { profile: p, txs: mut t, recurring: r, loans: l, added }) => {
             // ระหว่างรอ ผู้ใช้กดออกจากระบบ/สลับบัญชีไปแล้ว → ทิ้งผล (ไม่งั้นข้อมูลเก่าจะกลับมาเต็มจอ)
             if SESSION_GEN.with(std::cell::Cell::get) != gen || st.session.get_untracked().is_none() {
                 return;
@@ -1052,7 +1189,7 @@ async fn reload_inner(st: AppState) {
                 });
             }
         }
-        (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => {
+        Err(e) => {
             if SESSION_GEN.with(std::cell::Cell::get) != gen || st.phase.get_untracked() == Phase::LoggedOut {
                 return;
             }
@@ -1209,11 +1346,14 @@ mod tests {
         let mut queue: Vec<QueuedTx> = serde_json::from_str(legacy).unwrap();
         assert_eq!(queue[0].tx.id, "local-1");
         assert_eq!(queue[0].slip_payee, None);
+        assert_eq!(queue[0].client_key, None);
         queue[0].slip_payee = Some("น.ส. สมมติ ก".into());
+        queue[0].client_key = Some("tx-1700000000-42".into());
         let json = serde_json::to_string(&queue).unwrap();
         let queued: Vec<QueuedTx> = serde_json::from_str(&json).unwrap();
         assert_eq!(queued[0].tx, queue[0].tx);
         assert_eq!(queued[0].slip_payee, queue[0].slip_payee);
+        assert_eq!(queued[0].client_key, queue[0].client_key);
         let plain: Vec<Tx> = serde_json::from_str(&json).unwrap();
         assert_eq!(plain[0], queue[0].tx);
     }

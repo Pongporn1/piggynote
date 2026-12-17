@@ -193,7 +193,8 @@ async fn apply_undo(st: AppState, op: UndoOp) -> Result<(), String> {
             st.persist_cache();
             Ok(())
         }
-        UndoOp::RestoreProfile { prev } => {
+        UndoOp::RestoreProfile { mut prev } => {
+            prev.updated_at = st.profile.get_untracked().and_then(|p| p.updated_at);
             let saved = api::save_profile(st, &prev).await?;
             st.profile.set(Some(saved));
             st.persist_cache();

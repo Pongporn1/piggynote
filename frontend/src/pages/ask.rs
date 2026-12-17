@@ -2246,8 +2246,8 @@ fn FriendNames(open: RwSignal<bool>) -> impl IntoView {
         }
         spawn_local(async move {
             match st.save_preferences(move |d| {
-                if let Some(name) = name {
-                    d.buddy_names.insert(who.key().into(), name);
+                if let Some(name) = &name {
+                    d.buddy_names.insert(who.key().into(), name.clone());
                 } else {
                     d.buddy_names.remove(who.key());
                 }
