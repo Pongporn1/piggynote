@@ -9,7 +9,7 @@
 
 use crate::context::{self, Data};
 use chrono::{Datelike, Duration, NaiveDate};
-use piggy_core::{alerts, budget, cash, category, discipline, payday, plan, Kind, Loan, LoanDir, Profile, Recurring, Tx};
+use piggy_core::{alerts, budget, cash, category, discipline, payday, plan, utilities, Kind, Loan, LoanDir, Profile, Tx};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -159,10 +159,6 @@ fn parse_profile(v: &Value) -> Profile {
     serde_json::from_value::<Profile>(v.clone()).unwrap_or_default()
 }
 
-fn parse_recs(rows: &[Value]) -> Vec<Recurring> {
-    rows.iter().filter_map(|r| serde_json::from_value::<Recurring>(r.clone()).ok()).collect()
-}
-
 fn parse_loans(rows: &[Value]) -> Vec<Loan> {
     rows.iter().filter_map(|l| serde_json::from_value::<Loan>(l.clone()).ok()).collect()
 }
@@ -215,7 +211,7 @@ fn sum_period<'a>(
 pub fn execute(call: &ToolCall, data: &Data, today: NaiveDate) -> String {
     let txs = context::core_txs(&data.txs);
     let profile = parse_profile(&data.profile);
-    let recs = parse_recs(&data.recurring);
+    let recs = context::core_recs(&data.recurring, today);
     let loans = parse_loans(&data.loans);
 
     match call {
@@ -302,12 +298,20 @@ pub fn execute(call: &ToolCall, data: &Data, today: NaiveDate) -> String {
         ToolCall::SimulateWhatIf { extra_expense, extra_income, daily_budget, goal_date } => {
             let savings = discipline::savings_total(&profile.discipline);
             let bal_now = cash::balance_as_of(&profile, &txs, &loans, savings, today);
-            let spent_today = budget::spent_on(&txs, today);
-            let avg = budget::daily_average(&txs, today, budget::FORECAST_WINDOW_DAYS).map(|a| a.per_day);
+            let reserved = utilities::reserved_kinds(&txs, &recs, &profile.discipline, today);
+            let spent_today = budget::spent_on_excluding_utilities(&txs, today, &reserved);
+            let avg = budget::daily_average_excluding_utilities(&txs, today, budget::FORECAST_WINDOW_DAYS, &reserved)
+                .map(|a| a.per_day);
             let target_before = plan::target_date(profile.goal_date, &recs, today);
-            let sched_before = cash::Schedule::new(bal_now, today, target_before, &txs, &recs, &loans, &profile.discipline.planned);
+            let planned_before = utilities::effective_planned(&txs, &recs, &profile.discipline, today, target_before);
+            let sched_before = cash::Schedule::new(bal_now, today, target_before, &txs, &recs, &loans, &planned_before);
             let allow_before = sched_before.allowance(spent_today);
-            let pace_before = profile.daily_budget.or(avg).unwrap_or(0.0);
+            let scope = discipline::effective_daily_scope(&profile);
+            let pace_before = if scope.is_all() {
+                profile.daily_budget.or(avg).unwrap_or(0.0)
+            } else {
+                avg.or(profile.daily_budget).unwrap_or(0.0)
+            };
             let assess_before = sched_before.assess(pace_before, spent_today);
 
             let exp = extra_expense.filter(|v| v.is_finite() && *v > 0.0 && *v <= 10_000_000.0).unwrap_or(0.0);
@@ -315,15 +319,26 @@ pub fn execute(call: &ToolCall, data: &Data, today: NaiveDate) -> String {
             let delta_c = cash::satang(inc) - cash::satang(exp);
             let bal_after = cash::baht(cash::satang(bal_now) + delta_c);
             let target_after = plan::target_date(goal_date.or(profile.goal_date), &recs, today);
-            let sched_after = cash::Schedule::new(bal_after, today, target_after, &txs, &recs, &loans, &profile.discipline.planned);
+            let planned_after = utilities::effective_planned(&txs, &recs, &profile.discipline, today, target_after);
+            let sched_after = cash::Schedule::new(bal_after, today, target_after, &txs, &recs, &loans, &planned_after);
             let allow_after = sched_after.allowance(spent_today);
-            let pace_after = daily_budget
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .or(profile.daily_budget)
-                .or(avg)
-                .unwrap_or(0.0);
+            let pace_after = if scope.is_all() {
+                daily_budget
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .or(profile.daily_budget)
+                    .or(avg)
+                    .unwrap_or(0.0)
+            } else {
+                daily_budget
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .or(avg)
+                    .or(profile.daily_budget)
+                    .unwrap_or(0.0)
+            };
             let assess_after = sched_after.assess(pace_after, spent_today);
-            let forecast_after = cash::Schedule::new(bal_after, today, today + Duration::days(365), &txs, &recs, &loans, &profile.discipline.planned);
+            let horizon_end = today + Duration::days(365);
+            let planned_horizon = utilities::effective_planned(&txs, &recs, &profile.discipline, today, horizon_end);
+            let forecast_after = cash::Schedule::new(bal_after, today, horizon_end, &txs, &recs, &loans, &planned_horizon);
             let proj_str = match forecast_after.project((pace_after > 0.0).then_some(pace_after), spent_today) {
                 plan::Projection::Until { until, days } => format!("lasts_until={until} ({days}d)"),
                 plan::Projection::Beyond { horizon } => format!("lasts_beyond={horizon}"),
@@ -349,12 +364,18 @@ pub fn execute(call: &ToolCall, data: &Data, today: NaiveDate) -> String {
             let horizon = today + Duration::days(days);
             let savings = discipline::savings_total(&profile.discipline);
             let bal_now = cash::balance_as_of(&profile, &txs, &loans, savings, today);
-            let spent_today = budget::spent_on(&txs, today);
-            let pace = profile
-                .daily_budget
-                .or_else(|| budget::daily_average(&txs, today, budget::FORECAST_WINDOW_DAYS).map(|a| a.per_day))
-                .unwrap_or(0.0);
-            let sched = cash::Schedule::new(bal_now, today, horizon, &txs, &recs, &loans, &profile.discipline.planned);
+            let reserved = utilities::reserved_kinds(&txs, &recs, &profile.discipline, today);
+            let spent_today = budget::spent_on_excluding_utilities(&txs, today, &reserved);
+            let avg = budget::daily_average_excluding_utilities(&txs, today, budget::FORECAST_WINDOW_DAYS, &reserved)
+                .map(|a| a.per_day);
+            let scope = discipline::effective_daily_scope(&profile);
+            let pace = if scope.is_all() {
+                profile.daily_budget.or(avg).unwrap_or(0.0)
+            } else {
+                avg.or(profile.daily_budget).unwrap_or(0.0)
+            };
+            let planned = utilities::effective_planned(&txs, &recs, &profile.discipline, today, horizon);
+            let sched = cash::Schedule::new(bal_now, today, horizon, &txs, &recs, &loans, &planned);
             let assess = sched.assess(pace, spent_today);
             let allow = sched.allowance(spent_today);
             let upcoming_out: Vec<String> = sched
@@ -387,7 +408,8 @@ pub fn execute(call: &ToolCall, data: &Data, today: NaiveDate) -> String {
         ToolCall::PaydaySplit { amount } => {
             let savings = discipline::savings_total(&profile.discipline);
             let bal_now = cash::balance_as_of(&profile, &txs, &loans, savings, today);
-            let spent_today = budget::spent_on(&txs, today);
+            let reserved = utilities::reserved_kinds(&txs, &recs, &profile.discipline, today);
+            let spent_today = budget::spent_on_excluding_utilities(&txs, today, &reserved);
             let inc_amt = amount
                 .filter(|a| a.is_finite() && *a > 0.0 && *a <= 10_000_000.0)
                 .or_else(|| {
@@ -406,7 +428,8 @@ pub fn execute(call: &ToolCall, data: &Data, today: NaiveDate) -> String {
                 bal_now
             };
             let target = plan::target_date(profile.goal_date, &recs, today);
-            let sched = cash::Schedule::new(bal_for_split, today, target, &txs, &recs, &loans, &profile.discipline.planned);
+            let planned_target = utilities::effective_planned(&txs, &recs, &profile.discipline, today, target);
+            let sched = cash::Schedule::new(bal_for_split, today, target, &txs, &recs, &loans, &planned_target);
             let mut bills: Vec<payday::Bill> = Vec::new();
             for r in recs.iter().filter(|r| r.active && r.kind == Kind::Expense) {
                 let d = plan::next_pay_date(r, today);
@@ -414,12 +437,19 @@ pub fn execute(call: &ToolCall, data: &Data, today: NaiveDate) -> String {
                     bills.push(payday::Bill { name: r.name.clone(), amount: r.amount, date: d });
                 }
             }
-            for pl in profile.discipline.planned.iter().filter(|p| p.date >= today && p.date <= target) {
-                bills.push(payday::Bill { name: pl.name.clone(), amount: pl.amount, date: pl.date });
+            for pl in &planned_target {
+                if pl.date >= today && pl.date <= target {
+                    bills.push(payday::Bill { name: pl.name.clone(), amount: pl.amount, date: pl.date });
+                }
             }
-            let pace = profile
-                .daily_budget
-                .or_else(|| budget::daily_average(&txs, today, budget::FORECAST_WINDOW_DAYS).map(|a| a.per_day));
+            let avg = budget::daily_average_excluding_utilities(&txs, today, budget::FORECAST_WINDOW_DAYS, &reserved)
+                .map(|a| a.per_day);
+            let scope = discipline::effective_daily_scope(&profile);
+            let pace = if scope.is_all() {
+                profile.daily_budget.or(avg)
+            } else {
+                avg.or(profile.daily_budget)
+            };
             let borrowed: f64 = loans
                 .iter()
                 .filter(|l| !l.settled && l.direction == LoanDir::Borrow)

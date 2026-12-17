@@ -316,11 +316,20 @@ pub async fn smart_push(env: &Env) -> Result<()> {
         let th = p.and_then(|p| p.lang.as_deref()) != Some("en");
         let name = p.and_then(|p| p.nickname.as_deref()).unwrap_or("");
         let daily_budget = p.and_then(|p| p.daily_budget).filter(|b| b.is_finite() && *b > 0.0);
+        let disc_parsed: Option<piggy_core::discipline::Discipline> =
+            p.and_then(|pr| serde_json::from_value(pr.discipline.clone()).ok());
+        let scope = match (daily_budget.is_some(), &disc_parsed) {
+            (true, Some(d)) => d.daily_budget_scope.clone(),
+            (true, None) => piggy_core::discipline::DailyBudgetScope::default(),
+            (false, _) => piggy_core::discipline::DailyBudgetScope::All,
+        };
         let logged_today = t.iter().any(|x| x.date == today && x.source_key.is_none());
         let missing = piggy_core::routine::missing(t, today, hour * 60 + 59, 420, &no_spend, &[], 2);
         let entries_today = t.iter().filter(|x| x.date == today && x.source_key.is_none()).count();
-        let spent_today = piggy_core::budget::spent_on(t, today);
-        let streak_days = daily_budget.map(|b| piggy_core::discipline::streak(t, today, b).current).unwrap_or(0);
+        let spent_today = piggy_core::budget::spent_on_scope(t, today, &scope);
+        let streak_days = daily_budget
+            .map(|b| piggy_core::discipline::streak_in_scope(t, today, b, &scope).current)
+            .unwrap_or(0);
 
         // หาบิลประจำ / รายจ่ายก้อนที่วางไว้ วันนี้หรือพรุ่งนี้ (เลือกยอดใหญ่สุด)
         let mut upcoming_bill: Option<crate::push::UpcomingBill> = None;

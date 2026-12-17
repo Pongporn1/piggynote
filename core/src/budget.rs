@@ -45,6 +45,34 @@ pub fn spent_on(txs: &[Tx], day: NaiveDate) -> f64 {
     crate::cash::baht(total)
 }
 
+/// รวมรายจ่ายของวันหนึ่งเฉพาะหมวดที่อยู่ใน `scope`
+pub fn spent_on_scope(txs: &[Tx], day: NaiveDate, scope: &crate::discipline::DailyBudgetScope) -> f64 {
+    let total: i64 = txs
+        .iter()
+        .filter(|t| t.kind == Kind::Expense && t.date == day && !t.is_auto() && scope.includes(&t.category))
+        .map(|t| crate::cash::satang(t.amount))
+        .sum();
+    crate::cash::baht(total)
+}
+
+/// รวมรายจ่ายของวันหนึ่ง โดยไม่นับบิลค่าน้ำ/ค่าไฟที่กันสำรองแยกไว้ใน Schedule แล้ว
+pub fn spent_on_excluding_utilities(txs: &[Tx], day: NaiveDate, reserved: &[crate::utilities::UtilityKind]) -> f64 {
+    if reserved.is_empty() {
+        return spent_on(txs, day);
+    }
+    let total: i64 = txs
+        .iter()
+        .filter(|t| {
+            t.kind == Kind::Expense
+                && t.date == day
+                && !t.is_auto()
+                && !crate::utilities::is_reserved_tx(t, reserved)
+        })
+        .map(|t| crate::cash::satang(t.amount))
+        .sum();
+    crate::cash::baht(total)
+}
+
 /// วันแรกที่มีรายจ่าย
 fn first_expense_date(txs: &[Tx]) -> Option<NaiveDate> {
     txs.iter().filter(|t| t.kind == Kind::Expense && !t.is_auto()).map(|t| t.date).min()
@@ -61,7 +89,20 @@ pub struct DailyAverage {
 /// ค่าเฉลี่ยรายจ่ายต่อวันในช่วง `window` วันล่าสุด (นับวันนี้ด้วย)
 /// ถ้าเพิ่งเริ่มใช้แอปได้ 3 วัน ก็หารด้วย 3 ไม่ใช่ 14 (ไม่งั้นค่าเฉลี่ยจะต่ำเกินจริง)
 pub fn daily_average(txs: &[Tx], today: NaiveDate, window: i64) -> Option<DailyAverage> {
-    let first = first_expense_date(txs)?;
+    daily_average_excluding_utilities(txs, today, window, &[])
+}
+
+pub fn daily_average_excluding_utilities(
+    txs: &[Tx],
+    today: NaiveDate,
+    window: i64,
+    reserved: &[crate::utilities::UtilityKind],
+) -> Option<DailyAverage> {
+    let first = txs
+        .iter()
+        .filter(|t| t.kind == Kind::Expense && !t.is_auto() && !crate::utilities::is_reserved_tx(t, reserved))
+        .map(|t| t.date)
+        .min()?;
     let from = today - Duration::days(window - 1);
     // วันที่เริ่มนับ = วันที่ช้ากว่าระหว่าง "วันแรกที่บันทึก" กับ "ต้นหน้าต่าง"
     let start = first.max(from);
@@ -71,7 +112,13 @@ pub fn daily_average(txs: &[Tx], today: NaiveDate, window: i64) -> Option<DailyA
     let days = (today - start).num_days() + 1;
     let total_c: i64 = txs
         .iter()
-        .filter(|t| t.kind == Kind::Expense && !t.is_auto() && t.date >= start && t.date <= today)
+        .filter(|t| {
+            t.kind == Kind::Expense
+                && !t.is_auto()
+                && !crate::utilities::is_reserved_tx(t, reserved)
+                && t.date >= start
+                && t.date <= today
+        })
         .map(|t| crate::cash::satang(t.amount))
         .sum();
     Some(DailyAverage { per_day: crate::cash::baht(total_c) / days as f64, days })
@@ -608,5 +655,21 @@ mod tests {
         let pennies = vec![exp("2026-11-10", 0.1, "food", None), exp("2026-11-10", 0.2, "food", None)];
         assert_eq!(spent_on(&pennies, today), 0.3);
         assert_eq!(net(&pennies), -0.3);
+    }
+
+    #[test]
+    fn scoped_spent_and_utility_exclusions() {
+        let today = d("2026-12-17");
+        let txs = vec![
+            exp("2026-12-17", 60.0, "food", Some("ข้าว")),
+            exp("2026-12-17", 45.0, "drink", Some("ชานม")),
+            exp("2026-12-17", 1200.0, "bills", Some("ค่าไฟ")),
+        ];
+        assert_eq!(spent_on(&txs, today), 1305.0);
+        assert_eq!(spent_on_scope(&txs, today, &crate::discipline::DailyBudgetScope::FoodOnly), 60.0);
+        assert_eq!(spent_on_scope(&txs, today, &crate::discipline::DailyBudgetScope::FoodDrinkSnack), 105.0);
+        assert_eq!(spent_on_excluding_utilities(&txs, today, &[crate::utilities::UtilityKind::Electricity]), 105.0);
+        let avg = daily_average_excluding_utilities(&txs, today, 14, &[crate::utilities::UtilityKind::Electricity]).unwrap();
+        assert_eq!(avg.per_day, 105.0);
     }
 }

@@ -6,7 +6,7 @@
 //! 3. **Watchdog**: จับรายการประจำซ้ำ, ค่าบริการรายเดือนที่ยังไม่ตั้งประจำ, และหมวดฟุ่มเฟือยที่สัปดาห์นี้พุ่ง → เสนอการ์ดแก้ทันที
 
 use crate::agent::{short_ref, Action, Screen};
-use crate::{alerts, budget, cash, category, discipline, payday, plan, Kind, Loan, Profile, Recurring, Tx};
+use crate::{alerts, budget, cash, category, discipline, payday, plan, utilities, Kind, Loan, Profile, Recurring, Tx};
 use chrono::{Datelike, Duration, NaiveDate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,21 +70,28 @@ pub fn scan(
     let mut out: Vec<Trigger> = Vec::new();
     let savings = discipline::savings_total(&profile.discipline);
     let balance = cash::balance_as_of(profile, txs, loans, savings, today);
-    let spent_today = budget::spent_on(txs, today);
-    let pace = profile
-        .daily_budget
-        .or(pace_per_day)
-        .or_else(|| budget::daily_average(txs, today, budget::FORECAST_WINDOW_DAYS).map(|a| a.per_day));
+    let reserved = utilities::reserved_kinds(txs, recs, &profile.discipline, today);
+    let spent_today = budget::spent_on_excluding_utilities(txs, today, &reserved);
+    let avg = budget::daily_average_excluding_utilities(txs, today, budget::FORECAST_WINDOW_DAYS, &reserved)
+        .map(|a| a.per_day);
+    let scope = discipline::effective_daily_scope(profile);
+    let pace = if scope.is_all() {
+        profile.daily_budget.or(pace_per_day).or(avg)
+    } else {
+        pace_per_day.or(avg).or(profile.daily_budget)
+    };
 
     // ── 1) Cash-Cliff: เช็ก 7 วันข้างหน้าว่ามีบิล/หนี้ทำให้เงินขาดมือไหม ──
     let horizon_7 = today + Duration::days(7);
-    let sched_7 = cash::Schedule::new(balance, today, horizon_7, txs, recs, loans, &profile.discipline.planned);
+    let planned_7 = utilities::effective_planned(txs, recs, &profile.discipline, today, horizon_7);
+    let sched_7 = cash::Schedule::new(balance, today, horizon_7, txs, recs, loans, &planned_7);
     let assess_7 = sched_7.assess(pace.unwrap_or(0.0), spent_today);
     let has_upcoming_outflow = sched_7.events().any(|(d, amt)| d >= today && amt < -0.01);
     if let Some(gap_day) = assess_7.first_gap {
         if assess_7.shortfall >= 10.0 && (has_upcoming_outflow || balance > 0.0) {
             let target = plan::target_date(profile.goal_date, recs, today);
-            let full_sched = cash::Schedule::new(balance, today, target, txs, recs, loans, &profile.discipline.planned);
+            let planned_target = utilities::effective_planned(txs, recs, &profile.discipline, today, target);
+            let full_sched = cash::Schedule::new(balance, today, target, txs, recs, loans, &planned_target);
             let safe_daily = full_sched.allowance(spent_today).per_day.floor();
             let days_away = (gap_day - today).num_days().max(0);
             let (action, lbl_th, lbl_en) = if safe_daily >= 10.0
@@ -145,7 +152,8 @@ pub fn scan(
         .max_by(|a, b| a.date.cmp(&b.date).then(a.amount.total_cmp(&b.amount)));
     if let Some(inc) = recent_payday {
         let target = plan::target_date(profile.goal_date, recs, today);
-        let sched = cash::Schedule::new(balance, today, target, txs, recs, loans, &profile.discipline.planned);
+        let planned_target = utilities::effective_planned(txs, recs, &profile.discipline, today, target);
+        let sched = cash::Schedule::new(balance, today, target, txs, recs, loans, &planned_target);
         let mut bills: Vec<payday::Bill> = Vec::new();
         for r in recs.iter().filter(|r| r.active && r.kind == Kind::Expense) {
             let d = plan::next_pay_date(r, today);
@@ -153,8 +161,10 @@ pub fn scan(
                 bills.push(payday::Bill { name: r.name.clone(), amount: r.amount, date: d });
             }
         }
-        for pl in profile.discipline.planned.iter().filter(|p| p.date >= today && p.date <= target) {
-            bills.push(payday::Bill { name: pl.name.clone(), amount: pl.amount, date: pl.date });
+        for pl in &planned_target {
+            if pl.date >= today && pl.date <= target {
+                bills.push(payday::Bill { name: pl.name.clone(), amount: pl.amount, date: pl.date });
+            }
         }
         let split = payday::plan(inc.amount, &sched, bills, &profile.discipline.goals, pace, spent_today);
         let mut steps: Vec<Action> = Vec::new();
@@ -275,36 +285,35 @@ pub fn scan(
                 });
                 break;
             }
-            alerts::Alert::Spike { category: cat, this_week, usual } => {
+            alerts::Alert::Spike { category: cat, this_week, usual }
                 // เตือนเฉพาะหมวดฟุ่มเฟือย/เลือกได้ ไม่เตือนเรื่องอาหารจำเป็นหรือสุขภาพ (Life & Wellbeing First)
                 if matches!(cat.as_str(), "drink" | "snack" | "shopping" | "fun")
-                    && !profile.discipline.category_limits.contains_key(&cat)
-                {
-                    let c = category::find_or_other(Kind::Expense, &cat);
-                    let suggested = ((usual * 4.0) / 50.0).ceil().max(2.0) * 50.0;
-                    let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
-                    out.push(Trigger {
-                        id: format!("wd:spike:{cat}:{monday}"),
-                        kind: TriggerKind::Watchdog,
-                        urgency: Urgency::Low,
-                        title_th: format!("สัปดาห์นี้หมวด{}พุ่งขึ้น", c.th),
-                        title_en: format!("{} spending spiked this week", c.en),
-                        body_th: format!(
-                            "7 วันล่าสุดใช้ไป {} (ปกติราว {}/สัปดาห์) ตั้งงบหมวดนี้ช่วยเบรกไหม?",
-                            baht(this_week),
-                            baht(usual)
-                        ),
-                        body_en: format!(
-                            "Spent {} over the last 7 days (usual {}/wk). Set a monthly cap?",
-                            baht(this_week),
-                            baht(usual)
-                        ),
-                        action_label_th: format!("ตั้งงบ {}/เดือน", baht(suggested)),
-                        action_label_en: format!("Set {}/mo cap", baht(suggested)),
-                        action: Action::SetCategoryLimit { category: cat, amount: Some(suggested) },
-                    });
-                    break;
-                }
+                    && !profile.discipline.category_limits.contains_key(&cat) =>
+            {
+                let c = category::find_or_other(Kind::Expense, &cat);
+                let suggested = ((usual * 4.0) / 50.0).ceil().max(2.0) * 50.0;
+                let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
+                out.push(Trigger {
+                    id: format!("wd:spike:{cat}:{monday}"),
+                    kind: TriggerKind::Watchdog,
+                    urgency: Urgency::Low,
+                    title_th: format!("สัปดาห์นี้หมวด{}พุ่งขึ้น", c.th),
+                    title_en: format!("{} spending spiked this week", c.en),
+                    body_th: format!(
+                        "7 วันล่าสุดใช้ไป {} (ปกติราว {}/สัปดาห์) ตั้งงบหมวดนี้ช่วยเบรกไหม?",
+                        baht(this_week),
+                        baht(usual)
+                    ),
+                    body_en: format!(
+                        "Spent {} over the last 7 days (usual {}/wk). Set a monthly cap?",
+                        baht(this_week),
+                        baht(usual)
+                    ),
+                    action_label_th: format!("ตั้งงบ {}/เดือน", baht(suggested)),
+                    action_label_en: format!("Set {}/mo cap", baht(suggested)),
+                    action: Action::SetCategoryLimit { category: cat, amount: Some(suggested) },
+                });
+                break;
             }
             _ => {}
         }

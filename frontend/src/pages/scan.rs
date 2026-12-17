@@ -654,6 +654,53 @@ fn ReceiptCard(it: Item, all_items: RwSignal<Vec<Item>>) -> impl IntoView {
                 }.into_any())
             }}
 
+            // เทียบยอดกับเดือนที่แล้วถ้าเป็นบิลค่าน้ำ-ค่าไฟ
+            {move || {
+                if mode.get() != SaveMode::Expense {
+                    return None;
+                }
+                let l = st.lang.get();
+                let m = merchant.get();
+                let c = cat.get();
+                let kind = piggy_core::utilities::classify_text(Some(&m), &c)?;
+                let today = st.today.get();
+                let recs = st.recurring.get();
+                let disc = st.profile.with(|p| p.as_ref().map(|p| p.discipline.clone()).unwrap_or_default());
+                let ov = st.txs.with(|t| piggy_core::utilities::overview(t, &recs, &disc, today));
+                let prev = ov.by_kind(kind).last_month.as_ref()?;
+                let cur_amt = parse_money(&amount.get()).filter(|a| *a > 0.0);
+                let name = if kind == piggy_core::utilities::UtilityKind::Electricity {
+                    tr(l, "ค่าไฟ", "Electricity")
+                } else {
+                    tr(l, "ค่าน้ำ", "Water")
+                };
+                let msg = match (l, cur_amt) {
+                    (Lang::Th, Some(a)) => {
+                        let diff = a - prev.total;
+                        let sign = if diff > 0.005 { "+" } else if diff < -0.005 { "−" } else { "" };
+                        let diff_txt = if diff.abs() <= 0.005 {
+                            "เท่าเดือนก่อน".to_string()
+                        } else {
+                            format!("ต่าง {sign}{}", money(diff.abs()))
+                        };
+                        format!("{name}เดือนที่แล้ว {} · {diff_txt}", money(prev.total))
+                    }
+                    (Lang::En, Some(a)) => {
+                        let diff = a - prev.total;
+                        let sign = if diff > 0.005 { "+" } else if diff < -0.005 { "−" } else { "" };
+                        let diff_txt = if diff.abs() <= 0.005 {
+                            "same as last month".to_string()
+                        } else {
+                            format!("diff {sign}{}", money(diff.abs()))
+                        };
+                        format!("{name} last month {} · {diff_txt}", money(prev.total))
+                    }
+                    (Lang::Th, None) => format!("{name}เดือนที่แล้ว {}", money(prev.total)),
+                    (Lang::En, None) => format!("{name} last month {}", money(prev.total)),
+                };
+                Some(view! { <p class="small muted">{msg}</p> })
+            }}
+
             // คุณจิ้งจอกทักเมื่อสลิปดูเหมือนโอนให้บุคคล/หารค่าข้าว
             {move || {
                 if mode.get() != SaveMode::Expense {

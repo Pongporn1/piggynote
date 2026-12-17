@@ -149,13 +149,17 @@ impl AppState {
             };
             txs.with(|t| {
                 let balance = piggy_core::cash::balance_as_of(&p, t, &loans, discipline::savings_total(&p.discipline), now.today);
+                let horizon_end = now.today + chrono::Duration::days(365);
+                let planned = piggy_core::utilities::effective_planned(t, &recs, &p.discipline, now.today, horizon_end);
+                let reserved = piggy_core::utilities::reserved_kinds(t, &recs, &p.discipline, now.today);
+                let forecast_txs = piggy_core::utilities::txs_for_forecast(t, &reserved, now.today);
                 brain::think(brain::World {
-                    txs: t,
+                    txs: &forecast_txs,
                     clock: now,
                     balance,
                     recs: &recs,
                     loans: &loans,
-                    planned: &p.discipline.planned,
+                    planned: &planned,
                     about: &p.discipline.about,
                     no_spend: &p.discipline.no_spend,
                     horizon_days: 365,

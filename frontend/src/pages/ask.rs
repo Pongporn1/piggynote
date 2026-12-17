@@ -383,9 +383,13 @@ fn local_answer(st: AppState, intent: &Intent, l: Lang) -> Option<Answer> {
         let snap = snapshot(st);
         if let Some((pace, _)) = snap.pace().filter(|(p, _)| p.is_finite() && *p > 0.0 && *cut > 0.0 && *cut < *p && *cut <= 10000.0) {
             let p = st.profile.get_untracked().unwrap_or_default();
-            let schedule = st.txs.with_untracked(|t| Schedule::new(snap.balance, today, today + chrono::Duration::days(365), t, &st.recurring.get_untracked(), &st.loans.get_untracked(), &p.discipline.planned));
-            let before = projection(l, schedule.project(Some(pace), snap.spent_today));
-            let after = projection(l, schedule.project(Some(pace - cut), snap.spent_today));
+            let recs = st.recurring.get_untracked();
+            let loans = st.loans.get_untracked();
+            let horizon_end = today + chrono::Duration::days(365);
+            let planned = st.txs.with_untracked(|t| piggy_core::utilities::effective_planned(t, &recs, &p.discipline, today, horizon_end));
+            let schedule = st.txs.with_untracked(|t| Schedule::new(snap.balance, today, horizon_end, t, &recs, &loans, &planned));
+            let before = projection(l, schedule.project(Some(pace), snap.spent_today_sched));
+            let after = projection(l, schedule.project(Some(pace - cut), snap.spent_today_sched));
             answer = Answer {
                 lines: vec![
                     format!("{} {} → {}", tr(l, "สมมติใช้เฉลี่ยต่อวัน", "Assumed daily spending"), i18n::money(pace), i18n::money(pace - cut)),
@@ -409,11 +413,25 @@ fn purchase_answer(st: AppState, amount: f64, l: Lang) -> Option<(Answer, &'stat
     let (recs, loans) = (st.recurring.get_untracked(), st.loans.get_untracked());
     let clock = st.clock.get_untracked();
     let r = st.txs.with_untracked(|t| {
+        let horizon_end = clock.today + chrono::Duration::days(365);
+        let planned = piggy_core::utilities::effective_planned(t, &recs, &p.discipline, clock.today, horizon_end);
+        let reserved = piggy_core::utilities::reserved_kinds(t, &recs, &p.discipline, clock.today);
+        let forecast_txs = piggy_core::utilities::txs_for_forecast(t, &reserved, clock.today);
         piggy_core::brain::what_if_buy(
-            piggy_core::brain::World { txs: t, clock, balance: snap.balance, recs: &recs, loans: &loans, planned: &p.discipline.planned, about: &p.discipline.about, no_spend: &p.discipline.no_spend, horizon_days: 365 },
+            piggy_core::brain::World {
+                txs: &forecast_txs,
+                clock,
+                balance: snap.balance,
+                recs: &recs,
+                loans: &loans,
+                planned: &planned,
+                about: &p.discipline.about,
+                no_spend: &p.discipline.no_spend,
+                horizon_days: 365,
+            },
             amount,
             snap.target,
-            snap.spent_today,
+            snap.spent_today_sched,
         )
     })?;
     use piggy_core::brain::Verdict;
@@ -562,12 +580,15 @@ fn rate_answer(st: AppState, rate: f64, l: Lang) -> Option<(Answer, &'static str
     let today = snap.today;
     let p = st.profile.get_untracked().unwrap_or_default();
     let (recs, loans) = (st.recurring.get_untracked(), st.loans.get_untracked());
-    let year = st.txs.with_untracked(|t| Schedule::new(snap.balance, today, today + chrono::Duration::days(365), t, &recs, &loans, &p.discipline.planned));
+    let horizon_end = today + chrono::Duration::days(365);
+    let planned_h = st.txs.with_untracked(|t| piggy_core::utilities::effective_planned(t, &recs, &p.discipline, today, horizon_end));
+    let planned_t = st.txs.with_untracked(|t| piggy_core::utilities::effective_planned(t, &recs, &p.discipline, today, snap.target));
+    let year = st.txs.with_untracked(|t| Schedule::new(snap.balance, today, horizon_end, t, &recs, &loans, &planned_h));
     let m = |v: f64| i18n::money(v.round());
     let target = i18n::date_short(l, snap.target);
     // ใช้ได้วันละเท่าไหร่ถึงจะพอถึงวันเป้าหมาย (ค้นแบบไบนารีในตารางเดียวกัน)
-    let limit = st.txs.with_untracked(|t| Schedule::new(snap.balance, today, snap.target, t, &recs, &loans, &p.discipline.planned)).allowance(snap.spent_today).per_day;
-    let (lines, mood) = match year.project(Some(rate), snap.spent_today) {
+    let limit = st.txs.with_untracked(|t| Schedule::new(snap.balance, today, snap.target, t, &recs, &loans, &planned_t)).allowance(snap.spent_today_sched).per_day;
+    let (lines, mood) = match year.project(Some(rate), snap.spent_today_sched) {
         Projection::Broke => (vec![tr(l, "ตอนนี้**ไม่มีเงินเหลือให้ใช้แล้ว**ค่ะ หลังกันภาระวันนี้ เงินติดลบอยู่", "**No spendable money left** after today's commitments.").to_string()], "sad"),
         Projection::NeedData => return None,
         Projection::Beyond { horizon } => (vec![match l {
@@ -641,9 +662,10 @@ fn react(st: AppState, text: &str, photos: usize) -> Option<(Who, &'static str)>
     if has(&["จด", "บันทึก", "log ", "record"]) {
         // จดแล้วเกินงบวันนี้ → โค้ชชิบะเตือน, ไม่งั้นน้องต่ายรับเรื่อง
         let snap = snapshot(st);
-        return Some(match snap.today_budget {
-            Some(b) if snap.spent_today > b => (Who::Shiba, "💢"),
-            _ => (Who::Rabbit, "✍️"),
+        return Some(if snap.over_today() {
+            (Who::Shiba, "💢")
+        } else {
+            (Who::Rabbit, "✍️")
         });
     }
     if has(&["งบ", "budget", "ประหยัด", "วินัย"]) {
@@ -909,13 +931,30 @@ pub(crate) fn build_facts(st: AppState, l: Lang) -> String {
     if let Some((pace, _)) = snap.pace() {
         f.push_str(&format!("\nestimated_spending_per_day={pace:.0}"));
     }
+    let profile = st.profile.get_untracked().unwrap_or_default();
     if let Some(b) = snap.today_budget {
-        f.push_str(&format!("\nbudget_for_today={:.0} ; left_today={:.0}", b, b - snap.spent_today));
+        f.push_str(&format!(
+            "\nbudget_for_today={:.0} ; daily_budget_scope={} ; budget_spent_today={:.0} ; left_today={:.0} ; total_spent_today={:.0}",
+            b,
+            snap.daily_scope.summary_key(),
+            snap.budget_spent_today,
+            b - snap.budget_spent_today,
+            snap.spent_today
+        ));
     }
     if snap.savings > 0.0 {
         f.push_str(&format!("\nset_aside_in_savings_goals={:.0}", snap.savings));
     }
-    let profile = st.profile.get_untracked().unwrap_or_default();
+    let recs_now = st.recurring.get_untracked();
+    let util_ov = st.txs.with_untracked(|t| piggy_core::utilities::overview(t, &recs_now, &profile.discipline, today));
+    if util_ov.has_any() {
+        let fmt_u = |u: &piggy_core::utilities::UtilityStatus| {
+            let cur = u.this_month.as_ref().map(|m| format!("{:.0}", m.total)).unwrap_or_else(|| "none".into());
+            let prev = u.last_month.as_ref().map(|m| format!("{:.0}", m.total)).unwrap_or_else(|| "none".into());
+            format!("{}(this={cur},last={prev})", u.kind.id())
+        };
+        f.push_str(&format!("\nutility_bills: {}; {}", fmt_u(&util_ov.electricity), fmt_u(&util_ov.water)));
+    }
     if let Some(limit) = profile.discipline.monthly_budgets.get(&piggy_core::discipline::month_start(today)) {
         let spent = st.txs.with_untracked(|t| piggy_core::discipline::monthly_spent(t, today, today));
         f.push_str(&format!("\nmonthly_spending_limit={limit:.2}; spent_this_month={spent:.2}; left_in_monthly_budget={:.2}", limit - spent));

@@ -191,8 +191,10 @@ const WORDS: &[(&str, &[&str])] = &[
         "ais", "true", "dtac", "nt", "3bb", "internet", "wifi", "mobile", "topup",
     ]),
     ("bills", &[
-        "ค่าไฟ", "ค่าน้ำ", "ค่าส่วนกลาง", "ค่าขยะ", "บิล", "ใบแจ้งหนี้", "ประกัน", "ค่าประกัน",
-        "electric", "water bill", "utility", "insurance", "netflix", "spotify", "youtube", "icloud",
+        "ค่าไฟ", "ค่าไฟฟ้า", "ค่าน้ำ", "ค่าน้ำประปา", "การไฟฟ้า", "กฟน", "กฟภ", "การประปา", "กปน", "กปภ",
+        "ค่าส่วนกลาง", "ค่าขยะ", "บิล", "ใบแจ้งหนี้", "ประกัน", "ค่าประกัน",
+        "electric", "electricity", "power bill", "water bill", "utility", "mea", "pea", "mwa", "pwa",
+        "insurance", "netflix", "spotify", "youtube", "icloud",
         "google one", "chatgpt", "claude", "disney", "viu", "iqiyi", "canva", "adobe",
     ]),
     ("housing", &[
@@ -411,5 +413,10 @@ mod tests {
         // รายรับตกกลับเป็น other_in
         assert_eq!(category_for_slip(Some("นาย สมชาย"), None, None, Kind::Income, &[]), "other_in");
         assert_eq!(category_for_slip(Some("บริษัท กขค"), Some("เงินเดือน"), None, Kind::Income, &[]), "salary");
+
+        // Thai utility providers / phrases map to bills
+        for note in ["ค่าไฟฟ้า", "กฟน", "กฟภ", "กปน", "กปภ", "ค่าน้ำประปา", "MEA", "PEA", "MWA", "PWA"] {
+            assert_eq!(category_for(note, Kind::Expense, &[]).as_deref(), Some("bills"), "{note}");
+        }
     }
 }

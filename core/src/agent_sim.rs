@@ -9,6 +9,7 @@ use crate::category;
 use crate::discipline::{self, Planned, SavingsGoal};
 use crate::model::{Kind, Loan, LoanDir, Profile, Recurring, Tx};
 use crate::plan::{self, Projection};
+use crate::utilities;
 use chrono::{Duration, NaiveDate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,20 +53,28 @@ fn measure(
 ) -> Metrics {
     let savings = discipline::savings_total(&profile.discipline);
     let balance = cash::balance_as_of(profile, txs, loans, savings, today);
-    let spent_today = budget::spent_on(txs, today);
+    let reserved = utilities::reserved_kinds(txs, recs, &profile.discipline, today);
+    let spent_today = budget::spent_on_excluding_utilities(txs, today, &reserved);
     let target = plan::target_date(profile.goal_date, recs, today);
-    let schedule = cash::Schedule::new(balance, today, target, txs, recs, loans, &profile.discipline.planned);
+    let planned_target = utilities::effective_planned(txs, recs, &profile.discipline, today, target);
+    let schedule = cash::Schedule::new(balance, today, target, txs, recs, loans, &planned_target);
     let allow = schedule.allowance(spent_today);
     let daily = profile.daily_budget.or_else(|| {
         let v = if allow.days <= 1 { allow.per_day } else { allow.per_day.floor() };
         (v.is_finite() && v >= 0.0).then_some(v)
     });
-    let pace = profile
-        .daily_budget
-        .or(pace_per_day)
-        .or_else(|| budget::daily_average(txs, today, budget::FORECAST_WINDOW_DAYS).map(|a| a.per_day));
+    let avg = budget::daily_average_excluding_utilities(txs, today, budget::FORECAST_WINDOW_DAYS, &reserved)
+        .map(|a| a.per_day);
+    let scope = discipline::effective_daily_scope(profile);
+    let pace = if scope.is_all() {
+        profile.daily_budget.or(pace_per_day).or(avg)
+    } else {
+        pace_per_day.or(avg).or(profile.daily_budget)
+    };
     let shortfall = schedule.assess(pace.unwrap_or(0.0), spent_today).shortfall;
-    let forecast = cash::Schedule::new(balance, today, today + Duration::days(365), txs, recs, loans, &profile.discipline.planned);
+    let horizon_end = today + Duration::days(365);
+    let planned_horizon = utilities::effective_planned(txs, recs, &profile.discipline, today, horizon_end);
+    let forecast = cash::Schedule::new(balance, today, horizon_end, txs, recs, loans, &planned_horizon);
     let until = match forecast.project(pace, spent_today) {
         Projection::Until { until, .. } => Some(until),
         Projection::Beyond { horizon } => Some(horizon),

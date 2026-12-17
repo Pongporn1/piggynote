@@ -28,6 +28,7 @@ pub fn StatsPage() -> impl IntoView {
         <crate::scroll::WeeklyScroll/>
         <BrainCard/>
         <MonthRecap/>
+        <super::UtilityBillsCard compact=true/>
         <div class="seg">
             {tab(Range::Week, "7 วัน", "7 days")}
             {tab(Range::Month, "30 วัน", "30 days")}
@@ -46,7 +47,15 @@ pub fn StatsPage() -> impl IntoView {
                     </div>
                 }.into_any();
             };
-            let budget_line = st.profile.with(|p| p.as_ref().and_then(|p| p.daily_budget));
+            let budget_line = st.profile.with(|p| {
+                p.as_ref().and_then(|p| {
+                    p.discipline
+                        .daily_budget_scope
+                        .is_all()
+                        .then_some(p.daily_budget)
+                        .flatten()
+                })
+            });
             let days_label = match l {
                 Lang::Th => format!("คิดจาก {} วัน · {} รายการ", s.days, s.count),
                 Lang::En => format!("over {} days · {} entries", s.days, s.count),

@@ -29,6 +29,7 @@ pub fn SettingsPage() -> impl IntoView {
     let reminders = RwSignal::new(p.email_reminders.unwrap_or(true));
     let goal = RwSignal::new(p.goal_date.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default());
     let daily = RwSignal::new(p.daily_budget.map(fmt_money_input).unwrap_or_default());
+    let daily_scope = RwSignal::new(p.discipline.daily_budget_scope.clone());
     let nick = RwSignal::new(p.nickname.clone().unwrap_or_default());
     let saving = RwSignal::new(false);
 
@@ -51,18 +52,19 @@ pub fn SettingsPage() -> impl IntoView {
             }
         };
         // ใช้ข้อมูลวินัยล่าสุด (อาจเปลี่ยนไปหลังเปิดหน้านี้)
-        let current = st.profile.get_untracked().unwrap_or_default();
+        let mut disc = st.profile.get_untracked().unwrap_or_default().discipline;
+        disc.daily_budget_scope = daily_scope.get_untracked();
         let p = Profile {
             // เงินในมือ = ยอดตั้งต้น + รายรับ − รายจ่าย + ผลของยืม/ให้ยืม → ย้อนหายอดตั้งต้น
             start_balance: piggy_core::cash::start_balance_for(
-                b, &st.txs.get_untracked(), &st.loans.get_untracked(), discipline::savings_total(&current.discipline), i18n::today(),
+                b, &st.txs.get_untracked(), &st.loans.get_untracked(), discipline::savings_total(&disc), i18n::today(),
             ),
             goal_date: NaiveDate::parse_from_str(&goal.get_untracked(), "%Y-%m-%d").ok(),
             daily_budget,
             nickname: Some(nick.get_untracked().trim().to_string()).filter(|s| !s.is_empty()),
             lang: Some(l.code().to_string()),
             email_reminders: Some(reminders.get_untracked()),
-            discipline: current.discipline.clone(),
+            discipline: disc,
         };
         saving.set(true);
         spawn_local(async move {
@@ -287,6 +289,61 @@ pub fn SettingsPage() -> impl IntoView {
                 <span>"฿"</span>
                 <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="—"
                     prop:value=move || daily.get() on:input=move |e| daily.set(event_target_value(&e))/>
+            </div>
+
+            <div class="scope-box">
+                <label>{move || tr(st.lang.get(), "งบรายวันนับหมวดไหนบ้าง", "Daily budget counts")}</label>
+                <div class="scope-presets">
+                    <button type="button" class="chip"
+                        class:on=move || daily_scope.get() == discipline::DailyBudgetScope::FoodDrinkSnack
+                        on:click=move |_| daily_scope.set(discipline::DailyBudgetScope::FoodDrinkSnack)>
+                        {move || tr(st.lang.get(), "อาหาร+น้ำ+ขนม", "Food+Drink+Snack")}
+                    </button>
+                    <button type="button" class="chip"
+                        class:on=move || daily_scope.get() == discipline::DailyBudgetScope::FoodOnly
+                        on:click=move |_| daily_scope.set(discipline::DailyBudgetScope::FoodOnly)>
+                        {move || tr(st.lang.get(), "อาหารอย่างเดียว", "Food only")}
+                    </button>
+                    <button type="button" class="chip"
+                        class:on=move || daily_scope.get() == discipline::DailyBudgetScope::All
+                        on:click=move |_| daily_scope.set(discipline::DailyBudgetScope::All)>
+                        {move || tr(st.lang.get(), "ทุกหมวด", "All categories")}
+                    </button>
+                </div>
+                <details class="scope-custom">
+                    <summary>{move || tr(st.lang.get(), "เลือกหมวดเอง", "Pick categories")}</summary>
+                    <div class="scope-grid">
+                        {move || {
+                            let l = st.lang.get();
+                            let cur = daily_scope.get();
+                            category::EXPENSE.iter().map(|c| {
+                                let id = c.id;
+                                let active = cur.includes(id);
+                                view! {
+                                    <button type="button" class="chip" class:on=active on:click=move |_| {
+                                        let mut list: Vec<String> = daily_scope
+                                            .get_untracked()
+                                            .selected_categories()
+                                            .into_iter()
+                                            .map(str::to_string)
+                                            .collect();
+                                        if let Some(pos) = list.iter().position(|x| x == id) {
+                                            if list.len() > 1 {
+                                                list.remove(pos);
+                                            }
+                                        } else {
+                                            list.push(id.to_string());
+                                        }
+                                        daily_scope.set(discipline::DailyBudgetScope::from_categories(list));
+                                    }>{cat_name(l, c)}</button>
+                                }
+                            }).collect_view()
+                        }}
+                    </div>
+                </details>
+                <p class="muted small">{move || tr(st.lang.get(),
+                    "หมวดอื่นยังหักจากเงินคงเหลือและคำทำนายตามจริง แต่ไม่ทำให้งบค่ากินหรือสตรีคพัง",
+                    "Other categories still count toward balance & forecasts without breaking daily food budget or streaks")}</p>
             </div>
 
             <label class="check">

@@ -1366,6 +1366,29 @@ pub fn report_target(txs: &[Tx], today: NaiveDate) -> Option<(NaiveDate, NaiveDa
 
 /// สร้างสรุปของสัปดาห์ที่เริ่ม `week_start` โดยใช้ข้อมูลถึง `through`
 pub fn week_report(txs: &[Tx], week_start: NaiveDate, through: NaiveDate, daily_budget: Option<f64>, recs: &[Recurring], no_spend: &[NaiveDate], tz_offset_min: i32) -> Option<WeekReport> {
+    week_report_in_scope(
+        txs,
+        week_start,
+        through,
+        daily_budget,
+        &crate::discipline::DailyBudgetScope::All,
+        recs,
+        no_spend,
+        tz_offset_min,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn week_report_in_scope(
+    txs: &[Tx],
+    week_start: NaiveDate,
+    through: NaiveDate,
+    daily_budget: Option<f64>,
+    scope: &crate::discipline::DailyBudgetScope,
+    recs: &[Recurring],
+    no_spend: &[NaiveDate],
+    tz_offset_min: i32,
+) -> Option<WeekReport> {
     if week_start > through {
         return None;
     }
@@ -1408,6 +1431,15 @@ pub fn week_report(txs: &[Tx], week_start: NaiveDate, through: NaiveDate, daily_
     });
     let learned = learn(&s);
     let next_week = (s.days.len() >= MIN_DAYS).then(|| (1..=7).map(|i| learned.model.predict(through + Duration::days(i))).sum());
+    let in_budget_days = daily_budget.map(|b| {
+        if scope.is_all() {
+            daily.iter().filter(|v| **v <= b + 0.005).count() as u32
+        } else {
+            (0..days)
+                .filter(|i| crate::budget::spent_on_scope(txs, week_start + Duration::days(*i as i64), scope) <= b + 0.005)
+                .count() as u32
+        }
+    });
 
     Some(WeekReport {
         week_start,
@@ -1418,7 +1450,7 @@ pub fn week_report(txs: &[Tx], week_start: NaiveDate, through: NaiveDate, daily_
         fixed: txs.iter().filter(|t| t.kind == Kind::Expense && t.is_auto()).filter(in_week).map(|t| t.amount).sum(),
         income: txs.iter().filter(|t| t.kind == Kind::Income).filter(in_week).map(|t| t.amount).sum(),
         no_spend_days: daily.iter().filter(|v| **v <= 0.0).count() as u32,
-        in_budget_days: daily_budget.map(|b| daily.iter().filter(|v| **v <= b + 0.005).count() as u32),
+        in_budget_days,
         top,
         biggest,
         prev_spent,
@@ -1802,5 +1834,35 @@ mod tests {
         let sim_runway = simulate_purchase(3000.0, 0.0, 1500.0, today, target, &txs, &[], &[], &[], Some(w_no_inc)).unwrap();
         assert!(sim_runway.chance_after.unwrap() < sim_runway.chance_before.unwrap());
         assert!(sim_runway.days_lost.is_some_and(|d| d > 0));
+    }
+
+    #[test]
+    fn week_report_in_scope_counts_only_scoped_daily_budget_days() {
+        let week_start = d("2026-11-09");
+        let through = d("2026-11-15");
+        let mut txs = Vec::new();
+        for i in 0..7 {
+            let day = week_start + Duration::days(i);
+            txs.push(tx(day, Kind::Expense, 150.0, "food", Some("ข้าว")));
+        }
+        txs.push(tx(d("2026-11-11"), Kind::Expense, 1200.0, "bills", Some("ค่าไฟ")));
+
+        let all = week_report(&txs, week_start, through, Some(200.0), &[], &[], 420).unwrap();
+        assert_eq!(all.in_budget_days, Some(6));
+        assert_eq!(all.spent, 2250.0);
+
+        let food_only = week_report_in_scope(
+            &txs,
+            week_start,
+            through,
+            Some(200.0),
+            &crate::discipline::DailyBudgetScope::FoodDrinkSnack,
+            &[],
+            &[],
+            420,
+        )
+        .unwrap();
+        assert_eq!(food_only.in_budget_days, Some(7));
+        assert_eq!(food_only.spent, 2250.0);
     }
 }

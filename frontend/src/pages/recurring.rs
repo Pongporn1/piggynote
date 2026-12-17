@@ -164,6 +164,8 @@ pub fn RecurringPage() -> impl IntoView {
             })
         }}
 
+        <super::UtilityBillsCard/>
+
         <div class="card list pop" style="--i:0">
             {move || {
                 let l = st.lang.get();

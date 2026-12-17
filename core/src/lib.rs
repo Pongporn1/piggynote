@@ -23,6 +23,7 @@ pub mod plan;
 pub mod proactive;
 pub mod quick;
 pub mod routine;
+pub mod utilities;
 
 pub use model::{Kind, Loan, LoanDir, NewLoan, NewRecurring, NewTx, Profile, Recurring, Tx};
 

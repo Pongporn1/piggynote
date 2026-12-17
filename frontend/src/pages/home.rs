@@ -227,10 +227,10 @@ fn Dashboard() -> impl IntoView {
             });
 
         // ── การ์ดวันนี้ ──
-        let spent_today = snap.spent_today;
+        let budget_spent = snap.budget_spent_today;
         let today_card = match snap.today_budget {
             Some(b) => {
-                let left = piggy_core::cash::baht(piggy_core::cash::satang(b) - piggy_core::cash::satang(spent_today));
+                let left = piggy_core::cash::baht(piggy_core::cash::satang(b) - piggy_core::cash::satang(budget_spent));
                 let (msg, over) = if left >= 0.0 {
                     (format!("{} {}", tr(l, "ใช้ได้อีก", "You can still spend"), money(left)), false)
                 } else {
@@ -245,19 +245,32 @@ fn Dashboard() -> impl IntoView {
                         i18n::Lang::En => format!("to last until {}", i18n::date_short(l, g)),
                     }
                 };
+                let spent_lbl = if snap.daily_scope.is_all() {
+                    tr(l, "วันนี้ใช้ไป", "Spent today").to_string()
+                } else {
+                    format!("{} ({})", tr(l, "วันนี้ใช้ไป", "Spent today"), super::daily_scope_label(l, &snap.daily_scope))
+                };
+                let other_line = (!snap.daily_scope.is_all() && snap.other_spent_today > 0.005).then(|| {
+                    let t = match l {
+                        i18n::Lang::Th => format!("หมวดอื่นวันนี้ {} · รวมจ่ายจริง {}", money(snap.other_spent_today), money(snap.spent_today)),
+                        i18n::Lang::En => format!("Other today {} · Total spent {}", money(snap.other_spent_today), money(snap.spent_today)),
+                    };
+                    view! { <p class="small muted">{t}</p> }
+                });
                 view! {
                     <div class="row between">
-                        <span class="label">{tr(l, "วันนี้ใช้ไป", "Spent today")}</span>
+                        <span class="label">{spent_lbl}</span>
                         <span class="label">{format!("{} {} ({})", tr(l, "งบ", "Budget"), money(b), source)}</span>
                     </div>
-                    <div class="mid">{money(spent_today)}</div>
-                    <span class="w100" inner_html=sketch::progress(spent_today / b.max(0.01), MINT, "today")></span>
+                    <div class="mid">{money(budget_spent)}</div>
+                    <span class="w100" inner_html=sketch::progress(budget_spent / b.max(0.01), MINT, "today")></span>
                     <p class:red=over class:green=!over class="small">{msg}</p>
+                    {other_line}
                 }.into_any()
             }
             None => view! {
                 <div class="label">{tr(l, "วันนี้ใช้ไป", "Spent today")}</div>
-                <div class="mid">{money(spent_today)}</div>
+                <div class="mid">{money(snap.spent_today)}</div>
                 <p class="muted small">{tr(l, "ตั้งงบหรือวันเป้าในตั้งค่า เพื่อดูงบวันนี้",
                     "Set a budget or goal in Settings")}</p>
             }.into_any(),

@@ -64,6 +64,112 @@ pub struct Discipline {
     /// การตั้งค่าผู้ช่วย AI Agent (ระดับความอัตโนมัติแบบ opt-in + การ์ดเตือนเชิงรุก)
     #[serde(default, skip_serializing_if = "AgentPrefs::is_default")]
     pub agent: AgentPrefs,
+    /// ขอบเขตหมวดของงบรายวัน (ค่าเริ่มต้น = ค่าอาหาร + เครื่องดื่ม + ขนม)
+    #[serde(default, skip_serializing_if = "DailyBudgetScope::is_default")]
+    pub daily_budget_scope: DailyBudgetScope,
+    /// การตั้งค่าบิลค่าน้ำ-ค่าไฟ (กันเงินสำรองในคำทำนายล่วงหน้าจากเดือนก่อน + วันที่จ่ายปกติ)
+    #[serde(default, skip_serializing_if = "UtilityPrefs::is_default")]
+    pub utilities: UtilityPrefs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum DailyBudgetScope {
+    #[default]
+    FoodDrinkSnack,
+    FoodOnly,
+    All,
+    Custom {
+        categories: Vec<String>,
+    },
+}
+
+impl DailyBudgetScope {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::FoodDrinkSnack)
+    }
+
+    pub fn is_all(&self) -> bool {
+        matches!(self, Self::All)
+    }
+
+    pub fn includes(&self, category: &str) -> bool {
+        match self {
+            Self::FoodDrinkSnack => matches!(category, "food" | "drink" | "snack"),
+            Self::FoodOnly => category == "food",
+            Self::All => true,
+            Self::Custom { categories } => categories.iter().any(|c| c == category),
+        }
+    }
+
+    pub fn selected_categories(&self) -> Vec<&'static str> {
+        crate::category::EXPENSE
+            .iter()
+            .map(|c| c.id)
+            .filter(|id| self.includes(id))
+            .collect()
+    }
+
+    pub fn from_categories(cats: Vec<String>) -> Self {
+        let mut clean: Vec<String> = cats
+            .into_iter()
+            .filter(|c| crate::category::find(Kind::Expense, c).is_some())
+            .collect();
+        clean.sort();
+        clean.dedup();
+        if clean.is_empty() || (clean.len() == 1 && clean[0] == "food") {
+            Self::FoodOnly
+        } else if clean.len() == 3
+            && clean[0] == "drink"
+            && clean[1] == "food"
+            && clean[2] == "snack"
+        {
+            Self::FoodDrinkSnack
+        } else if clean.len() == crate::category::EXPENSE.len() {
+            Self::All
+        } else {
+            Self::Custom { categories: clean }
+        }
+    }
+
+    pub fn summary_key(&self) -> String {
+        match self {
+            Self::FoodDrinkSnack => "food+drink+snack".into(),
+            Self::FoodOnly => "food".into(),
+            Self::All => "all".into(),
+            Self::Custom { categories } => categories.join(","),
+        }
+    }
+}
+
+pub fn effective_daily_scope(profile: &crate::Profile) -> DailyBudgetScope {
+    if profile.daily_budget.is_some() {
+        profile.discipline.daily_budget_scope.clone()
+    } else {
+        DailyBudgetScope::All
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UtilityPrefs {
+    #[serde(default = "default_true")]
+    pub reserve_in_forecast: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub electricity_day: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_day: Option<u32>,
+}
+
+impl Default for UtilityPrefs {
+    fn default() -> Self {
+        Self { reserve_in_forecast: true, electricity_day: None, water_day: None }
+    }
+}
+
+impl UtilityPrefs {
+    pub fn is_default(&self) -> bool {
+        self.reserve_in_forecast && self.electricity_day.is_none() && self.water_day.is_none()
+    }
 }
 
 /// ชั่วโมงที่เลือกให้แจ้งเตือนได้ (6 โมงเช้า – 5 ทุ่ม) — Worker ส่งทุกต้นชั่วโมงตามนี้
@@ -403,6 +509,22 @@ pub fn validate(d: &Discipline) -> Result<(), &'static str> {
     if d.cat_persona.as_deref().is_some_and(|p| !valid_cat_persona(p)) {
         return Err("invalid cat persona");
     }
+    if let DailyBudgetScope::Custom { categories } = &d.daily_budget_scope {
+        let mut seen = std::collections::HashSet::new();
+        if categories.is_empty()
+            || categories.len() > 20
+            || categories
+                .iter()
+                .any(|c| crate::category::find(Kind::Expense, c).is_none() || !seen.insert(c.as_str()))
+        {
+            return Err("invalid daily budget scope");
+        }
+    }
+    if d.utilities.electricity_day.is_some_and(|day| !(1..=31).contains(&day))
+        || d.utilities.water_day.is_some_and(|day| !(1..=31).contains(&day))
+    {
+        return Err("invalid utility bill day");
+    }
     Ok(())
 }
 
@@ -412,6 +534,17 @@ pub fn validate(d: &Discipline) -> Result<(), &'static str> {
 fn spent_by_day(txs: &[Tx]) -> HashMap<NaiveDate, f64> {
     let mut m: HashMap<NaiveDate, i64> = HashMap::new();
     for t in txs.iter().filter(|t| t.kind == Kind::Expense && !t.is_auto()) {
+        *m.entry(t.date).or_default() += crate::cash::satang(t.amount);
+    }
+    m.into_iter().map(|(d, c)| (d, crate::cash::baht(c))).collect()
+}
+
+fn spent_by_day_scope(txs: &[Tx], scope: &DailyBudgetScope) -> HashMap<NaiveDate, f64> {
+    let mut m: HashMap<NaiveDate, i64> = HashMap::new();
+    for t in txs
+        .iter()
+        .filter(|t| t.kind == Kind::Expense && !t.is_auto() && scope.includes(&t.category))
+    {
         *m.entry(t.date).or_default() += crate::cash::satang(t.amount);
     }
     m.into_iter().map(|(d, c)| (d, crate::cash::baht(c))).collect()
@@ -429,14 +562,26 @@ pub struct Streak {
 
 /// นับสตรีคจากวันแรกที่เริ่มจด ถึงวันนี้ — วันที่ใช้ ≤ `limit` ถือว่าผ่าน
 pub fn streak(txs: &[Tx], today: NaiveDate, limit: f64) -> Streak {
-    let by_day = spent_by_day(txs);
-    let Some(first) = by_day.keys().min().copied().filter(|f| *f <= today) else {
+    streak_in_scope(txs, today, limit, &DailyBudgetScope::All)
+}
+
+/// นับสตรีคโดยคิดยอดรายวันเฉพาะหมวดที่อยู่ใน `scope` (แต่วันงดใช้เงิน 30 วันยังนับเมื่อไม่ใช้เลยทุกหมวด)
+pub fn streak_in_scope(txs: &[Tx], today: NaiveDate, limit: f64, scope: &DailyBudgetScope) -> Streak {
+    let all_by_day = spent_by_day(txs);
+    let Some(first) = all_by_day.keys().min().copied().filter(|f| *f <= today) else {
         return Streak { current: 0, best: 0, no_spend_30: 0 };
+    };
+    let scoped;
+    let budget_by_day = if scope.is_all() {
+        &all_by_day
+    } else {
+        scoped = spent_by_day_scope(txs, scope);
+        &scoped
     };
     let (mut run, mut best) = (0u32, 0u32);
     let mut d = first;
     while d <= today {
-        if by_day.get(&d).copied().unwrap_or(0.0) <= limit + 0.005 {
+        if budget_by_day.get(&d).copied().unwrap_or(0.0) <= limit + 0.005 {
             run += 1;
             best = best.max(run);
         } else {
@@ -446,7 +591,7 @@ pub fn streak(txs: &[Tx], today: NaiveDate, limit: f64) -> Streak {
     }
     let from30 = (today - Duration::days(29)).max(first);
     let no_spend_30 = (0..=(today - from30).num_days())
-        .filter(|i| by_day.get(&(from30 + Duration::days(*i))).copied().unwrap_or(0.0) == 0.0)
+        .filter(|i| all_by_day.get(&(from30 + Duration::days(*i))).copied().unwrap_or(0.0) == 0.0)
         .count() as u32;
     Streak { current: run, best, no_spend_30 }
 }
@@ -571,19 +716,29 @@ pub struct Progress {
 }
 
 pub fn challenge_progress(c: &Challenge, txs: &[Tx], today: NaiveDate, daily_limit: f64) -> Progress {
+    challenge_progress_in_scope(c, txs, today, daily_limit, &DailyBudgetScope::All)
+}
+
+pub fn challenge_progress_in_scope(
+    c: &Challenge,
+    txs: &[Tx],
+    today: NaiveDate,
+    daily_limit: f64,
+    scope: &DailyBudgetScope,
+) -> Progress {
     let end = c.week + Duration::days(6);
     let last = today.min(end);
     let finished = today > end;
     let days_left = (end - today).num_days().max(0) + if finished { 0 } else { 1 };
-    let by_day = spent_by_day(txs);
+    let all_by_day = spent_by_day(txs);
     let days: Vec<NaiveDate> = (0..7).map(|i| c.week + Duration::days(i)).filter(|d| *d <= last).collect();
     // วันนี้ยังไม่จบ → ยังไม่นับเป็นวันงดใช้เงินจนกว่าจะผ่านไป (แต่ถ้าใช้ไปแล้วก็รู้ผลเลย)
     let complete_days: Vec<&NaiveDate> = days.iter().filter(|d| **d < today || finished).collect();
     match c.kind {
         ChallengeKind::NoSpendDays => {
-            let n = complete_days.iter().filter(|d| by_day.get(**d).copied().unwrap_or(0.0) == 0.0).count() as f64;
+            let n = complete_days.iter().filter(|d| all_by_day.get(**d).copied().unwrap_or(0.0) == 0.0).count() as f64;
             let today_in_week = today >= c.week && today <= end;
-            let today_spent = today_in_week && by_day.get(&today).copied().unwrap_or(0.0) > 0.0;
+            let today_spent = today_in_week && all_by_day.get(&today).copied().unwrap_or(0.0) > 0.0;
             let remaining_possible = (days_left.min(7) - i64::from(today_spent)).max(0) as f64;
             let won = if n >= c.target { Some(true) } else if n + remaining_possible < c.target { Some(false) } else { None };
             Progress { value: n, target: c.target, won, finished, days_left }
@@ -601,6 +756,13 @@ pub fn challenge_progress(c: &Challenge, txs: &[Tx], today: NaiveDate, daily_lim
             Progress { value: spent, target: cap, won, finished, days_left }
         }
         ChallengeKind::StayInBudget => {
+            let scoped;
+            let by_day = if scope.is_all() {
+                &all_by_day
+            } else {
+                scoped = spent_by_day_scope(txs, scope);
+                &scoped
+            };
             let bad = days.iter().any(|d| by_day.get(d).copied().unwrap_or(0.0) > daily_limit + 0.005);
             let good = days.iter().filter(|d| by_day.get(*d).copied().unwrap_or(0.0) <= daily_limit + 0.005).count() as f64;
             let won = if bad { Some(false) } else if finished { Some(true) } else { None };
@@ -847,5 +1009,61 @@ mod tests {
             ..Default::default()
         };
         assert!(validate(&bad_mem).is_err());
+    }
+
+    #[test]
+    fn daily_budget_scope_and_utility_prefs_work_and_validate() {
+        let legacy: Discipline = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.daily_budget_scope, DailyBudgetScope::FoodDrinkSnack);
+        assert!(legacy.utilities.reserve_in_forecast);
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("daily_budget_scope"));
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("utilities"));
+
+        let scope = DailyBudgetScope::FoodDrinkSnack;
+        assert!(scope.includes("food") && scope.includes("drink") && scope.includes("snack"));
+        assert!(!scope.includes("bills") && !scope.includes("shopping"));
+        assert_eq!(DailyBudgetScope::from_categories(vec!["snack".into(), "food".into(), "drink".into()]), DailyBudgetScope::FoodDrinkSnack);
+        assert_eq!(DailyBudgetScope::from_categories(vec!["food".into()]), DailyBudgetScope::FoodOnly);
+        assert_eq!(
+            DailyBudgetScope::from_categories(crate::category::EXPENSE.iter().map(|c| c.id.to_string()).collect()),
+            DailyBudgetScope::All
+        );
+
+        let t = d("2026-11-12");
+        let txs = vec![
+            exp("2026-11-10", 120.0, "food"),
+            exp("2026-11-11", 100.0, "food"),
+            exp("2026-11-11", 1200.0, "bills"),
+            exp("2026-11-12", 150.0, "food"),
+            exp("2026-11-12", 500.0, "shopping"),
+        ];
+        // Under All, day 11 and 12 exceed 200 -> current streak = 0
+        assert_eq!(streak(&txs, t, 200.0).current, 0);
+        // Under FoodDrinkSnack, food-only spending is <= 200 every day -> current streak = 3
+        let s = streak_in_scope(&txs, t, 200.0, &DailyBudgetScope::FoodDrinkSnack);
+        assert_eq!((s.current, s.best, s.no_spend_30), (3, 3, 0));
+
+        // StayInBudget challenge uses scope
+        let ch = Challenge { kind: ChallengeKind::StayInBudget, week: d("2026-11-09"), target: 7.0, category: None };
+        assert_eq!(challenge_progress_in_scope(&ch, &txs, t, 200.0, &DailyBudgetScope::FoodDrinkSnack).won, None);
+        assert_eq!(challenge_progress_in_scope(&ch, &txs, t, 200.0, &DailyBudgetScope::All).won, Some(false));
+
+        // Validation rejections
+        assert!(validate(&Discipline {
+            daily_budget_scope: DailyBudgetScope::Custom { categories: vec![] },
+            ..Default::default()
+        }).is_err());
+        assert!(validate(&Discipline {
+            daily_budget_scope: DailyBudgetScope::Custom { categories: vec!["food".into(), "food".into()] },
+            ..Default::default()
+        }).is_err());
+        assert!(validate(&Discipline {
+            daily_budget_scope: DailyBudgetScope::Custom { categories: vec!["rockets".into()] },
+            ..Default::default()
+        }).is_err());
+        assert!(validate(&Discipline {
+            utilities: UtilityPrefs { electricity_day: Some(32), ..Default::default() },
+            ..Default::default()
+        }).is_err());
     }
 }

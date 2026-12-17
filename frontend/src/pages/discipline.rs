@@ -142,6 +142,13 @@ pub fn DisciplinePage() -> impl IntoView {
                         </div>
                     </div>
                     <p class="hand mood-txt">{mood_txt}</p>
+                    {(!snap.daily_scope.is_all()).then(|| {
+                        let scope_txt = match l {
+                            Lang::Th => format!("นับเฉพาะ: {}", super::daily_scope_label(l, &snap.daily_scope)),
+                            Lang::En => format!("Tracking: {}", super::daily_scope_label(l, &snap.daily_scope)),
+                        };
+                        view! { <p class="small muted">{scope_txt}</p> }
+                    })}
                     <p class="small muted">{match l {
                         Lang::Th => format!("สถิติดีสุด {} วัน · งดใช้เงิน {} วันใน 30 วัน", s.best, s.no_spend_30),
                         Lang::En => format!("Best {} days · {} no-spend days in the last 30", s.best, s.no_spend_30),

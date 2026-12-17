@@ -27,6 +27,7 @@ use piggy_core::budget::{self, DailyAverage};
 use piggy_core::discipline::{self as dis, CategoryStatus, Challenge, Mood, Progress, Streak};
 use piggy_core::coach::{self, Effort, Plan as Advice, Rescue, Step};
 use piggy_core::plan::{self, Projection};
+use piggy_core::utilities::{self, UtilityKind, UtilityStatus};
 use piggy_core::{Kind, NewTx, Tx};
 
 pub fn cat_of(tx: &Tx) -> &'static Category {
@@ -226,7 +227,15 @@ pub struct Snapshot {
     pub today: NaiveDate,
     /// เงินในมือตอนนี้ (รวมผลของยืม/ให้ยืมแล้ว)
     pub balance: f64,
+    /// รายจ่ายที่จดเองทั้งหมดวันนี้ (ไม่นับรายจ่ายประจำอัตโนมัติ)
     pub spent_today: f64,
+    /// รายจ่ายวันนี้ที่ไม่รวมค่าน้ำ/ค่าไฟที่กันสำรองแยกไว้ใน Schedule แล้ว
+    pub spent_today_sched: f64,
+    /// รายจ่ายวันนี้ที่นับรวมในงบรายวัน (ตามขอบเขตที่ตั้งไว้ เช่น เฉพาะค่ากิน)
+    pub budget_spent_today: f64,
+    /// รายจ่ายวันนี้นอกขอบเขตงบรายวัน
+    pub other_spent_today: f64,
+    pub daily_scope: dis::DailyBudgetScope,
     pub avg: Option<DailyAverage>,
     pub projection: Projection,
     pub cash_projection: Projection,
@@ -274,7 +283,7 @@ impl Snapshot {
     }
 
     pub fn over_today(&self) -> bool {
-        self.today_budget.is_some_and(|b| self.spent_today > b + 0.005)
+        self.today_budget.is_some_and(|b| self.budget_spent_today > b + 0.005)
     }
     /// ควรเตือนไหม: ใช้เกินงบวันนี้ หรือแนวโน้มเงินจะหมดก่อนวันเป้าหมาย
     pub fn warn(&self) -> bool {
@@ -296,45 +305,94 @@ pub fn snapshot(st: AppState) -> Snapshot {
         let savings = dis::savings_total(&profile.discipline);
         // เงินในมือ = ยอดตั้งต้น + รับ − จ่าย + ผลของยืม/ให้ยืม − เงินที่แบ่งไปออม
         let balance = piggy_core::cash::balance_as_of(&profile, txs, &loans, savings, today);
+        let daily_scope = dis::effective_daily_scope(&profile);
         let spent_today = budget::spent_on(txs, today);
-        let avg = budget::daily_average(txs, today, budget::FORECAST_WINDOW_DAYS);
+        let budget_spent_today = budget::spent_on_scope(txs, today, &daily_scope);
+        let other_spent_today = piggy_core::cash::baht(
+            (piggy_core::cash::satang(spent_today) - piggy_core::cash::satang(budget_spent_today)).max(0),
+        );
+        let reserved = utilities::reserved_kinds(txs, &recs, &profile.discipline, today);
+        let spent_today_sched = budget::spent_on_excluding_utilities(txs, today, &reserved);
+        let avg = budget::daily_average_excluding_utilities(txs, today, budget::FORECAST_WINDOW_DAYS, &reserved);
         // ถ้าสมองเรียนรู้แล้ว ใช้คำทำนายของสมอง (รู้จังหวะรายวัน + นิสัยล่าสุด) แทนค่าเฉลี่ยคงที่
         let mind = st.mind.get();
         let (projection, cash_projection, forecast_has_inflows) = match &mind {
             Some(m) => (m.projection, m.cash_projection, m.has_future_inflows),
             None => {
-                let forecast = piggy_core::cash::Schedule::new(balance, today, today + chrono::Duration::days(365), txs, &recs, &loans, &profile.discipline.planned);
+                let horizon_end = today + chrono::Duration::days(365);
+                let planned_h = utilities::effective_planned(txs, &recs, &profile.discipline, today, horizon_end);
+                let forecast = piggy_core::cash::Schedule::new(balance, today, horizon_end, txs, &recs, &loans, &planned_h);
                 let pace = avg.map(|a| a.per_day);
                 let has_inflows = forecast.has_future_inflows();
-                let with_income = forecast.project(pace, spent_today);
-                let cash_only = if has_inflows { forecast.without_future_income().project(pace, spent_today) } else { with_income };
+                let with_income = forecast.project(pace, spent_today_sched);
+                let cash_only = if has_inflows {
+                    forecast.without_future_income().project(pace, spent_today_sched)
+                } else {
+                    with_income
+                };
                 (with_income, cash_only, has_inflows)
             }
         };
         // วันที่อยากให้เงินพอ: เป้าหมาย / วันก่อนเงินเข้า / สิ้นเดือน
         let target = plan::target_date(profile.goal_date, &recs, today);
-        let schedule = piggy_core::cash::Schedule::new(balance, today, target, txs, &recs, &loans, &profile.discipline.planned);
-        let goal_budget = profile.goal_date.filter(|g| *g >= today).map(|_| schedule.allowance(spent_today));
+        let planned_t = utilities::effective_planned(txs, &recs, &profile.discipline, today, target);
+        let schedule = piggy_core::cash::Schedule::new(balance, today, target, txs, &recs, &loans, &planned_t);
+        let goal_budget = profile.goal_date.filter(|g| *g >= today).map(|_| schedule.allowance(spent_today_sched));
         let goal_depends_on_income = schedule.has_future_inflows() && goal_budget.is_some_and(|p| {
-            p.per_day > 0.0 && schedule.clone().without_future_income().assess(p.per_day.floor(), spent_today).first_gap.is_some()
+            p.per_day > 0.0
+                && schedule
+                    .clone()
+                    .without_future_income()
+                    .assess(p.per_day.floor(), spent_today_sched)
+                    .first_gap
+                    .is_some()
         });
         // งบจากวันเป้าหมาย: หลายวันปัดลงเป็นบาทเต็ม (ปลอดภัยกว่า), วันสุดท้ายใช้ยอดจริงถึงสตางค์ให้ตรงกับแถวเป้าหมาย
-        let today_budget = profile.daily_budget.or_else(|| goal_budget.map(|p| if p.days <= 1 { p.per_day } else { p.per_day.floor() }));
+        let today_budget = profile
+            .daily_budget
+            .or_else(|| goal_budget.map(|p| if p.days <= 1 { p.per_day } else { p.per_day.floor() }));
         // โค้ชหมู: ถ้าแนวโน้มจะไม่พอ วางแผนเป็นขั้นๆ ว่าควรทำอะไร (ใช้จังหวะการใช้เงินจากสมองถ้ามี)
-        let owed_to_me: f64 = loans.iter().filter(|l| !l.settled && l.direction == piggy_core::LoanDir::Lend).map(|l| l.outstanding()).sum();
+        let owed_to_me: f64 = loans
+            .iter()
+            .filter(|l| !l.settled && l.direction == piggy_core::LoanDir::Lend)
+            .map(|l| l.outstanding())
+            .sum();
         // ลำดับขั้นของแผน: ลองแบบที่ผู้ใช้เคยทำได้จริงก่อน (ดู smart.rs)
         let order = crate::smart::coach_order(txs, today);
         let ctx = coach::Context { expected_per_day: mind.as_ref().map(|m| m.per_day), savings, owed_to_me, order };
-        let advice = coach::scheduled(txs, &schedule, spent_today, ctx);
-        let streak = today_budget.map(|b| dis::streak(txs, today, b));
-        let mood = dis::mood(spent_today, today_budget, advice.is_some(), streak.map(|s| s.current).unwrap_or(0));
+        let forecast_txs = utilities::txs_for_forecast(txs, &reserved, today);
+        let advice = coach::scheduled(&forecast_txs, &schedule, spent_today_sched, ctx);
+        let streak = today_budget.map(|b| dis::streak_in_scope(txs, today, b, &daily_scope));
+        let mood = dis::mood(budget_spent_today, today_budget, advice.is_some(), streak.map(|s| s.current).unwrap_or(0));
         let categories = dis::category_status(&profile.discipline.category_limits, txs, today);
         let challenge = profile.discipline.challenge.clone().map(|c| {
-            let p = dis::challenge_progress(&c, txs, today, today_budget.unwrap_or(f64::MAX));
+            let p = dis::challenge_progress_in_scope(&c, txs, today, today_budget.unwrap_or(f64::MAX), &daily_scope);
             (c, p)
         });
-        Snapshot { today, balance, spent_today, avg, projection, cash_projection, forecast_has_inflows, today_budget,
-            goal_budget, goal_depends_on_income, advice, savings, streak, mood, categories, challenge, mind, target }
+        Snapshot {
+            today,
+            balance,
+            spent_today,
+            spent_today_sched,
+            budget_spent_today,
+            other_spent_today,
+            daily_scope,
+            avg,
+            projection,
+            cash_projection,
+            forecast_has_inflows,
+            today_budget,
+            goal_budget,
+            goal_depends_on_income,
+            advice,
+            savings,
+            streak,
+            mood,
+            categories,
+            challenge,
+            mind,
+            target,
+        }
     })
 }
 
@@ -501,10 +559,15 @@ pub fn projection_line(l: Lang, p: Projection) -> String {
 /// ป๊อปอัปเตือนใช้เกินงบ (เด้งหลังจดรายจ่ายที่ทำให้เกิน)
 pub fn overspend_modal(st: AppState, l: Lang, advice: Option<Advice>) -> impl IntoView {
     let snap = snapshot(st);
-    let over = snap.today_budget.map(|b| snap.spent_today - b).filter(|v| *v > 0.0);
+    let over = snap.today_budget.map(|b| snap.budget_spent_today - b).filter(|v| *v > 0.0);
+    let scope_note = (!snap.daily_scope.is_all()).then(|| match l {
+        Lang::Th => format!("หมวด: {}", daily_scope_label(l, &snap.daily_scope)),
+        Lang::En => format!("Scope: {}", daily_scope_label(l, &snap.daily_scope)),
+    });
     view! {
         <span class="shake" inner_html=icons::svg("warn", 64, "#ffe59a")></span>
         <h3>{tr(l, "เกินงบแล้วนะ!", "Over budget!")}</h3>
+        {scope_note.map(|s| view! { <p class="small muted">{s}</p> })}
         {over.map(|o| view! { <p class="big-amt">{format!("+{}", i18n::money(o))}</p> })}
         <p class="muted">{projection_line(l, snap.projection)}</p>
         {advice.map(|a| view! { <div class="advice-box">{advice_view(st, l, &a)}</div> })}
@@ -529,6 +592,7 @@ pub fn payday_split(st: AppState, income: f64) -> Option<piggy_core::payday::Spl
     let recs = st.recurring.get_untracked();
     let loans = st.loans.get_untracked();
     let until = plan::target_date(None, &recs, today);
+    let planned_u = st.txs.with_untracked(|t| utilities::effective_planned(t, &recs, &profile.discipline, today, until));
     let mut bills: Vec<piggy_core::payday::Bill> = vec![];
     for r in recs.iter().filter(|r| r.active && r.kind == Kind::Expense) {
         let mut d = plan::next_pay_date(r, today);
@@ -537,11 +601,13 @@ pub fn payday_split(st: AppState, income: f64) -> Option<piggy_core::payday::Spl
             d = plan::next_pay_date(r, d);
         }
     }
-    for p in profile.discipline.planned.iter().filter(|p| p.date <= until) {
-        bills.push(piggy_core::payday::Bill { name: p.name.clone(), amount: p.amount, date: p.date.max(today) });
+    for p in &planned_u {
+        if p.date <= until {
+            bills.push(piggy_core::payday::Bill { name: p.name.clone(), amount: p.amount, date: p.date.max(today) });
+        }
     }
-    let schedule = st.txs.with_untracked(|t| piggy_core::cash::Schedule::new(snap.balance, today, until, t, &recs, &loans, &profile.discipline.planned));
-    Some(piggy_core::payday::plan(income, &schedule, bills, &profile.discipline.goals, snap.pace().map(|p| p.0), snap.spent_today))
+    let schedule = st.txs.with_untracked(|t| piggy_core::cash::Schedule::new(snap.balance, today, until, t, &recs, &loans, &planned_u));
+    Some(piggy_core::payday::plan(income, &schedule, bills, &profile.discipline.goals, snap.pace().map(|p| p.0), snap.spent_today_sched))
 }
 
 /// ป๊อปอัปวันเงินเข้า: แผนเดียว ยืนยันทีเดียว (หยอดเป้า + ตั้งงบต่อวัน)
@@ -781,6 +847,268 @@ pub fn category_alert_text(l: Lang, c: &CategoryStatus) -> String {
         (dis::Level::Over, Lang::En) => format!("{} is over this month's budget ({} / {})", cat_name(l, cat), i18n::money(c.spent), i18n::money(c.limit)),
         (_, Lang::Th) => format!("{} ใช้ไป {pct}% ของงบเดือนนี้แล้ว", cat_name(l, cat)),
         (_, Lang::En) => format!("{} has used {pct}% of this month's budget", cat_name(l, cat)),
+    }
+}
+
+pub fn daily_scope_label(l: Lang, scope: &dis::DailyBudgetScope) -> String {
+    match scope {
+        dis::DailyBudgetScope::FoodDrinkSnack => tr(l, "ค่ากิน-ดื่ม", "Food & drinks").into(),
+        dis::DailyBudgetScope::FoodOnly => tr(l, "ค่าอาหาร", "Food only").into(),
+        dis::DailyBudgetScope::All => tr(l, "ทุกหมวด", "All expenses").into(),
+        dis::DailyBudgetScope::Custom { categories } => {
+            let names: Vec<&'static str> = categories
+                .iter()
+                .map(|id| cat_name(l, category::find_or_other(Kind::Expense, id)))
+                .collect();
+            if names.len() <= 2 {
+                names.join("+")
+            } else {
+                match l {
+                    Lang::Th => format!("{} + อีก {} หมวด", names[0], names.len() - 1),
+                    Lang::En => format!("{} + {} more", names[0], names.len() - 1),
+                }
+            }
+        }
+    }
+}
+
+/// การ์ดจำค่าน้ำ-ค่าไฟ (เดือนนี้ vs เดือนที่แล้ว + ส่วนต่าง + จดไว + กันสำรองล่วงหน้าในคำทำนาย)
+#[component]
+pub fn UtilityBillsCard(#[prop(optional)] compact: bool) -> impl IntoView {
+    let st = use_app();
+    let elec_open = RwSignal::new(false);
+    let elec_amt = RwSignal::new(String::new());
+    let elec_date = RwSignal::new(i18n::today().format("%Y-%m-%d").to_string());
+    let elec_saving = RwSignal::new(false);
+
+    let water_open = RwSignal::new(false);
+    let water_amt = RwSignal::new(String::new());
+    let water_date = RwSignal::new(i18n::today().format("%Y-%m-%d").to_string());
+    let water_saving = RwSignal::new(false);
+
+    let submit_bill = move |kind: UtilityKind,
+                            open: RwSignal<bool>,
+                            amt_sig: RwSignal<String>,
+                            date_sig: RwSignal<String>,
+                            saving_sig: RwSignal<bool>| {
+        let l = st.lang.get_untracked();
+        let Some(a) = parse_money(&amt_sig.get_untracked()).filter(|v| *v > 0.0 && *v <= 10_000_000.0) else {
+            st.notify(tr(l, "ใส่จำนวนเงินก่อนนะ", "Please enter an amount"));
+            return;
+        };
+        let Ok(d) = NaiveDate::parse_from_str(&date_sig.get_untracked(), "%Y-%m-%d") else {
+            st.notify(tr(l, "วันที่ไม่ถูกต้อง", "Invalid date"));
+            return;
+        };
+        let tx = NewTx {
+            kind: Kind::Expense,
+            amount: a,
+            category: "bills".into(),
+            note: Some(kind.default_note_th().into()),
+            date: d,
+        };
+        saving_sig.set(true);
+        spawn_local(async move {
+            match api::add_tx_or_queue(st, &tx).await {
+                Ok((saved, queued)) => {
+                    st.txs.update(|v| {
+                        v.insert(0, saved);
+                        v.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
+                    });
+                    st.persist_cache();
+                    amt_sig.try_set(String::new());
+                    open.try_set(false);
+                    let l = st.lang.get_untracked();
+                    st.notify(if queued {
+                        tr(l, "เก็บไว้ในเครื่องแล้ว จะซิงก์เมื่อมีเน็ต", "Saved offline — will sync when online")
+                    } else {
+                        tr(l, "จดบิลแล้ว!", "Bill logged!")
+                    });
+                }
+                Err(e) => st.notify(e),
+            }
+            saving_sig.try_set(false);
+        });
+    };
+
+    let render_tile = move |l: Lang,
+                            u: UtilityStatus,
+                            open: RwSignal<bool>,
+                            amt_sig: RwSignal<String>,
+                            date_sig: RwSignal<String>,
+                            saving_sig: RwSignal<bool>| {
+        let is_elec = u.kind == UtilityKind::Electricity;
+        let title = if is_elec { tr(l, "ค่าไฟ", "Electricity") } else { tr(l, "ค่าน้ำ", "Water") };
+        let icon = if is_elec { "bolt" } else { "drop" };
+        let color = if is_elec { category::YELLOW } else { category::BLUE };
+
+        let badge = match &u.this_month {
+            Some(m) => view! {
+                <span class="chip ok">{match l {
+                    Lang::Th => format!("จ่ายแล้ว {}", i18n::date_short(l, m.latest_date)),
+                    Lang::En => format!("Paid {}", i18n::date_short(l, m.latest_date)),
+                }}</span>
+            }.into_any(),
+            None => view! {
+                <span class="chip">{tr(l, "ยังไม่จ่ายเดือนนี้", "Unpaid")}</span>
+            }.into_any(),
+        };
+
+        let cur_val = u.this_month.as_ref().map(|m| i18n::money(m.total)).unwrap_or_else(|| "—".into());
+        let (prev_lbl, prev_val, hint_amt) = if let Some(prev) = &u.last_month {
+            (tr(l, "เดือนที่แล้ว", "Last month").to_string(), i18n::money(prev.total), Some(prev.total))
+        } else if let Some(prior) = &u.latest_prior {
+            let lbl = match l {
+                Lang::Th => format!("ล่าสุด ({})", i18n::month_short(l, prior.month)),
+                Lang::En => format!("Latest ({})", i18n::month_short(l, prior.month)),
+            };
+            (lbl, i18n::money(prior.total), Some(prior.total))
+        } else {
+            (tr(l, "เดือนที่แล้ว", "Last month").to_string(), tr(l, "ยังไม่มีข้อมูล", "No history").into(), None)
+        };
+
+        let diff_view = u.diff.map(|d| {
+            let pct = u.diff_pct.map(|p| format!(" ({:+.0}%)", p)).unwrap_or_default();
+            if d > 0.005 {
+                let txt = match l {
+                    Lang::Th => format!("แพงขึ้น +{}{} เทียบเดือนก่อน", i18n::money(d), pct),
+                    Lang::En => format!("+{}{} vs last mo", i18n::money(d), pct),
+                };
+                view! { <div class="util-diff up">{txt}</div> }.into_any()
+            } else if d < -0.005 {
+                let txt = match l {
+                    Lang::Th => format!("ลดลง −{}{} เทียบเดือนก่อน", i18n::money(-d), pct),
+                    Lang::En => format!("−{}{} vs last mo", i18n::money(-d), pct),
+                };
+                view! { <div class="util-diff down">{txt}</div> }.into_any()
+            } else {
+                view! { <div class="util-diff same">{tr(l, "เท่าเดือนก่อน", "Same as last month")}</div> }.into_any()
+            }
+        });
+
+        let reserve_line = u.pending_reserve.map(|(due, amt)| {
+            let txt = match l {
+                Lang::Th => format!("กันสำรองในคำทำนาย {} (~{})", i18n::money(amt), i18n::date_short(l, due)),
+                Lang::En => format!("Reserved in forecast: {} (~{})", i18n::money(amt), i18n::date_short(l, due)),
+            };
+            view! { <p class="small muted util-res">{txt}</p> }
+        });
+
+        let hist_strip = (u.recent_months.len() >= 2).then(|| {
+            let chips = u.recent_months.iter().map(|m| {
+                view! {
+                    <span class="util-m">{format!("{} {}", i18n::month_short(l, m.month), i18n::money(m.total))}</span>
+                }
+            }).collect_view();
+            view! { <div class="util-hist">{chips}</div> }
+        });
+
+        let toggle_lbl = if u.this_month.is_some() {
+            tr(l, "+ จดเพิ่ม", "+ Log more")
+        } else {
+            tr(l, "จดยอดเดือนนี้", "Log this month")
+        };
+        let ph = hint_amt.map(fmt_money_input).unwrap_or_else(|| "0".into());
+        let kind = u.kind;
+
+        view! {
+            <div class="util-tile">
+                <div class="util-head">
+                    <span class="util-title">
+                        <span inner_html=icons::svg(icon, 26, color)></span>
+                        <b>{title}</b>
+                    </span>
+                    {badge}
+                </div>
+                <div class="util-nums">
+                    <div>
+                        <small>{tr(l, "เดือนนี้", "This month")}</small>
+                        <b class="mid">{cur_val}</b>
+                    </div>
+                    <div>
+                        <small>{prev_lbl}</small>
+                        <b>{prev_val}</b>
+                    </div>
+                </div>
+                {diff_view}
+                {reserve_line}
+                {hist_strip}
+                <button type="button" class="link util-add-btn" on:click=move |_| open.update(|v| *v = !*v)>
+                    {move || if open.get() { tr(st.lang.get(), "ปิด", "Close") } else { toggle_lbl }}
+                </button>
+                <Show when=move || open.get()>
+                    <div class="util-form">
+                        <div class="money-input">
+                            <span>"฿"</span>
+                            <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
+                                placeholder=ph.clone()
+                                prop:value=move || amt_sig.get()
+                                on:input=move |e| amt_sig.set(event_target_value(&e))/>
+                        </div>
+                        {hint_amt.map(|ha| {
+                            let val_str = fmt_money_input(ha);
+                            let txt = match l {
+                                Lang::Th => format!("ใช้ยอดเดิม {}", i18n::money(ha)),
+                                Lang::En => format!("Use {}", i18n::money(ha)),
+                            };
+                            view! {
+                                <button type="button" class="chip" on:click=move |_| amt_sig.set(val_str.clone())>{txt}</button>
+                            }
+                        })}
+                        <input type="date" prop:value=move || date_sig.get() on:input=move |e| date_sig.set(event_target_value(&e))/>
+                        <button type="button" class="btn primary small" disabled=move || saving_sig.get()
+                            on:click=move |_| submit_bill(kind, open, amt_sig, date_sig, saving_sig)>
+                            {move || if saving_sig.get() { tr(st.lang.get(), "กำลังบันทึก...", "Saving...") } else { tr(st.lang.get(), "บันทึก", "Save") }}
+                        </button>
+                    </div>
+                </Show>
+            </div>
+        }
+    };
+
+    view! {
+        <div class="card util-card pop" style="--i:0">
+            <div class="row between">
+                <h3 class="hand">{move || tr(st.lang.get(), "ค่าน้ำ · ค่าไฟ", "Water & Electricity")}</h3>
+                <span class="small muted">{move || tr(st.lang.get(), "เดือนนี้เทียบเดือนที่แล้ว", "This month vs last")}</span>
+            </div>
+            {move || {
+                let l = st.lang.get();
+                let today = st.today.get();
+                let profile = st.profile.get().unwrap_or_default();
+                let recs = st.recurring.get();
+                let ov = st.txs.with(|t| utilities::overview(t, &recs, &profile.discipline, today));
+                let total_res_c: i64 = [ov.electricity.pending_reserve, ov.water.pending_reserve]
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, a)| piggy_core::cash::satang(a))
+                    .sum();
+                let reserve_on = profile.discipline.utilities.reserve_in_forecast;
+                view! {
+                    <div class="util-grid">
+                        {render_tile(l, ov.electricity, elec_open, elec_amt, elec_date, elec_saving)}
+                        {render_tile(l, ov.water, water_open, water_amt, water_date, water_saving)}
+                    </div>
+                    {(!compact).then(|| view! {
+                        <label class="check util-toggle">
+                            <input type="checkbox" prop:checked=reserve_on on:change=move |e| {
+                                let v = event_target_checked(&e);
+                                st.update_discipline(|d| d.utilities.reserve_in_forecast = v);
+                            }/>
+                            <span>{tr(l, "กันเงินสำรองค่าน้ำค่าไฟล่วงหน้าในคำทำนาย (อิงยอดเดือนที่แล้ว)", "Reserve unpaid water/electricity bills in forecast (from last month)")}</span>
+                        </label>
+                    })}
+                    {(reserve_on && total_res_c > 0).then(|| {
+                        let tot = piggy_core::cash::baht(total_res_c);
+                        let msg = match l {
+                            Lang::Th => format!("กันสำรองค่าน้ำค่าไฟเดือนนี้ไว้แล้ว {} ในคำทำนาย", i18n::money(tot)),
+                            Lang::En => format!("{} reserved for unpaid utility bills in forecast", i18n::money(tot)),
+                        };
+                        view! { <p class="small muted">{msg}</p> }
+                    })}
+                }
+            }}
+        </div>
     }
 }
 

@@ -25,27 +25,31 @@ fn simulate_wish(st: AppState, amount: f64) -> Option<PurchaseImpact> {
     let c = st.clock.get_untracked();
     let clock = piggy_core::brain::Clock { today, minute: (c.minute / 30) * 30, tz_offset_min: c.tz_offset_min };
     st.txs.with(|t| {
+        let horizon_end = clock.today + chrono::Duration::days(365);
+        let planned = piggy_core::utilities::effective_planned(t, &recs, &p.discipline, clock.today, horizon_end);
+        let reserved = piggy_core::utilities::reserved_kinds(t, &recs, &p.discipline, clock.today);
+        let forecast_txs = piggy_core::utilities::txs_for_forecast(t, &reserved, clock.today);
         let w = World {
-            txs: t,
+            txs: &forecast_txs,
             clock,
             balance: snap.balance,
             recs: &recs,
             loans: &loans,
-            planned: &p.discipline.planned,
+            planned: &planned,
             about: &p.discipline.about,
             no_spend: &p.discipline.no_spend,
             horizon_days: 365,
         };
         brain::simulate_purchase(
             snap.balance,
-            snap.spent_today,
+            snap.spent_today_sched,
             amount,
             clock.today,
             snap.target,
-            t,
+            &forecast_txs,
             &recs,
             &loans,
-            &p.discipline.planned,
+            &planned,
             Some(w),
         )
     })

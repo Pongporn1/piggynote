@@ -140,7 +140,21 @@ pub async fn build(supa: &Supa, env: &Env, c: &Creds<'_>, uid: &str, today: Naiv
         .next()
         .unwrap_or_default();
     let recs: Vec<Recurring> = get(supa, c, &format!("recurring_incomes?select={REC_COLS}&user_id=eq.{uid}")).await.unwrap_or_default();
-    let Some(report) = brain::week_report(&txs, week_start, through, profile.daily_budget, &recs, &profile.discipline.no_spend, 420) else {
+    let scope = if profile.daily_budget.is_some() {
+        profile.discipline.daily_budget_scope.clone()
+    } else {
+        piggy_core::discipline::DailyBudgetScope::All
+    };
+    let Some(report) = brain::week_report_in_scope(
+        &txs,
+        week_start,
+        through,
+        profile.daily_budget,
+        &scope,
+        &recs,
+        &profile.discipline.no_spend,
+        420,
+    ) else {
         return Ok(None);
     };
     // 5) AI เล่าเป็นคำแนะนำ

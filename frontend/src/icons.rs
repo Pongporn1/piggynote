@@ -257,6 +257,16 @@ fn get(name: &str) -> Icon {
             lines: "M20 39 Q24 44 28 39 M24 4 L24 7 M41 10 L44 8 M7 10 L4 8",
             dots: &[],
         },
+        "bolt" => Icon {
+            shapes: &[("M27 5 L12 27 L23 27 L20 43 L36 21 L25 21 Z", None)],
+            lines: "",
+            dots: &[],
+        },
+        "drop" => Icon {
+            shapes: &[("M24 6 Q37 21 37 30 A13 13 0 1 1 11 30 Q11 21 24 6 Z", None)],
+            lines: "M18 30 Q18 36 24 38",
+            dots: &[],
+        },
         _ => get("cloud"),
     }
 }

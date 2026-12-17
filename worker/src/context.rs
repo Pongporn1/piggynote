@@ -83,7 +83,7 @@ pub async fn gather(supa: &Supa, token: &str) -> Result<Data> {
             5,
         ),
         supa.rest_paginated::<Value>(
-            "recurring_incomes?select=id,name,amount,day,category,kind,active&active=eq.true&order=id.asc",
+            "recurring_incomes?select=id,name,amount,day,category,kind,start_date,active,last_posted&active=eq.true&order=id.asc",
             token,
             2,
         ),
@@ -299,6 +299,12 @@ pub fn ledger_with_summary(d: &Data, today: NaiveDate, budget: usize) -> (String
         let mut bits = vec![];
         if let Some(v) = p.get("daily_budget").filter(|v| !v.is_null()) {
             bits.push(format!("daily_budget={}", money(num(v))));
+            let scope = p
+                .get("discipline")
+                .and_then(|d| serde_json::from_value::<piggy_core::discipline::Discipline>(d.clone()).ok())
+                .map(|d| d.daily_budget_scope)
+                .unwrap_or_default();
+            bits.push(format!("daily_budget_scope={}", scope.summary_key()));
         }
         if let Some(v) = p.get("goal_date").and_then(|v| v.as_str()) {
             bits.push(format!("money_must_last_until={v}"));
@@ -477,8 +483,21 @@ pub fn ledger_with_summary(d: &Data, today: NaiveDate, budget: usize) -> (String
             }
         }
     }
+    let core_txs_vec = core_txs(&d.txs);
+    let core_recs_vec = core_recs(&d.recurring, today);
+    let disc: piggy_core::discipline::Discipline = d
+        .profile
+        .get("discipline")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let util_ov = piggy_core::utilities::overview(&core_txs_vec, &core_recs_vec, &disc, today);
+    if util_ov.has_any() {
+        let block = format_utility_bills("UTILITY_BILLS", &util_ov);
+        out.push_str(&block);
+        summary.push_str(&block);
+    }
     let rec_names: Vec<String> = active_rec.iter().map(|r| text(r, "name")).filter(|n| !n.is_empty()).collect();
-    let alerts = piggy_core::alerts::scan(&core_txs(&d.txs), &rec_names, today);
+    let alerts = piggy_core::alerts::scan(&core_txs_vec, &rec_names, today);
     if !alerts.is_empty() {
         let mut block = String::from("ANOMALY_ALERTS:\n");
         for a in alerts.into_iter().take(5) {
@@ -747,6 +766,54 @@ pub fn slip_check(s: &Slip, txs: &[Tx], today: NaiveDate) -> Check {
     Check { found, text, slip: slip.clone(), kind }
 }
 
+/// แปลง JSON รายการประจำจาก Supabase ให้เป็น `piggy_core::Recurring` (เติม `start_date = today` ถ้าไม่มีในฟิลด์)
+pub fn core_recs(rows: &[Value], today: NaiveDate) -> Vec<piggy_core::Recurring> {
+    rows.iter()
+        .filter_map(|r| {
+            let mut obj = r.as_object()?.clone();
+            if !obj.contains_key("start_date") {
+                obj.insert("start_date".into(), Value::String(today.to_string()));
+            }
+            serde_json::from_value::<piggy_core::Recurring>(Value::Object(obj)).ok()
+        })
+        .collect()
+}
+
+fn format_utility_bills(header: &str, ov: &piggy_core::utilities::UtilityOverview) -> String {
+    let mut block = format!("{header} (THB, exact from transactions):\n");
+    for (label, st) in [("electricity", &ov.electricity), ("water", &ov.water)] {
+        let this_m = match &st.this_month {
+            Some(m) => format!("{} ({} entries, latest={})", money(m.total), m.count, m.latest_date),
+            None => "none".into(),
+        };
+        let last_m = match (&st.last_month, &st.latest_prior) {
+            (Some(m), _) => money(m.total),
+            (None, Some(p)) => format!("none (latest_prior={}-{:02} {})", p.year, p.month, money(p.total)),
+            (None, None) => "none".into(),
+        };
+        let diff_s = match st.diff {
+            Some(d) => {
+                let sign = if d > 0.005 { "+" } else { "" };
+                let pct = st.diff_pct.map(|p| format!(" ({:+.0}%)", p)).unwrap_or_default();
+                format!(" diff={sign}{}{pct}", money(d))
+            }
+            None => String::new(),
+        };
+        let reserve_s = st
+            .pending_reserve
+            .map(|(due, amt)| format!(" reserved_in_forecast={} (due~{})", money(amt), due))
+            .unwrap_or_default();
+        let hist: Vec<String> = st
+            .recent_months
+            .iter()
+            .map(|m| format!("{}-{:02}={}", m.year, m.month, money(m.total)))
+            .collect();
+        let hist_s = if hist.is_empty() { String::new() } else { format!(" ; history=[{}]", hist.join(", ")) };
+        block.push_str(&format!("- {label}: this_month={this_m}, last_month={last_m}{diff_s}{reserve_s}{hist_s}\n"));
+    }
+    block
+}
+
 /// สมุดบัญชีในรูปแบบของ core (ใช้คิดยอดตามช่วงเวลาด้วยฟังก์ชันเดียวกับแอป)
 pub fn core_txs(txs: &[Tx]) -> Vec<piggy_core::Tx> {
     txs.iter()
@@ -775,6 +842,15 @@ pub fn text_checks(question: &str, txs: &[Tx], recurring: &[Value], today: Naive
     let mut out = String::new();
     let mut dup = vec![];
     let span = piggy_core::lookup::parse(question, today);
+    if has(&["ค่าน้ำ", "ค่าไฟ", "ประปา", "ไฟฟ้า", "water", "electric", "utility", "บิลน้ำ", "บิลไฟ"]) {
+        let ov = piggy_core::utilities::overview(
+            &core_txs(txs),
+            &core_recs(recurring, today),
+            &piggy_core::discipline::Discipline::default(),
+            today,
+        );
+        out.push_str(&format_utility_bills("UTILITY_BILLS_CHECK", &ov));
+    }
     if let Some(span) = span {
         let r = piggy_core::lookup::report(&core_txs(txs), span, today);
         let tops: Vec<String> = r.top.iter().map(|(c, a)| format!("{c}={}", money(*a))).collect();
@@ -1072,5 +1148,30 @@ mod read_safety_tests {
         assert_eq!(bangkok_time("2026-11-16T12:05:00+07:00"), "12:05");
         assert_eq!(bangkok_time("2026-11-16T05:05:00.123456+00:00"), "12:05");
         assert_eq!(bangkok_time("2026-11-16T05:05:00"), "12:05");
+    }
+
+    #[test]
+    fn emits_utility_bills_and_daily_budget_scope_in_context_and_checks() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        let txs = vec![
+            Tx { id: "e1".into(), kind: "expense".into(), amount: 1180.0, category: "bills".into(), note: "ค่าไฟ".into(), date: NaiveDate::from_ymd_opt(2026, 11, 25).unwrap(), time: "12:00".into(), source_key: String::new() },
+            Tx { id: "e2".into(), kind: "expense".into(), amount: 1450.0, category: "bills".into(), note: "ค่าไฟ".into(), date: NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(), time: "12:00".into(), source_key: String::new() },
+            Tx { id: "w1".into(), kind: "expense".into(), amount: 180.0, category: "bills".into(), note: "ค่าน้ำ".into(), date: NaiveDate::from_ymd_opt(2026, 11, 25).unwrap(), time: "12:00".into(), source_key: String::new() },
+        ];
+        let profile = serde_json::json!({
+            "daily_budget": 200,
+            "discipline": { "daily_budget_scope": { "mode": "food_only" } }
+        });
+        let data = Data { txs: txs.clone(), recurring: vec![], loans: vec![], profile, brain: vec![] };
+        let (out, sum) = ledger_with_summary(&data, today, 8000);
+        assert!(out.contains("daily_budget=200 daily_budget_scope=food"), "{out}");
+        assert!(out.contains("UTILITY_BILLS"), "{out}");
+        assert!(out.contains("electricity: this_month=1450"), "{out}");
+        assert!(out.contains("last_month=1180 diff=+270"), "{out}");
+        assert!(out.contains("water: this_month=none, last_month=180 reserved_in_forecast=180"), "{out}");
+        assert!(sum.contains("UTILITY_BILLS"), "{sum}");
+
+        let (chk, _) = text_checks("เดือนนี้ค่าไฟเท่าไหร่ เทียบเดือนที่แล้ว", &txs, &[], today);
+        assert!(chk.contains("UTILITY_BILLS_CHECK") && chk.contains("diff=+270"), "{chk}");
     }
 }
