@@ -432,6 +432,24 @@ fn Dashboard() -> impl IntoView {
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Discipline)>
                     <span inner_html=icons::svg("flame", 34, "#ffb27a")></span><small>{tr(l, "วินัย", "Habits")}</small>
                 </button>
+                <button class="quick-btn quick-shop" on:click=move |_| st.tab.set(Tab::Shop)>
+                    <span class="quick-shop-ic" inner_html=if st.pack.get().is_pokemon() {
+                        crate::pack::pokeball_svg(28)
+                    } else {
+                        icons::svg("sparkle", 28, "#ffe59a")
+                    }></span>
+                    <span class="quick-shop-txt">
+                        <b>{tr(l, "ร้านค้า & คลังธีม", "Theme Shop & Inventory")}</b>
+                        <small>{if st.pack.get().is_pokemon() {
+                            tr(l, "กำลังใช้: Pokémon Storybook ⚡", "Active: Pokémon Storybook ⚡")
+                        } else if st.owns_pack(crate::pack::ThemePack::Pokemon) {
+                            tr(l, "มีธีมโปเกม่อนในคลังแล้ว · แตะเพื่อสลับ", "Pokémon theme owned · tap to switch")
+                        } else {
+                            tr(l, "ปลดล็อกธีมโปเกม่อนด้วยโค้ด 🔑", "Unlock Pokémon theme by code 🔑")
+                        }}</small>
+                    </span>
+                    <span class="quick-shop-go" aria-hidden="true">"›"</span>
+                </button>
             </div>
         };
         let rest = view! {

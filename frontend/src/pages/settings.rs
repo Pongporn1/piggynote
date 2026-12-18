@@ -401,6 +401,23 @@ pub fn SettingsPage() -> impl IntoView {
                     })
                     .collect_view()}
             </div>
+            <h3 class="hand theme-head">{move || tr(st.lang.get(), "ร้านค้า & คลังธีม", "Theme Shop & Inventory")}</h3>
+            <div class="settings-shop-row">
+                <div class="settings-shop-info">
+                    <b>{move || st.pack.get().name(st.lang.get())}</b>
+                    <small class="muted">{move || {
+                        let l = st.lang.get();
+                        if st.owns_pack(crate::pack::ThemePack::Pokemon) {
+                            tr(l, "มี 2 ธีมในคลัง (Classic & Pokémon) — สลับได้ตลอด", "2 themes owned (Classic & Pokémon) — switch anytime")
+                        } else {
+                            tr(l, "ธีมดั้งเดิม (ดีฟอลต์) · ปลดล็อกธีมโปเกม่อนด้วยโค้ดได้ในร้านค้า", "Classic (default) · Unlock Pokémon theme by code in Shop")
+                        }
+                    }}</small>
+                </div>
+                <button type="button" class="btn small primary" on:click=move |_| st.tab.set(crate::state::Tab::Shop)>
+                    {move || tr(st.lang.get(), "เปิดร้านค้า", "Open shop")}
+                </button>
+            </div>
         </div>
 
         <AboutCard/>

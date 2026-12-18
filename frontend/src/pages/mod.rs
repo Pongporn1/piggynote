@@ -11,6 +11,7 @@ pub mod recurring;
 pub mod savings;
 pub mod scan;
 pub mod settings;
+pub mod shop;
 pub mod stats;
 pub mod wishlist;
 

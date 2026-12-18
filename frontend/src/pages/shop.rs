@@ -1,0 +1,421 @@
+//! ร้านค้า & คลังธีม (Theme Shop & Inventory)
+//!
+//! - คลังธีมของฉัน: ธีม Classic (ดีฟอลต์ของแอป อยู่ถาวร) + ธีมที่ปลดล็อกแล้ว (สลับใช้งานได้ทันที)
+//! - ร้านค้าธีม: พรีวิว Pokémon Storybook Edition (3 ฉากสีเทียน + 10 คู่หู Official Artwork / Pixel GIF)
+//!   และช่องกรอกโค้ดปลดล็อก (ตรวจสอบฝั่งเซิร์ฟเวอร์เท่านั้น ไม่เก็บโค้ดในแอป)
+
+use crate::api;
+use crate::cast::{Buddy, Who, TEAM};
+use crate::i18n::{tr, Lang};
+use crate::icons;
+use crate::pack::{self, ThemePack};
+use crate::state::{use_app, Tab};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use piggy_core::discipline::THEME_CLASSIC;
+
+#[component]
+pub fn ShopPage() -> impl IntoView {
+    let st = use_app();
+    let code = RwSignal::new(String::new());
+    let redeeming = RwSignal::new(false);
+    let switching = RwSignal::new(false);
+    let feedback = RwSignal::new(None::<(bool, String)>);
+    let just_unlocked = RwSignal::new(false);
+    let preview_scene = RwSignal::new(0usize); // 0 = totodile, 1 = snorlax, 2 = psyduck
+    let preview_pixel = RwSignal::new(false);
+
+    // ดึงสิทธิ์คลังธีมล่าสุดจากเซิร์ฟเวอร์ (กรณีเพิ่งปลดล็อกอีกเครื่อง)
+    spawn_local(async move {
+        let gen = api::session_gen();
+        if let Ok(inv) = api::fetch_shop_inventory(st).await {
+            if api::session_gen() != gen || st.session.get_untracked().is_none() {
+                return;
+            }
+            let cur_prof = st.profile.get_untracked();
+            st.sync_pack_from_profile(&cur_prof, &inv.unlocked);
+            if !inv.active.is_empty() && st.owns_pack(ThemePack::from_id(&inv.active)) {
+                st.set_pack(ThemePack::from_id(&inv.active));
+            }
+        }
+    });
+
+    let equip = move |target: ThemePack| {
+        if switching.get_untracked() {
+            return;
+        }
+        let l = st.lang.get_untracked();
+        if !st.owns_pack(target) {
+            st.notify(tr(l, "กรอกโค้ดเพื่อปลดล็อกธีมนี้ก่อนนะ", "Redeem a code to unlock this theme first"));
+            return;
+        }
+        if st.pack.get_untracked() == target {
+            return;
+        }
+        let prev = st.pack.get_untracked();
+        // สลับหน้าตาให้เห็นทันที แล้วบันทึกขึ้นโปรไฟล์ (ซิงค์ข้ามเครื่อง)
+        st.set_pack(target);
+        switching.set(true);
+        let target_id = (target != ThemePack::Classic).then(|| target.id().to_string());
+        let gen = api::session_gen();
+        spawn_local(async move {
+            let l = st.lang.get_untracked();
+            let res = api::save_profile_merged(st, |p| {
+                p.discipline.active_theme = target_id.clone();
+            })
+            .await;
+            switching.try_set(false);
+            if api::session_gen() != gen || st.session.get_untracked().is_none() {
+                return;
+            }
+            match res {
+                Ok((_, saved)) => {
+                    st.profile.set(Some(saved));
+                    st.persist_cache();
+                    let msg = match (target, l) {
+                        (ThemePack::Pokemon, Lang::Th) => "สวมใส่ธีมโปเกม่อนแล้ว! ปิก้า⚡",
+                        (ThemePack::Pokemon, Lang::En) => "Pokémon Storybook theme equipped! ⚡",
+                        (ThemePack::Classic, Lang::Th) => "กลับมาใช้ธีมกระปุกจด คลาสสิกแล้ว 🐷",
+                        (ThemePack::Classic, Lang::En) => "Switched back to Classic PiggyNote 🐷",
+                    };
+                    st.notify(msg);
+                }
+                Err(e) => {
+                    // ออฟไลน์ยังสลับให้ลองดูได้ แต่ถ้าเซิร์ฟเวอร์ปฏิเสธสิทธิ์ให้ย้อนกลับ
+                    if e != "offline" {
+                        st.set_pack(prev);
+                        st.notify(e);
+                    } else {
+                        st.notify(tr(l, "เปลี่ยนธีมในเครื่องแล้ว (จะซิงค์เมื่อมีเน็ต)", "Switched locally (will sync when online)"));
+                    }
+                }
+            }
+        });
+    };
+
+    let on_redeem = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if redeeming.get_untracked() {
+            return;
+        }
+        let l = st.lang.get_untracked();
+        let raw = code.get_untracked();
+        let trimmed = raw.trim().to_string();
+        if trimmed.len() < 4 {
+            feedback.set(Some((false, tr(l, "กรุณากรอกโค้ดให้ครบอย่างน้อย 4 ตัวอักษร", "Please enter a code with at least 4 characters").into())));
+            return;
+        }
+        redeeming.set(true);
+        feedback.set(None);
+        let gen = api::session_gen();
+        spawn_local(async move {
+            let res = api::redeem_theme_code(st, &trimmed).await;
+            redeeming.try_set(false);
+            if api::session_gen() != gen || st.session.get_untracked().is_none() {
+                return;
+            }
+            let l = st.lang.get_untracked();
+            match res {
+                Ok(r) if r.ok => {
+                    let mut unlocked: Vec<String> = r
+                        .owned
+                        .into_iter()
+                        .filter(|t| t != THEME_CLASSIC)
+                        .collect();
+                    if let Some(tid) = r.theme_id.filter(|t| t != THEME_CLASSIC) {
+                        if !unlocked.iter().any(|x| x == &tid) {
+                            unlocked.push(tid);
+                        }
+                    }
+                    if let Some(p) = r.profile {
+                        st.profile.set(Some(p.clone()));
+                        st.persist_cache();
+                        st.sync_pack_from_profile(&Some(p), &unlocked);
+                    } else {
+                        let cur = st.profile.get_untracked();
+                        st.sync_pack_from_profile(&cur, &unlocked);
+                    }
+                    code.try_set(String::new());
+                    just_unlocked.try_set(true);
+                    let msg = if r.status == "already_owned" {
+                        tr(l, "บัญชีนี้มีธีมโปเกม่อนอยู่ในคลังแล้ว! กดสวมใส่ได้เลย", "You already own the Pokémon theme — equip it anytime!").to_string()
+                    } else {
+                        tr(l, "ปลดล็อกธีม Pokémon Storybook สำเร็จแล้ว! 🎉", "Pokémon Storybook theme unlocked! 🎉").to_string()
+                    };
+                    feedback.try_set(Some((true, msg.clone())));
+                    st.notify(msg);
+                }
+                Ok(r) => {
+                    let msg = match r.status.as_str() {
+                        "expired" => tr(l, "โค้ดนี้หมดอายุแล้ว", "This code has expired."),
+                        "exhausted" => tr(l, "โค้ดนี้ถูกใช้งานครบจำนวนสิทธิ์แล้ว", "This code has reached its redemption limit."),
+                        "rate_limited" => tr(l, "ลองกรอกโค้ดบ่อยเกินไป กรุณารอสักครู่แล้วลองใหม่", "Too many attempts — please wait a few minutes and try again."),
+                        "unavailable" => tr(l, "ระบบโค้ดยังไม่ได้เปิดใช้งานบนเซิร์ฟเวอร์", "Code redemption is not configured on the server yet."),
+                        _ => tr(l, "โค้ดไม่ถูกต้อง กรุณาตรวจสอบตัวอักษรแล้วลองใหม่", "Invalid code — please double-check and try again."),
+                    };
+                    feedback.try_set(Some((false, msg.into())));
+                }
+                Err(e) => {
+                    feedback.try_set(Some((false, e)));
+                }
+            }
+        });
+    };
+
+    let scenes = [
+        (
+            pack::SCENE_TOTODILE,
+            "🐊",
+            "ลำธารวานิโนโกะ",
+            "Totodile River",
+            "ขึ้นอัตโนมัติในวันสบายใจ / วันเงินเข้า",
+            "Shown on sunny & payday states",
+        ),
+        (
+            pack::SCENE_SNORLAX,
+            "🌿",
+            "ทุ่งหิ่งห้อยคาบิกอน",
+            "Snorlax Meadow",
+            "ขึ้นอัตโนมัติช่วงเย็น-กลางคืน / วันปกติ",
+            "Shown on calm twilight & night states",
+        ),
+        (
+            pack::SCENE_PSYDUCK,
+            "🌠",
+            "คืนดาวตกโกดัก",
+            "Psyduck Starfall",
+            "ขึ้นอัตโนมัติเมื่อเงินตึง / ฝนตก",
+            "Shown when budget is tight or stormy",
+        ),
+    ];
+
+    view! {
+        <div class="sub-head">
+            <button class="back" on:click=move |_| st.tab.set(Tab::Home) aria-label=move || tr(st.lang.get(), "กลับหน้าหลัก", "Back to home")>
+                <span inner_html=icons::svg("back", 24, "#fff")></span>
+            </button>
+            <h2 class="hand">{move || tr(st.lang.get(), "ร้านค้า & คลังธีม", "Theme Shop & Inventory")}</h2>
+        </div>
+
+        <Buddy who=Who::Pig say=(
+            "มาเลือกธีมเปลี่ยนบรรยากาศแอปกัน! ธีมดั้งเดิมยังเก็บไว้ในคลังให้เสมอ",
+            "Refresh your app's entire vibe! Classic PiggyNote always stays in your inventory."
+        )/>
+
+        // ── 1) คลังธีมของฉัน ──
+        <div class="card tape shop-inv pop" style="--i:0">
+            <div class="row between">
+                <h3 class="hand">{move || tr(st.lang.get(), "คลังธีมของฉัน", "My Inventory")}</h3>
+                <span class="chip ok">{move || {
+                    let count = 1 + usize::from(st.owns_pack(ThemePack::Pokemon));
+                    match st.lang.get() {
+                        Lang::Th => format!("มี {count} ธีม"),
+                        Lang::En => format!("{count} owned"),
+                    }
+                }}</span>
+            </div>
+            <p class="muted small">{move || tr(st.lang.get(),
+                "สลับธีมได้ตลอดเวลา ข้อมูลการเงินและฟีเจอร์ทุกอย่างยังอยู่ครบเหมือนเดิม",
+                "Switch anytime — all your financial data and features stay identical.")}</p>
+
+            <div class="inv-list">
+                // ธีมดั้งเดิม (ดีฟอลต์ของแอป อยู่ในคลังเสมอ)
+                {move || {
+                    let l = st.lang.get();
+                    let active = st.pack.get() == ThemePack::Classic;
+                    view! {
+                        <div class="inv-item" class:active=active>
+                            <div class="inv-thumb classic">
+                                <span inner_html=icons::svg("piggy", 44, "#ffc2d1")></span>
+                            </div>
+                            <div class="inv-info">
+                                <div class="inv-title">
+                                    <b>{ThemePack::Classic.name(l)}</b>
+                                    <span class="shop-tag default">{tr(l, "ดีฟอลต์", "Default")}</span>
+                                </div>
+                                <small class="muted">{ThemePack::Classic.tagline(l)}</small>
+                            </div>
+                            <button type="button" class="btn small" class:primary=!active
+                                disabled=move || active || switching.get()
+                                on:click=move |_| equip(ThemePack::Classic)>
+                                {if active { tr(l, "กำลังใช้ ✓", "Active ✓") } else { tr(l, "สวมใส่", "Equip") }}
+                            </button>
+                        </div>
+                    }
+                }}
+
+                // ธีมโปเกม่อน (แสดงในคลังเมื่อปลดล็อกแล้ว)
+                <Show when=move || st.owns_pack(ThemePack::Pokemon)>
+                    {move || {
+                        let l = st.lang.get();
+                        let active = st.pack.get() == ThemePack::Pokemon;
+                        view! {
+                            <div class="inv-item poke" class:active=active>
+                                <div class="inv-thumb poke">
+                                    <img class="poke-px" src=pack::poke_px_url(Who::Pig) alt="" width="44" height="44"/>
+                                </div>
+                                <div class="inv-info">
+                                    <div class="inv-title">
+                                        <b>{ThemePack::Pokemon.name(l)}</b>
+                                        <span class="shop-tag poke">{tr(l, "ปลดล็อกแล้ว", "Unlocked")}</span>
+                                    </div>
+                                    <small class="muted">{ThemePack::Pokemon.tagline(l)}</small>
+                                </div>
+                                <button type="button" class="btn small" class:primary=!active
+                                    disabled=move || active || switching.get()
+                                    on:click=move |_| equip(ThemePack::Pokemon)>
+                                    {if active { tr(l, "กำลังใช้ ✓", "Active ✓") } else { tr(l, "สวมใส่", "Equip") }}
+                                </button>
+                            </div>
+                        }
+                    }}
+                </Show>
+            </div>
+        </div>
+
+        // ── 2) ร้านค้าธีม (Featured Pack + กรอกโค้ดปลดล็อกเท่านั้น) ──
+        <div class="card shop-card pop" style="--i:1">
+            <div class="shop-banner-head">
+                <span class="shop-ball" inner_html=pack::pokeball_svg(34)></span>
+                <div class="shop-banner-title">
+                    <h3 class="hand">{move || tr(st.lang.get(), "Pokémon Storybook Edition", "Pokémon Storybook Edition")}</h3>
+                    <small class="muted">{move || tr(st.lang.get(), "ชุดเปลี่ยนโฉม UI/UX ทั้งแอป · สีเทียน & พิกเซล", "Full-app UI/UX Theme Pack · Storybook & Pixel")}</small>
+                </div>
+                {move || {
+                    let l = st.lang.get();
+                    if st.owns_pack(ThemePack::Pokemon) {
+                        view! { <span class="shop-pill owned">{tr(l, "ในคลัง ✓", "Owned ✓")}</span> }.into_any()
+                    } else {
+                        view! { <span class="shop-pill locked">{tr(l, "🔒 ใช้โค้ดเท่านั้น", "🔒 Code only")}</span> }.into_any()
+                    }
+                }}
+            </div>
+
+            // พรีวิวฉากหลังสีเทียนทั้ง 3 ฉาก
+            <div class="shop-showcase">
+                {move || {
+                    let idx = preview_scene.get().min(scenes.len() - 1);
+                    let l = st.lang.get();
+                    let (src, emoji, th, en, d_th, d_en) = scenes[idx];
+                    view! {
+                        <div class="shop-stage">
+                            <img class="shop-stage-img" src=src alt="" decoding="async"/>
+                            <div class="shop-stage-scrim"></div>
+                            <div class="shop-stage-buddy">
+                                <img class="shop-stage-art" src=pack::poke_art_url(match idx {
+                                    0 => Who::Turtle,
+                                    1 => Who::Sloth,
+                                    _ => Who::Raccoon,
+                                }) alt="" decoding="async"/>
+                            </div>
+                            <div class="shop-stage-cap">
+                                <b>{format!("{emoji} {}", tr(l, th, en))}</b>
+                                <small>{tr(l, d_th, d_en)}</small>
+                            </div>
+                        </div>
+                    }
+                }}
+                <div class="shop-scene-tabs" role="tablist">
+                    {scenes.into_iter().enumerate().map(|(i, (_, emoji, th, en, ..))| view! {
+                        <button type="button" class="chip" class:on=move || preview_scene.get() == i
+                            on:click=move |_| preview_scene.set(i)>
+                            {move || format!("{emoji} {}", tr(st.lang.get(), th, en))}
+                        </button>
+                    }).collect_view()}
+                </div>
+            </div>
+
+            // รายชื่อคู่หูโปเกม่อนทั้ง 10 ตัว (สลับดู Official Artwork vs Animated Pixel GIF ได้)
+            <div class="shop-roster-head">
+                <b class="hand">{move || tr(st.lang.get(), "ทีมคู่หู 10 โปเกม่อน", "10 Pokémon Companions")}</b>
+                <div class="seg shop-mode-seg">
+                    <button type="button" class:on=move || !preview_pixel.get() on:click=move |_| preview_pixel.set(false)>
+                        {move || tr(st.lang.get(), "Artwork", "Artwork")}
+                    </button>
+                    <button type="button" class:on=move || preview_pixel.get() on:click=move |_| preview_pixel.set(true)>
+                        {move || tr(st.lang.get(), "Pixel ขยับได้", "Pixel GIF")}
+                    </button>
+                </div>
+            </div>
+            <div class="shop-roster">
+                {TEAM.into_iter().map(|w| view! {
+                    <div class="shop-mon">
+                        <div class="shop-mon-pic">
+                            {move || if preview_pixel.get() {
+                                view! { <img class="poke-px" src=pack::poke_px_url(w) alt="" loading="lazy" decoding="async"/> }.into_any()
+                            } else {
+                                view! { <img class="poke-art" src=pack::poke_art_url(w) alt="" loading="lazy" decoding="async"/> }.into_any()
+                            }}
+                        </div>
+                        <small class="shop-dex">{pack::poke_dex(w)}</small>
+                        <b>{move || pack::poke_name(w, st.lang.get())}</b>
+                        <small class="muted">{move || pack::poke_role(w, st.lang.get())}</small>
+                    </div>
+                }).collect_view()}
+            </div>
+
+            // ไฮไลต์สิ่งที่จะเปลี่ยนในแอป
+            <ul class="shop-perks">
+                <li>{move || tr(st.lang.get(), "🎨 โทนสีโปเกม่อนทั้งโหมดสว่างและโหมดมืด (อุ่นสบายตา)", "🎨 Full Light & Dark Pokémon color palettes")}</li>
+                <li>{move || tr(st.lang.get(), "⚡ หน้าจอโหลด Pikachu + Pokéball และปุ่ม + Pokéball กลางแถบล่าง", "⚡ Pikachu Pokéball loading splash & Pokéball + nav button")}</li>
+                <li>{move || tr(st.lang.get(), "🖼️ ฉากการ์ดเงินเปลี่ยนตามสภาพอากาศ + พื้นหลังแชตพิเศษ 3 ฉาก", "🖼️ Dynamic 3-scene balance sky + 3 exclusive chat backgrounds")}</li>
+                <li>{move || tr(st.lang.get(), "🤖 ทีม AI แชตและตัวละครทั้ง 10 ตำแหน่งเปลี่ยนเป็นโปเกม่อนครบทีม", "🤖 All 10 buddies & AI chat cast transform into Pokémon")}</li>
+            </ul>
+
+            // กล่องกรอกโค้ดปลดล็อก (เฉพาะกรอกโค้ดเท่านั้น ไม่มีปุ่มซื้อ/ปุ่มฟรี)
+            <div class="shop-redeem-box">
+                <Show
+                    when=move || !st.owns_pack(ThemePack::Pokemon)
+                    fallback=move || view! {
+                        <div class="shop-owned-bar">
+                            <p class="small">{move || if just_unlocked.get() {
+                                tr(st.lang.get(), "🎉 ปลดล็อกเรียบร้อย! กดปุ่มด้านล่างเพื่อเปลี่ยนโฉมแอปได้เลย", "🎉 Unlocked! Tap below to transform your app now.")
+                            } else {
+                                tr(st.lang.get(), "คุณปลดล็อกธีมนี้แล้ว สลับใช้งานได้ตลอดจากคลังธีมด้านบน", "You already own this theme — switch anytime from your inventory.")
+                            }}</p>
+                            <Show when=move || st.pack.get() != ThemePack::Pokemon>
+                                <button type="button" class="btn primary big" disabled=move || switching.get()
+                                    on:click=move |_| equip(ThemePack::Pokemon)>
+                                    {move || tr(st.lang.get(), "⚡ สวมใส่ธีมโปเกม่อนเลย!", "⚡ Equip Pokémon Theme!")}
+                                </button>
+                            </Show>
+                        </div>
+                    }
+                >
+                    <label class="shop-redeem-label" for="redeem-code-input">
+                        {move || tr(st.lang.get(), "🔑 กรอกโค้ดเพื่อปลดล็อกธีมนี้", "🔑 Enter redeem code to unlock")}
+                    </label>
+                    <form class="shop-redeem-form" on:submit=on_redeem>
+                        <input
+                            id="redeem-code-input"
+                            type="text"
+                            maxlength="48"
+                            autocomplete="off"
+                            autocapitalize="characters"
+                            spellcheck="false"
+                            placeholder=move || tr(st.lang.get(), "เช่น POKE-XXXX-XXXX", "e.g. POKE-XXXX-XXXX")
+                            prop:value=move || code.get()
+                            on:input=move |ev| code.set(event_target_value(&ev))
+                        />
+                        <button type="submit" class="btn primary" disabled=move || redeeming.get() || code.with(|c| c.trim().is_empty())>
+                            {move || if redeeming.get() {
+                                tr(st.lang.get(), "กำลังตรวจ…", "Checking…")
+                            } else {
+                                tr(st.lang.get(), "ปลดล็อก", "Redeem")
+                            }}
+                        </button>
+                    </form>
+                    <p class="muted small shop-redeem-hint">
+                        {move || tr(st.lang.get(),
+                            "ธีมนี้ปลดล็อกได้ด้วยโค้ดเท่านั้น — หลังปลดล็อกจะผูกกับบัญชีคุณถาวรและใช้ได้ทุกเครื่อง",
+                            "Unlockable by code only — once redeemed, it's permanently linked to your account across devices.")}
+                    </p>
+                </Show>
+
+                {move || feedback.get().map(|(ok, msg)| view! {
+                    <p class=if ok { "shop-msg ok" } else { "shop-msg bad" } role="status">{msg}</p>
+                })}
+            </div>
+        </div>
+    }
+}

@@ -70,6 +70,12 @@ pub struct Discipline {
     /// การตั้งค่าบิลค่าน้ำ-ค่าไฟ (กันเงินสำรองในคำทำนายล่วงหน้าจากเดือนก่อน + วันที่จ่ายปกติ)
     #[serde(default, skip_serializing_if = "UtilityPrefs::is_default")]
     pub utilities: UtilityPrefs,
+    /// ธีม UI/UX ที่กำลังใช้อยู่ (None = "classic" ค่าเริ่มต้น, Some("pokemon") = ธีม Pokémon)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_theme: Option<String>,
+    /// รายการธีมที่ปลดล็อกแล้ว (ซิงค์จากเซิร์ฟเวอร์ — "classic" มีให้เสมอในคลัง)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlocked_themes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -178,9 +184,16 @@ pub const MAX_MONTHLY_BUDGET: f64 = 10_000_000.0;
 pub const MAX_BUDDY_NAME: usize = 24;
 const BUDDIES: [&str; 10] = ["pig", "cat", "owl", "shiba", "rabbit", "squirrel", "sloth", "fox", "turtle", "raccoon"];
 pub const CAT_PERSONAS: [&str; 6] = ["auto", "genz", "sweet", "savage", "pro", "cute"];
+pub const THEME_CLASSIC: &str = "classic";
+pub const THEME_POKEMON: &str = "pokemon";
+pub const KNOWN_THEMES: [&str; 2] = [THEME_CLASSIC, THEME_POKEMON];
 
 pub fn valid_cat_persona(p: &str) -> bool {
     CAT_PERSONAS.contains(&p)
+}
+
+pub fn valid_theme_pack(id: &str) -> bool {
+    KNOWN_THEMES.contains(&id)
 }
 
 pub fn month_start(date: NaiveDate) -> NaiveDate {
@@ -206,6 +219,19 @@ impl Discipline {
         self.no_spend.sort_unstable();
         let extra = self.no_spend.len().saturating_sub(120);
         self.no_spend.drain(..extra);
+    }
+
+    /// ธีม UI/UX ที่กำลังใช้อยู่ (fallback เป็น classic เสมอ)
+    pub fn active_theme_id(&self) -> &str {
+        self.active_theme
+            .as_deref()
+            .filter(|t| valid_theme_pack(t) && self.owns_theme(t))
+            .unwrap_or(THEME_CLASSIC)
+    }
+
+    /// ผู้ใช้มีธีมนี้ในคลังไหม ("classic" เป็นค่าเริ่มต้น มีให้ทุกคนเสมอ)
+    pub fn owns_theme(&self, id: &str) -> bool {
+        id == THEME_CLASSIC || self.unlocked_themes.iter().any(|t| t == id)
     }
 }
 
@@ -524,6 +550,19 @@ pub fn validate(d: &Discipline) -> Result<(), &'static str> {
         || d.utilities.water_day.is_some_and(|day| !(1..=31).contains(&day))
     {
         return Err("invalid utility bill day");
+    }
+    if d.active_theme.as_deref().is_some_and(|t| !valid_theme_pack(t)) {
+        return Err("invalid theme pack");
+    }
+    if d.unlocked_themes.len() > 32 {
+        return Err("too many items");
+    }
+    let mut seen_themes = std::collections::HashSet::new();
+    if d.unlocked_themes
+        .iter()
+        .any(|t| !valid_theme_pack(t) || !seen_themes.insert(t.as_str()))
+    {
+        return Err("invalid theme pack");
     }
     Ok(())
 }
@@ -1065,5 +1104,37 @@ mod tests {
             utilities: UtilityPrefs { electricity_day: Some(32), ..Default::default() },
             ..Default::default()
         }).is_err());
+    }
+
+    #[test]
+    fn theme_packs_validate_and_roundtrip() {
+        // Legacy JSON without theme fields defaults to classic (always owned)
+        let legacy: Discipline = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.active_theme_id(), THEME_CLASSIC);
+        assert!(legacy.owns_theme(THEME_CLASSIC));
+        assert!(!legacy.owns_theme(THEME_POKEMON));
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("active_theme"));
+        assert!(validate(&legacy).is_ok());
+
+        // Requesting pokemon without owning it falls back to classic
+        let unowned = Discipline { active_theme: Some(THEME_POKEMON.into()), ..Default::default() };
+        assert_eq!(unowned.active_theme_id(), THEME_CLASSIC);
+
+        // Owned pokemon theme activates cleanly and roundtrips
+        let owned = Discipline {
+            active_theme: Some(THEME_POKEMON.into()),
+            unlocked_themes: vec![THEME_POKEMON.into()],
+            ..Default::default()
+        };
+        assert!(validate(&owned).is_ok());
+        assert!(owned.owns_theme(THEME_POKEMON));
+        assert_eq!(owned.active_theme_id(), THEME_POKEMON);
+        let rt: Discipline = serde_json::from_str(&serde_json::to_string(&owned).unwrap()).unwrap();
+        assert_eq!(rt.active_theme_id(), THEME_POKEMON);
+
+        // Unknown / duplicate theme IDs are rejected
+        assert!(validate(&Discipline { active_theme: Some("digimon".into()), ..Default::default() }).is_err());
+        assert!(validate(&Discipline { unlocked_themes: vec!["digimon".into()], ..Default::default() }).is_err());
+        assert!(validate(&Discipline { unlocked_themes: vec![THEME_POKEMON.into(), THEME_POKEMON.into()], ..Default::default() }).is_err());
     }
 }

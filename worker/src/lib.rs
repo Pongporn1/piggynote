@@ -16,6 +16,7 @@ mod cron;
 mod push;
 mod receipt;
 mod rum;
+mod shop;
 mod supa;
 mod tools;
 mod usage;
@@ -251,11 +252,12 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             let p_path = format!("profiles?select={PROFILE_COLS}");
             let r_path = format!("recurring_incomes?select={REC_COLS}&order=day.asc");
             let l_path = format!("loans?select={LOAN_COLS}&order=settled.asc,due_date.asc.nullslast,date.desc");
-            let (p_res, t_res, r_res, l_res) = futures_util::try_join!(
+            let (p_res, t_res, r_res, l_res, theme_res) = futures_util::try_join!(
                 s.rest(Method::Get, &p_path, &token, None, None),
                 fetch_transactions_all(&s, &token, None),
                 s.rest(Method::Get, &r_path, &token, None, None),
                 s.rest(Method::Get, &l_path, &token, None, None),
+                s.rest(Method::Get, "theme_redemptions?select=theme_id", &token, None, None),
             )?;
             if p_res.0 != 200 {
                 return forward(p_res.0, p_res.1);
@@ -270,7 +272,22 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             if l_res.0 != 200 {
                 return forward(l_res.0, l_res.1);
             }
-            let profile: serde_json::Value = serde_json::from_str(&first_row(&p_res.1)?)?;
+            let mut profile: serde_json::Value = serde_json::from_str(&first_row(&p_res.1)?)?;
+            let owned_themes = if theme_res.0 == 200 {
+                let unlocked = shop::parse_redemptions(&theme_res.1);
+                shop::inject_owned_into_profile_json(&mut profile, &unlocked);
+                unlocked
+            } else {
+                profile
+                    .pointer("/discipline/unlocked_themes")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        shop::sanitize_unlocked(
+                            arr.iter().filter_map(|x| x.as_str().map(str::to_string)),
+                        )
+                    })
+                    .unwrap_or_default()
+            };
             let recurring: serde_json::Value = serde_json::from_str(&r_res.1)?;
             let loans: serde_json::Value = serde_json::from_str(&l_res.1)?;
             let now_ms = Date::now().as_millis() as i64;
@@ -283,6 +300,7 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
                     "recurring": recurring,
                     "loans": loans,
                     "added": added,
+                    "owned_themes": owned_themes,
                     "server_time": server_time,
                 })
                 .to_string(),
@@ -291,11 +309,22 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
         // ───── การตั้งค่า ─────
         .get_async("/api/profile", |req, ctx| async move {
             let (token, s) = auth!(req, ctx);
-            let (st, b) = s.rest(Method::Get, &format!("profiles?select={PROFILE_COLS}"), &token, None, None).await?;
-            if st != 200 {
-                return forward(st, b);
+            let p_path = format!("profiles?select={PROFILE_COLS}");
+            let (p_res, theme_res) = futures_util::try_join!(
+                s.rest(Method::Get, &p_path, &token, None, None),
+                s.rest(Method::Get, "theme_redemptions?select=theme_id", &token, None, None),
+            )?;
+            if p_res.0 != 200 {
+                return forward(p_res.0, p_res.1);
             }
-            json_response(200, first_row(&b)?)
+            let raw = first_row(&p_res.1)?;
+            if raw == "null" || theme_res.0 != 200 {
+                return json_response(200, raw);
+            }
+            let mut profile: serde_json::Value = serde_json::from_str(&raw)?;
+            let unlocked = shop::parse_redemptions(&theme_res.1);
+            shop::inject_owned_into_profile_json(&mut profile, &unlocked);
+            json_response(200, profile.to_string())
         })
         .put_async("/api/profile", |mut req, ctx| async move {
             let (token, s) = auth!(req, ctx);
@@ -310,6 +339,10 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             let mut profile = body!(req, Profile, 128 * 1024);
             if let Err(e) = model::validate_profile(&profile) {
                 return error(400, e);
+            }
+            // ยืนยันสิทธิ์ธีมกับฝั่งเซิร์ฟเวอร์ (กันปลอม unlocked_themes/active_theme จากฝั่ง client)
+            if let Err((st, b)) = shop::enforce_theme_ownership(&s, &token, &uid, &mut profile).await? {
+                return forward(st, b);
             }
             // ดึง updated_at ที่คาดหวังสำหรับ Optimistic Lock แล้วล้างออกจาก payload (ให้ trigger บน DB กำหนดเอง)
             let expected = if_match.or_else(|| profile.updated_at.take());
@@ -356,6 +389,9 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             }
             json_response(200, first_row(&b)?)
         })
+        // ───── ร้านค้าธีม & คลังธีม (ปลดล็อกด้วยโค้ดฝั่งเซิร์ฟเวอร์เท่านั้น) ─────
+        .get_async("/api/shop/inventory", shop::inventory)
+        .post_async("/api/shop/redeem", shop::redeem)
         // ───── รูปโปรไฟล์ (เก็บใน Cloudflare R2) ─────
         .get_async("/api/avatar", avatar::get)
         .post_async("/api/avatar", avatar::put)

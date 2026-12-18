@@ -407,6 +407,8 @@ pub async fn logout(st: AppState) {
     st.txs.set(Vec::new());
     st.recurring.set(Vec::new());
     st.loans.set(Vec::new());
+    st.owned_themes.set(Vec::new());
+    st.set_pack(crate::pack::ThemePack::Classic);
     if let Some(ep) = crate::bridge::push_disable().await {
         if let Some(ref s) = session {
             let body = serde_json::json!({ "endpoint": ep }).to_string();
@@ -1109,6 +1111,8 @@ struct BootstrapResponse {
     loans: Vec<Loan>,
     #[serde(default)]
     added: usize,
+    #[serde(default)]
+    owned_themes: Vec<String>,
 }
 
 async fn reload_inner(st: AppState) {
@@ -1133,7 +1137,7 @@ async fn reload_inner(st: AppState) {
                 .await;
                 match (p, t, r, l) {
                     (Ok(profile), Ok(txs), Ok(recurring), Ok(loans)) => {
-                        Ok(BootstrapResponse { profile, txs, recurring, loans, added })
+                        Ok(BootstrapResponse { profile, txs, recurring, loans, added, owned_themes: Vec::new() })
                     }
                     (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => Err(e),
                 }
@@ -1142,7 +1146,7 @@ async fn reload_inner(st: AppState) {
             Err(e) => Err(e),
         };
     match loaded {
-        Ok(BootstrapResponse { profile: p, txs: mut t, recurring: r, loans: l, added }) => {
+        Ok(BootstrapResponse { profile: p, txs: mut t, recurring: r, loans: l, added, owned_themes }) => {
             // ระหว่างรอ ผู้ใช้กดออกจากระบบ/สลับบัญชีไปแล้ว → ทิ้งผล (ไม่งั้นข้อมูลเก่าจะกลับมาเต็มจอ)
             if SESSION_GEN.with(std::cell::Cell::get) != gen || st.session.get_untracked().is_none() {
                 return;
@@ -1161,6 +1165,7 @@ async fn reload_inner(st: AppState) {
                     st.set_lang(server_lang);
                 }
             }
+            st.sync_pack_from_profile(&p, &owned_themes);
             st.profile.set(p);
             st.txs.set(t);
             st.recurring.set(r);
@@ -1297,6 +1302,47 @@ pub async fn ai_month(st: AppState, lang: &str, facts: &str) -> Result<String, S
     Ok(r.story)
 }
 
+// ───────────────────────── ร้านค้าธีม & คลังธีม ─────────────────────────
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ShopInventory {
+    #[serde(default)]
+    pub unlocked: Vec<String>,
+    #[serde(default)]
+    pub active: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RedeemResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub theme_id: Option<String>,
+    #[serde(default)]
+    pub owned: Vec<String>,
+    #[serde(default)]
+    pub profile: Option<Profile>,
+}
+
+/// ดึงรายการธีมที่บัญชีนี้ปลดล็อกแล้วจากเซิร์ฟเวอร์
+pub async fn fetch_shop_inventory(st: AppState) -> Result<ShopInventory, String> {
+    call(st, M::Get, "/api/shop/inventory", None).await
+}
+
+/// ส่งโค้ดปลดล็อกธีมไปตรวจสอบที่เซิร์ฟเวอร์ (ไม่เก็บโค้ดในฝั่ง client)
+pub async fn redeem_theme_code(st: AppState, code: &str) -> Result<RedeemResult, String> {
+    let body = serde_json::json!({ "code": code }).to_string();
+    let (status, text) = authed_raw(st, M::Post, "/api/shop/redeem", Some(body), &[]).await?;
+    if let Ok(res) = serde_json::from_str::<RedeemResult>(&text) {
+        if res.ok || !res.status.is_empty() {
+            return Ok(res);
+        }
+    }
+    Err(parse_api_error(status, &text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1377,6 +1423,7 @@ mod tests {
             "piggynote.coachlog",
             "piggynote.stories",
             "piggynote.auto_done",
+            crate::pack::PACK_KEY,
         ] {
             assert!(!is_ui_pref_key(sensitive), "must be cleared: {sensitive}");
         }

@@ -17,6 +17,7 @@ mod intro;
 mod lines;
 mod mascot;
 mod orb;
+mod pack;
 mod pages;
 mod proactive;
 mod scroll;

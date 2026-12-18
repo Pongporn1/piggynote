@@ -624,7 +624,12 @@ fn mention(st: AppState, text: &str) -> Option<Who> {
         let rest = &lower[at + 1..];
         for w in crate::cast::TEAM {
             let custom = w.custom_name(st);
-            for a in custom.as_deref().into_iter().chain([w.name(Lang::Th), w.name(Lang::En)]).chain(w.aliases().iter().copied()) {
+            for a in custom
+                .as_deref()
+                .into_iter()
+                .chain([w.name(Lang::Th), w.name(Lang::En)])
+                .chain(w.all_aliases().map(|s: &str| s))
+            {
                 let a = a.to_lowercase();
                 if rest.strip_prefix(&a).is_some_and(|tail| tail.is_empty() || tail.starts_with(|c: char| c.is_whitespace() || c.is_ascii_punctuation()))
                     && best.is_none_or(|(n, _)| a.len() > n) {
@@ -885,7 +890,7 @@ fn WorkRow() -> impl IntoView {
                 <div class=move || format!("chat-row work-row who-{}", who.get().key()) aria-live="polite">
                     <span class="chat-face work-face">{move || sticker(who.get(), l, 44)}</span>
                     <div class="chat-bubble work-bubble">
-                        <span class="chat-who work-who">{move || who.get().display_name(st, l)}<small>{move || who.get().role(l)}</small></span>
+                        <span class="chat-who work-who">{move || who.get().display_name(st, l)}<small>{move || who.get().display_role(st, l)}</small></span>
                         <div class="work-main">
                             <span class="work-orb" style=move || format!("--p:{:.2}", (secs.get() as f64 / 12.0).min(1.0)) inner_html=ORB_SVG></span>
                             <span class="work-text">{text}<i class="work-dots"><b></b><b></b><b></b></i></span>
@@ -1124,7 +1129,7 @@ fn Bubble(m: Msg) -> impl IntoView {
                 </span>
             })}
             <div class="chat-bubble">
-                {guest.then(|| view! { <span class="chat-who">{move || who.display_name(st, st.lang.get())}<small>{move || who.role(st.lang.get())}</small></span> })}
+                {guest.then(|| view! { <span class="chat-who">{move || who.display_name(st, st.lang.get())}<small>{move || who.display_role(st, st.lang.get())}</small></span> })}
                 {reaction.map(|(w, e)| view! {
                     <span class="chat-react" title=move || w.display_name(st, st.lang.get())>{move || sticker(w, st.lang.get(), 26)}<i>{e.clone()}</i></span>
                 })}
@@ -1756,12 +1761,13 @@ pub fn AskPiggy() -> impl IntoView {
                     let mut m = Msg::bot("cat", a.lines.join("\n"), local_mood.unwrap_or("thinking"));
                     (m.evidence, m.model) = (a.evidence, "local".into());
                     chat.push(m);
+                    let theme_id = st.pack.get_untracked().id();
                     // เรื่องซื้อของ → เปิด "สภากระปุก" ให้ทีมออกความเห็นต่อ (คำตัดสินยังเป็นของแอป ทีมแค่เสริม)
                     if is_purchase {
                         chat.work.set(Some(council_work(l)));
                         let body = serde_json::json!({
                             "question": text, "lang": lang, "facts": facts, "history": history,
-                            "today": today.to_string(), "council": verdict, "persona": persona,
+                            "today": today.to_string(), "council": verdict, "persona": persona, "theme": theme_id,
                         });
                         if let Ok(r) = api::chat(st, &body).await {
                             if alive() {
@@ -1776,8 +1782,9 @@ pub fn AskPiggy() -> impl IntoView {
                 chat.busy.try_set(false);
                 return;
             }
+            let theme_id = st.pack.get_untracked().id();
             let mut body = serde_json::json!({
-                "question": text, "lang": lang, "facts": facts, "history": history, "today": today.to_string(), "persona": persona,
+                "question": text, "lang": lang, "facts": facts, "history": history, "today": today.to_string(), "persona": persona, "theme": theme_id,
             });
             if has_photos {
                 body["images"] = serde_json::json!(images);
@@ -1884,7 +1891,20 @@ pub fn AskPiggy() -> impl IntoView {
     let touch_y = |ev: &leptos::ev::TouchEvent| ev.touches().get(0).map(|t| t.client_y() as f64);
     // เมนู ⋯ + พื้นหลังแชต (chatbg.rs จำไว้ในเครื่อง)
     let menu = RwSignal::new(false);
-    let bg = RwSignal::new(crate::chatbg::load());
+    let initial_bg = {
+        let saved = crate::chatbg::load();
+        if crate::chatbg::is_pokemon_bg(saved) && !st.owns_pack(crate::pack::ThemePack::Pokemon) {
+            "notebook"
+        } else {
+            saved
+        }
+    };
+    let bg = RwSignal::new(initial_bg);
+    Effect::new(move |_| {
+        if crate::chatbg::is_pokemon_bg(bg.get()) && !st.owns_pack(crate::pack::ThemePack::Pokemon) {
+            bg.set("notebook");
+        }
+    });
     let bg_open = RwSignal::new(false);
     let persona_open = RwSignal::new(false);
     let friends_open = RwSignal::new(false);
@@ -1924,7 +1944,11 @@ pub fn AskPiggy() -> impl IntoView {
         if chat.busy.get() {
             return (true, tr(l, "ทีมกำลังคิด…", "The team is thinking…").to_string());
         }
-        (false, tr(l, "ทีมกระปุกพร้อมช่วยค่ะ", "Your piggy team is here").to_string())
+        if st.pack.get().is_pokemon() {
+            (false, tr(l, "ทีมโปเกม่อนพร้อมช่วยค่ะ ⚡", "Your Pokémon team is here ⚡").to_string())
+        } else {
+            (false, tr(l, "ทีมกระปุกพร้อมช่วยค่ะ", "Your piggy team is here").to_string())
+        }
     });
     let nickname = StoredValue::new(st.profile.with_untracked(|p| p.as_ref().and_then(|p| p.nickname.clone()).map(|n| n.trim().to_string()).filter(|n| !n.is_empty())));
     // การ์ดคำถามแนะนำตอนยังไม่ได้คุย (4 ข้อแรก) + ไอคอน
@@ -2114,7 +2138,7 @@ pub fn AskPiggy() -> impl IntoView {
                 let l = st.lang.get();
                 let list: Vec<Who> = crate::cast::TEAM.into_iter().filter(|w| q.is_empty()
                     || w.display_name(st, l).to_lowercase().starts_with(&q)
-                    || w.aliases().iter().any(|a| a.to_lowercase().starts_with(&q))).collect();
+                    || w.all_aliases().any(|a| a.to_lowercase().starts_with(&q))).collect();
                 (!list.is_empty()).then(|| view! {
                     <div class="mention-pop" role="listbox" aria-label=tr(l, "เลือกตัวละคร", "Pick a character")>
                         {list.into_iter().map(|w| view! {
@@ -2129,7 +2153,7 @@ pub fn AskPiggy() -> impl IntoView {
                                 if let Some(field) = composer.get_untracked() { let _ = field.focus(); }
                             }>
                                 {sticker(w, l, 30)}
-                                <span><b>{w.display_name(st, l)}</b><small>{w.role(l)}</small></span>
+                                <span><b>{w.display_name(st, l)}</b><small>{w.display_role(st, l)}</small></span>
                             </button>
                         }).collect_view()}
                     </div>
@@ -2238,7 +2262,7 @@ fn FriendNames(open: RwSignal<bool>) -> impl IntoView {
             let lower = name.to_lowercase();
             if crate::cast::TEAM.into_iter().any(|w| w != who && (
                 w.custom_name(st).is_some_and(|name| name.to_lowercase() == lower)
-                    || [w.name(Lang::Th), w.name(Lang::En)].into_iter().chain(w.aliases().iter().copied()).any(|a| a.to_lowercase() == lower)
+                    || [w.name(Lang::Th), w.name(Lang::En)].into_iter().chain(w.all_aliases()).any(|a| a.to_lowercase() == lower)
             )) {
                 st.notify(tr(l, "ชื่อนี้มีเพื่อนใช้อยู่แล้ว", "A friend already uses that name"));
                 return;
@@ -2286,9 +2310,13 @@ fn FriendNames(open: RwSignal<bool>) -> impl IntoView {
                 save((!name.is_empty()).then_some(name));
             }>
                 <label>
-                    <span>{move || format!("{} · {}", tr(st.lang.get(), "ชื่อเพื่อน", "Friend name"), selected.get().role(st.lang.get()))}</span>
+                    <span>{move || format!("{} · {}", tr(st.lang.get(), "ชื่อเพื่อน", "Friend name"), selected.get().display_role(st, st.lang.get()))}</span>
                     <input type="text" maxlength=MAX_BUDDY_NAME inputmode="text" autocomplete="off"
-                        disabled=move || st.preferences_saving.get() placeholder=move || selected.get().name(st.lang.get())
+                        disabled=move || st.preferences_saving.get()
+                        placeholder=move || {
+                            let l = st.lang.get();
+                            if st.pack.get().is_pokemon() { crate::pack::poke_name(selected.get(), l) } else { selected.get().name(l) }
+                        }
                         prop:value=field_value on:input=move |e| draft.set(Some(event_target_value(&e)))/>
                 </label>
                 <button type="submit" class="btn primary" disabled=move || st.preferences_saving.get()>

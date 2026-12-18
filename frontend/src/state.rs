@@ -36,6 +36,7 @@ pub enum Tab {
     Discipline,
     Savings,
     Wishlist,
+    Shop,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +70,10 @@ pub struct AppState {
     /// ซ่อนตัวเลขเงิน (จำไว้ในเครื่องนี้)
     pub hide: RwSignal<bool>,
     pub theme: RwSignal<Theme>,
+    /// แพ็กธีม UI/UX ที่กำลังสวมใส่อยู่ (Classic ดีฟอลต์ หรือ Pokémon ที่ปลดล็อกด้วยโค้ด)
+    pub pack: RwSignal<crate::pack::ThemePack>,
+    /// รายการธีมพรีเมียมที่บัญชีนี้ปลดล็อกแล้ว (ซิงค์จากเซิร์ฟเวอร์ — Classic มีในคลังเสมอ)
+    pub owned_themes: RwSignal<Vec<String>>,
     /// ท้องฟ้าหลังการ์ดเงินคงเหลือ เปิดอยู่ไหม (จำไว้ในเครื่องนี้ ค่าเริ่มต้น = เปิด)
     pub sky: RwSignal<bool>,
     /// ชุดตัวอักษร (key ใน fonts::SETS)
@@ -194,10 +199,58 @@ impl AppState {
                 Ok("light") => Theme::Light,
                 _ => Theme::Auto,
             }),
+            pack: RwSignal::new(crate::pack::ThemePack::load_local()),
+            owned_themes: RwSignal::new(Vec::new()),
             sky: RwSignal::new(LocalStorage::get::<bool>(SKY_KEY).unwrap_or(true)),
             font: RwSignal::new(crate::fonts::saved()),
             font_en: RwSignal::new(crate::fonts::saved_en()),
         }
+    }
+
+    /// เปลี่ยนแพ็กธีม UI/UX ที่กำลังใช้อยู่ (อัปเดต data-pack บน <html> + จำไว้ในเครื่องสำหรับหน้าโหลด)
+    pub fn set_pack(&self, pack: crate::pack::ThemePack) {
+        pack.apply_dom();
+        self.pack.set(pack);
+    }
+
+    /// ตรวจว่าบัญชีนี้มีแพ็กธีมนี้ในคลังไหม (Classic มีให้เสมอเป็นค่าเริ่มต้น)
+    pub fn owns_pack(&self, pack: crate::pack::ThemePack) -> bool {
+        if pack == crate::pack::ThemePack::Classic {
+            return true;
+        }
+        let id = pack.id();
+        self.owned_themes.with(|v| v.iter().any(|t| t == id))
+            || self
+                .profile
+                .with(|p| p.as_ref().is_some_and(|p| p.discipline.owns_theme(id)))
+    }
+
+    /// ซิงค์สิทธิ์และธีมที่กำลังใส่จากโปรไฟล์ + รายการธีมที่เซิร์ฟเวอร์ยืนยัน
+    pub fn sync_pack_from_profile(&self, profile: &Option<Profile>, server_owned: &[String]) {
+        let mut owned: Vec<String> = server_owned
+            .iter()
+            .filter(|t| *t != piggy_core::discipline::THEME_CLASSIC && piggy_core::discipline::valid_theme_pack(t))
+            .cloned()
+            .collect();
+        if let Some(p) = profile {
+            for t in &p.discipline.unlocked_themes {
+                if t != piggy_core::discipline::THEME_CLASSIC
+                    && piggy_core::discipline::valid_theme_pack(t)
+                    && !owned.iter().any(|x| x == t)
+                {
+                    owned.push(t.clone());
+                }
+            }
+        }
+        owned.sort();
+        owned.dedup();
+        self.owned_themes.set(owned.clone());
+        let active_id = profile
+            .as_ref()
+            .and_then(|p| p.discipline.active_theme.as_deref())
+            .filter(|t| *t == piggy_core::discipline::THEME_CLASSIC || owned.iter().any(|x| x == t))
+            .unwrap_or(piggy_core::discipline::THEME_CLASSIC);
+        self.set_pack(crate::pack::ThemePack::from_id(active_id));
     }
 
     /// เปิด/ปิดท้องฟ้าหลังการ์ดเงินคงเหลือ (จำไว้ในเครื่องนี้)

@@ -107,7 +107,35 @@ impl Who {
         st.profile.try_with(|p| p.as_ref().and_then(|p| p.discipline.buddy_names.get(self.key()).cloned())).flatten()
     }
     pub fn display_name(self, st: crate::state::AppState, l: Lang) -> String {
-        self.custom_name(st).unwrap_or_else(|| self.name(l).into())
+        if let Some(custom) = self.custom_name(st) {
+            return custom;
+        }
+        if st.pack.try_get().is_some_and(|p| p.is_pokemon()) {
+            crate::pack::poke_name(self, l).into()
+        } else {
+            self.name(l).into()
+        }
+    }
+    pub fn display_role(self, st: crate::state::AppState, l: Lang) -> &'static str {
+        if st.pack.try_get().is_some_and(|p| p.is_pokemon()) {
+            crate::pack::poke_role(self, l)
+        } else {
+            self.role(l)
+        }
+    }
+    pub fn display_line(self, st: crate::state::AppState, l: Lang) -> &'static str {
+        if st.pack.try_get().is_some_and(|p| p.is_pokemon()) {
+            crate::pack::poke_line(self, l)
+        } else {
+            self.line(l)
+        }
+    }
+    /// รวมชื่อเรียก @ ทั้งชุดคลาสสิกและชุดโปเกม่อน
+    pub fn all_aliases(self) -> impl Iterator<Item = &'static str> {
+        self.aliases()
+            .iter()
+            .copied()
+            .chain(crate::pack::poke_aliases(self).iter().copied())
     }
     pub fn role(self, l: Lang) -> &'static str {
         match self {
@@ -150,9 +178,31 @@ pub fn sticker(who: Who, l: Lang, size: u32) -> impl IntoView {
 }
 
 /// ตัวละครใส่สกิน/อารมณ์ที่กำหนดเอง — คลาส vit-* บอก CSS ให้เล่นท่าทางทั้งตัวตามพลังชีวิต
+/// โหมดธีม Pokémon (Hybrid): size <= 56px ใช้ Pixel GIF เคลื่อนไหว · size > 56px ใช้ Official Artwork คมชัด
 pub fn dressed(who: Who, l: Lang, size: u32, skin: Option<crate::skin::Skin>, vital: Option<crate::vital::Vital>) -> impl IntoView {
-    let cls = format!("buddy-pic vit-{}", vital.map(|v| v.id()).unwrap_or("fine"));
-    view! { <span class=cls style=format!("--bd:{size}px") inner_html=who.svg(l, skin, vital)></span> }
+    let pack_sig = use_context::<crate::state::AppState>().map(|s| s.pack);
+    move || {
+        let is_poke = pack_sig.and_then(|p| p.try_get()).is_some_and(|p| p.is_pokemon());
+        if is_poke {
+            let use_px = size <= 56;
+            let src = if use_px { crate::pack::poke_px_url(who) } else { crate::pack::poke_art_url(who) };
+            let cls = format!(
+                "buddy-pic poke-buddy {} skin-{} vit-{}",
+                if use_px { "is-px" } else { "is-art" },
+                skin.map(|s| s.id()).unwrap_or("none"),
+                vital.map(|v| v.id()).unwrap_or("fine")
+            );
+            view! {
+                <span class=cls style=format!("--bd:{size}px")>
+                    <img class="poke-sprite" src=src alt="" decoding="async"/>
+                </span>
+            }
+            .into_any()
+        } else {
+            let cls = format!("buddy-pic vit-{}", vital.map(|v| v.id()).unwrap_or("fine"));
+            view! { <span class=cls style=format!("--bd:{size}px") inner_html=who.svg(l, skin, vital)></span> }.into_any()
+        }
+    }
 }
 
 /// ตัวละครประจำหน้า: ยืนคู่กับกรอบคำพูด (ชื่อ · หน้าที่ + คำพูด)
@@ -165,7 +215,7 @@ pub fn Buddy(who: Who, #[prop(optional)] say: Option<(&'static str, &'static str
             {move || sticker(who, st.lang.get(), 100)}
             <div class="buddy-bubble">
                 <b>{move || who.display_name(st, st.lang.get())}</b>
-                <small class="muted">{move || format!(" · {}", who.role(st.lang.get()))}</small>
+                <small class="muted">{move || format!(" · {}", who.display_role(st, st.lang.get()))}</small>
                 <p>{move || {
                     let l = st.lang.get();
                     // ลำดับ: คำพูดประจำวันจาก AI (แต่งใหม่ทุกวัน และรู้อยู่แล้วว่าแรงทีมเหลือเท่าไหร่)
@@ -174,7 +224,7 @@ pub fn Buddy(who: Who, #[prop(optional)] say: Option<(&'static str, &'static str
                     let plea = move || use_context::<crate::vital::Current>().and_then(|c| c.0.try_get()).and_then(|v| v.plea(l, who)).map(String::from);
                     crate::lines::today(who, l)
                         .or_else(plea)
-                        .unwrap_or_else(|| say.map(|(th, en)| tr(l, th, en)).unwrap_or_else(|| who.line(l)).to_string())
+                        .unwrap_or_else(|| say.map(|(th, en)| tr(l, th, en)).unwrap_or_else(|| who.display_line(st, l)).to_string())
                 }}</p>
             </div>
         </div>
@@ -196,8 +246,8 @@ pub fn TeamCard() -> impl IntoView {
                     TEAM.iter().map(|w| view! {
                         <div class="team-member">
                             {sticker(*w, l, 86)}
-                            <b>{w.name(l)}</b>
-                            <small class="muted">{w.role(l)}</small>
+                            <b>{w.display_name(st, l)}</b>
+                            <small class="muted">{w.display_role(st, l)}</small>
                         </div>
                     }).collect_view()
                 }}

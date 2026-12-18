@@ -123,19 +123,35 @@ pub fn Sky() -> impl IntoView {
     let st = use_app();
     let skin = use_context::<crate::skin::Current>();
     let tod = Memo::new(move |_| time_of(st.clock.get().minute));
-    let class = Memo::new(move |_| {
-        let w = skin.map(|s| weather(s.0.get())).unwrap_or("clear");
-        format!("bal-sky w-{w} t-{}", tod.get())
-    });
+    let weather_sig = Memo::new(move |_| skin.map(|s| weather(s.0.get())).unwrap_or("clear"));
+    let class = Memo::new(move |_| format!("bal-sky w-{} t-{}", weather_sig.get(), tod.get()));
     thread_local! { static SCENE: String = scene(); }
     let svg = SCENE.with(|s| s.clone());
     view! {
-        <div class=move || class.get() aria-hidden="true">
-            <span class="sky-stars"></span>
-            <span class="sky-orb"></span>
-            <span class="sky-flash"></span>
-            <span class="sky-art" inner_html=svg></span>
-        </div>
+        {move || if st.pack.get().is_pokemon() {
+            let w = weather_sig.get();
+            let t = tod.get();
+            let (scene_id, src) = crate::pack::poke_scene_for(w, t);
+            view! {
+                <div class=format!("bal-sky poke-sky poke-scene-{scene_id} w-{w} t-{t}") aria-hidden="true">
+                    <img class="poke-sky-img" src=src alt="" decoding="async"/>
+                    <span class="poke-sky-scrim"></span>
+                    <span class="sky-stars"></span>
+                </div>
+            }
+            .into_any()
+        } else {
+            let svg = svg.clone();
+            view! {
+                <div class=move || class.get() aria-hidden="true">
+                    <span class="sky-stars"></span>
+                    <span class="sky-orb"></span>
+                    <span class="sky-flash"></span>
+                    <span class="sky-art" inner_html=svg></span>
+                </div>
+            }
+            .into_any()
+        }}
     }
 }
 

@@ -5,8 +5,8 @@ use crate::i18n::{tr, Lang};
 use crate::icons;
 use crate::pages::{
     self, add::AddPage, discipline::DisciplinePage, history::HistoryPage, home::HomePage, loans::LoansPage,
-    recurring::RecurringPage, savings::SavingsPage, scan::ScanPage, settings::SettingsPage, stats::StatsPage,
-    wishlist::WishlistPage,
+    recurring::RecurringPage, savings::SavingsPage, scan::ScanPage, settings::SettingsPage, shop::ShopPage,
+    stats::StatsPage, wishlist::WishlistPage,
 };
 use crate::state::{use_app, AppState, Modal, Phase, Tab};
 use leptos::prelude::*;
@@ -44,6 +44,7 @@ pub fn App() -> impl IntoView {
                 let new_sub = piggy_core::jwt::claims(&s.access_token).map(|c| c.sub);
                 if prev_sub != new_sub {
                     api::clear_local();
+                    st.set_pack(crate::pack::ThemePack::Classic);
                 }
                 api::save_session(&s);
                 Some(s)
@@ -51,6 +52,7 @@ pub fn App() -> impl IntoView {
             None => api::load_session(),
         };
         let Some(session) = session else {
+            st.set_pack(crate::pack::ThemePack::Classic);
             st.phase.set(Phase::LoggedOut);
             return;
         };
@@ -58,6 +60,7 @@ pub fn App() -> impl IntoView {
 
         // แสดงข้อมูลเก่าในเครื่องก่อน (เปิดแอปแล้วเห็นทันที) แล้วค่อยดึงของใหม่
         if let Some(c) = api::load_cache() {
+            st.sync_pack_from_profile(&c.profile, &[]);
             st.profile.set(c.profile);
             st.txs.set(c.txs);
             st.recurring.set(c.recurring);
@@ -124,8 +127,22 @@ fn Loading() -> impl IntoView {
     let st = use_app();
     view! {
         <div class="center-screen">
-            <span class="wiggle" inner_html=icons::svg("piggy", 96, "#ffc2d1")></span>
-            <p class="hand">{move || tr(st.lang.get(), "กำลังเปิดกระปุก...", "Opening your piggy bank...")}</p>
+            {move || if st.pack.get().is_pokemon() {
+                view! {
+                    <span class="poke-loader">
+                        <span class="poke-loader-ball" aria-hidden="true"></span>
+                        <img class="poke-loader-img" src=crate::pack::poke_px_url(crate::cast::Who::Pig) alt="" width="76" height="76"/>
+                    </span>
+                    <p class="hand">{move || tr(st.lang.get(), "กำลังเปิด PokéWallet...", "Opening your PokéWallet...")}</p>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <span class="wiggle" inner_html=icons::svg("piggy", 96, "#ffc2d1")></span>
+                    <p class="hand">{move || tr(st.lang.get(), "กำลังเปิดกระปุก...", "Opening your piggy bank...")}</p>
+                }
+                .into_any()
+            }}
         </div>
     }
 }
@@ -228,9 +245,25 @@ fn Main() -> impl IntoView {
     });
     view! {
         <header class="top">
-            <span class="mood-pig" inner_html=move || icons::svg(pages::snapshot(st).mood_icon(), 42, "#ffc2d1")></span>
+            {move || if st.pack.get().is_pokemon() {
+                view! {
+                    <span class="mood-pig poke-head-mascot">
+                        <img class="poke-px" src=crate::pack::poke_px_url(crate::cast::Who::Pig) alt="" width="42" height="42"/>
+                    </span>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <span class="mood-pig" inner_html=move || icons::svg(pages::snapshot(st).mood_icon(), 42, "#ffc2d1")></span>
+                }
+                .into_any()
+            }}
             <div class="top-text">
-                <b class="hand">{move || tr(st.lang.get(), "กระปุกจด", "PiggyNote")}</b>
+                <b class="hand">{move || if st.pack.get().is_pokemon() {
+                    tr(st.lang.get(), "กระปุกจด ⚡", "PiggyNote ⚡")
+                } else {
+                    tr(st.lang.get(), "กระปุกจด", "PiggyNote")
+                }}</b>
                 <small>{move || {
                     let l = st.lang.get();
                     let name = st.profile.with(|p| p.as_ref().and_then(|p| p.nickname.clone())).unwrap_or_default();
@@ -302,6 +335,7 @@ fn Main() -> impl IntoView {
                     Tab::Discipline => view! { <DisciplinePage/> }.into_any(),
                     Tab::Savings => view! { <SavingsPage/> }.into_any(),
                     Tab::Wishlist => view! { <WishlistPage/> }.into_any(),
+                    Tab::Shop => view! { <ShopPage/> }.into_any(),
                 };
                 view! { <div class=enter data-tab=format!("{tab:?}").to_lowercase()>{page}</div> }
             }}
@@ -317,10 +351,15 @@ fn Main() -> impl IntoView {
 fn Nav() -> impl IntoView {
     let st = use_app();
     let item = move |tab: Tab, icon: &'static str, th: &'static str, en: &'static str| {
+        let is_add = tab == Tab::Add;
         view! {
-            <button class="nav-btn" class:active=move || st.tab.get() == tab class:plus=tab == Tab::Add
+            <button class="nav-btn" class:active=move || st.tab.get() == tab class:plus=is_add
                 on:click=move |_| st.tab.set(tab)>
-                <span inner_html=icons::svg(icon, if tab == Tab::Add { 34 } else { 28 }, "#fff")></span>
+                {move || if is_add && st.pack.get().is_pokemon() {
+                    view! { <span class="pokeball-plus" inner_html=crate::pack::pokeball_svg(40)></span> }.into_any()
+                } else {
+                    view! { <span inner_html=icons::svg(icon, if is_add { 34 } else { 28 }, "#fff")></span> }.into_any()
+                }}
                 <small>{move || tr(st.lang.get(), th, en)}</small>
             </button>
         }
@@ -383,6 +422,7 @@ fn ModalHost() -> impl IntoView {
                                         st.txs.set(Vec::new());
                                         st.recurring.set(Vec::new());
                                         st.loans.set(Vec::new());
+                                        st.set_pack(crate::pack::ThemePack::Classic);
                                         st.modal.set(None);
                                         st.tab.set(Tab::Home);
                                         st.notify(tr(st.lang.get_untracked(), "ล้างข้อมูลแล้ว", "All data deleted"));
@@ -450,6 +490,7 @@ fn quick_link() -> Option<QuickLink> {
         Some("discipline") => Some(QuickLink::Tab(Tab::Discipline)),
         Some("wishlist") => Some(QuickLink::Tab(Tab::Wishlist)),
         Some("scan") => Some(QuickLink::Tab(Tab::Scan)),
+        Some("shop") => Some(QuickLink::Tab(Tab::Shop)),
         _ => None,
     }
 }

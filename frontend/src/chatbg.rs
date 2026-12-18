@@ -12,7 +12,7 @@ use crate::i18n::{tr, Lang};
 const KEY: &str = "piggynote.chat_bg";
 
 /// (รหัส, ชื่อไทย, ชื่ออังกฤษ, ไอคอน)
-pub const ALL: [(&str, &str, &str, &str); 7] = [
+pub const ALL: [(&str, &str, &str, &str); 10] = [
     ("notebook", "สมุดจด", "Notebook", "📒"),
     ("mystic", "ห้องดูดวง", "Fortune room", "🔮"),
     ("night", "คืนดาว", "Starry night", "🌙"),
@@ -20,7 +20,14 @@ pub const ALL: [(&str, &str, &str, &str); 7] = [
     ("piggy", "ห้องกระปุก", "Piggy room", "🐷"),
     ("candy", "ลูกกวาด", "Candy", "🍬"),
     ("plain", "เรียบๆ", "Plain", "⬜"),
+    ("poke-totodile", "ลำธารวานิโนโกะ", "Totodile river", "🐊"),
+    ("poke-snorlax", "ทุ่งหิ่งห้อยคาบิกอน", "Snorlax meadow", "🌿"),
+    ("poke-psyduck", "คืนดาวตกโกดัก", "Psyduck starfall", "🌠"),
 ];
+
+pub fn is_pokemon_bg(key: &str) -> bool {
+    key.starts_with("poke-")
+}
 
 /// พื้นหลังที่เลือกไว้ (ค่าเริ่มต้น: สมุดจด — เข้ากับลายมือ/กระดาษของทั้งแอป)
 pub fn load() -> &'static str {
@@ -121,6 +128,12 @@ fn scene(key: &str) -> String {
         "notebook" => svg(
             r#"<g class="doodle"><path d="M330 92 l6 14 l15 1 l-11 10 l4 15 l-14 -8 l-13 8 l3 -15 l-11 -10 l15 -1 Z"/><path d="M60 700 q10 -16 22 -4 q12 -12 22 4 q-4 16 -22 26 q-18 -10 -22 -26 Z"/><path d="M300 690 q30 -24 60 0" /><path d="M318 682 v-14 M342 682 v-14"/></g>"#.to_string(),
         ),
+        // ฉากสีเทียนโปเกม่อน: ประกายหิ่งห้อย/ดาวระยิบเบาๆ ทับบนภาพประกอบ (ภาพจริงอยู่ใน CSS)
+        "poke-totodile" | "poke-snorlax" | "poke-psyduck" => {
+            let glow: String = [(64.0, 140.0, 5.5), (332.0, 190.0, 6.5), (120.0, 390.0, 4.5), (308.0, 510.0, 5.0), (88.0, 630.0, 6.0)]
+                .iter().enumerate().map(|(i, (x, y, r))| spark(*x, *y, *r, i)).collect();
+            svg(format!(r#"<g class="poke-sparks">{glow}</g>"#))
+        }
         _ => String::new(),
     }
 }
@@ -139,6 +152,17 @@ pub fn ChatBg(#[prop(into)] kind: Signal<&'static str>, #[prop(optional)] mini: 
 /// แผ่นเลือกพื้นหลัง (เลื่อนขึ้นจากล่างของหน้าแชต) — แตะแล้วเปลี่ยนทันที
 #[component]
 pub fn BgPicker(lang: Signal<Lang>, current: RwSignal<&'static str>, open: RwSignal<bool>) -> impl IntoView {
+    let st = crate::state::use_app();
+    let tile = move |i: usize, (key, th, en, icon): (&'static str, &'static str, &'static str, &'static str)| {
+        view! {
+            <button type="button" class="bg-tile" class:on=move || current.get() == key style=format!("--k:{i}")
+                aria-pressed=move || (current.get() == key).to_string()
+                on:click=move |_| { current.set(key); save(key); }>
+                <span class="bg-prev"><ChatBg kind=Signal::derive(move || key) mini=true/><i class="bg-check" aria-hidden="true">"✓"</i></span>
+                <span class="bg-name"><span aria-hidden="true">{icon}</span>" "{move || tr(lang.get(), th, en)}</span>
+            </button>
+        }
+    };
     view! {
         <div class="bg-scrim" on:click=move |_| open.set(false)></div>
         <div class="bg-sheet" role="dialog" aria-label=move || tr(lang.get(), "เลือกพื้นหลังแชต", "Chat background")>
@@ -147,14 +171,22 @@ pub fn BgPicker(lang: Signal<Lang>, current: RwSignal<&'static str>, open: RwSig
                 <button type="button" class="bg-done" on:click=move |_| open.set(false)>{move || tr(lang.get(), "เสร็จ", "Done")}</button>
             </div>
             <div class="bg-grid">
-                {ALL.into_iter().enumerate().map(|(i, (key, th, en, icon))| view! {
-                    <button type="button" class="bg-tile" class:on=move || current.get() == key style=format!("--k:{i}")
-                        aria-pressed=move || (current.get() == key).to_string()
-                        on:click=move |_| { current.set(key); save(key); }>
-                        <span class="bg-prev"><ChatBg kind=Signal::derive(move || key) mini=true/><i class="bg-check" aria-hidden="true">"✓"</i></span>
-                        <span class="bg-name"><span aria-hidden="true">{icon}</span>" "{move || tr(lang.get(), th, en)}</span>
-                    </button>
-                }).collect_view()}
+                {move || {
+                    let owns_poke = st.owns_pack(crate::pack::ThemePack::Pokemon);
+                    let poke_first = st.pack.get().is_pokemon() && owns_poke;
+                    let mut items: Vec<(&'static str, &'static str, &'static str, &'static str)> = ALL
+                        .into_iter()
+                        .filter(|(k, ..)| !is_pokemon_bg(k) || owns_poke)
+                        .collect();
+                    if poke_first {
+                        items.sort_by_key(|(k, ..)| !is_pokemon_bg(k));
+                    }
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, item)| tile(i, item))
+                        .collect_view()
+                }}
             </div>
         </div>
     }
