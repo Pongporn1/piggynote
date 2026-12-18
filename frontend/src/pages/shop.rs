@@ -164,6 +164,7 @@ pub fn ShopPage() -> impl IntoView {
 
     let scenes = [
         (
+            "totodile",
             pack::SCENE_TOTODILE,
             "🐊",
             "ลำธารวานิโนโกะ",
@@ -172,6 +173,7 @@ pub fn ShopPage() -> impl IntoView {
             "Shown on sunny & payday states",
         ),
         (
+            "snorlax",
             pack::SCENE_SNORLAX,
             "🌿",
             "ทุ่งหิ่งห้อยคาบิกอน",
@@ -180,6 +182,7 @@ pub fn ShopPage() -> impl IntoView {
             "Shown on calm twilight & night states",
         ),
         (
+            "psyduck",
             pack::SCENE_PSYDUCK,
             "🌠",
             "คืนดาวตกโกดัก",
@@ -214,7 +217,7 @@ pub fn ShopPage() -> impl IntoView {
                     }
                 }}</span>
             </div>
-            <p class="muted small">{move || tr(st.lang.get(),
+            <p class="muted small shop-sub">{move || tr(st.lang.get(),
                 "สลับธีมได้ตลอดเวลา ข้อมูลการเงินและฟีเจอร์ทุกอย่างยังอยู่ครบเหมือนเดิม",
                 "Switch anytime — all your financial data and features stay identical.")}</p>
 
@@ -225,21 +228,21 @@ pub fn ShopPage() -> impl IntoView {
                     let active = st.pack.get() == ThemePack::Classic;
                     view! {
                         <div class="inv-item" class:active=active>
-                            <div class="inv-thumb classic">
-                                <span inner_html=icons::svg("piggy", 44, "#ffc2d1")></span>
-                            </div>
-                            <div class="inv-info">
-                                <div class="inv-title">
+                            <div class="inv-head">
+                                <div class="inv-thumb classic">
+                                    <span inner_html=icons::svg("piggy", 38, "#ffc2d1")></span>
+                                </div>
+                                <div class="inv-meta">
                                     <b>{ThemePack::Classic.name(l)}</b>
                                     <span class="shop-tag default">{tr(l, "ดีฟอลต์", "Default")}</span>
                                 </div>
-                                <small class="muted">{ThemePack::Classic.tagline(l)}</small>
+                                <button type="button" class="btn small inv-btn" class:primary=!active
+                                    disabled=move || active || switching.get()
+                                    on:click=move |_| equip(ThemePack::Classic)>
+                                    {if active { tr(l, "กำลังใช้ ✓", "Active ✓") } else { tr(l, "สวมใส่", "Equip") }}
+                                </button>
                             </div>
-                            <button type="button" class="btn small" class:primary=!active
-                                disabled=move || active || switching.get()
-                                on:click=move |_| equip(ThemePack::Classic)>
-                                {if active { tr(l, "กำลังใช้ ✓", "Active ✓") } else { tr(l, "สวมใส่", "Equip") }}
-                            </button>
+                            <small class="muted inv-desc">{ThemePack::Classic.tagline(l)}</small>
                         </div>
                     }
                 }}
@@ -251,21 +254,21 @@ pub fn ShopPage() -> impl IntoView {
                         let active = st.pack.get() == ThemePack::Pokemon;
                         view! {
                             <div class="inv-item poke" class:active=active>
-                                <div class="inv-thumb poke">
-                                    <img class="poke-px" src=pack::poke_px_url(Who::Pig) alt="" width="44" height="44"/>
-                                </div>
-                                <div class="inv-info">
-                                    <div class="inv-title">
+                                <div class="inv-head">
+                                    <div class="inv-thumb poke">
+                                        <img class="poke-px" src=pack::poke_px_url(Who::Pig) alt="" width="40" height="40"/>
+                                    </div>
+                                    <div class="inv-meta">
                                         <b>{ThemePack::Pokemon.name(l)}</b>
                                         <span class="shop-tag poke">{tr(l, "ปลดล็อกแล้ว", "Unlocked")}</span>
                                     </div>
-                                    <small class="muted">{ThemePack::Pokemon.tagline(l)}</small>
+                                    <button type="button" class="btn small inv-btn" class:primary=!active
+                                        disabled=move || active || switching.get()
+                                        on:click=move |_| equip(ThemePack::Pokemon)>
+                                        {if active { tr(l, "กำลังใช้ ✓", "Active ✓") } else { tr(l, "สวมใส่", "Equip") }}
+                                    </button>
                                 </div>
-                                <button type="button" class="btn small" class:primary=!active
-                                    disabled=move || active || switching.get()
-                                    on:click=move |_| equip(ThemePack::Pokemon)>
-                                    {if active { tr(l, "กำลังใช้ ✓", "Active ✓") } else { tr(l, "สวมใส่", "Equip") }}
-                                </button>
+                                <small class="muted inv-desc">{ThemePack::Pokemon.tagline(l)}</small>
                             </div>
                         }
                     }}
@@ -276,19 +279,21 @@ pub fn ShopPage() -> impl IntoView {
         // ── 2) ร้านค้าธีม (Featured Pack + กรอกโค้ดปลดล็อกเท่านั้น) ──
         <div class="card shop-card pop" style="--i:1">
             <div class="shop-banner-head">
-                <span class="shop-ball" inner_html=pack::pokeball_svg(34)></span>
+                <span class="shop-ball" inner_html=pack::pokeball_svg(36)></span>
                 <div class="shop-banner-title">
-                    <h3 class="hand">{move || tr(st.lang.get(), "Pokémon Storybook Edition", "Pokémon Storybook Edition")}</h3>
+                    <div class="shop-banner-top">
+                        <h3 class="hand">"Pokémon Storybook"</h3>
+                        {move || {
+                            let l = st.lang.get();
+                            if st.owns_pack(ThemePack::Pokemon) {
+                                view! { <span class="shop-pill owned">{tr(l, "ในคลัง ✓", "Owned ✓")}</span> }.into_any()
+                            } else {
+                                view! { <span class="shop-pill locked">{tr(l, "🔒 ใช้โค้ดเท่านั้น", "🔒 Code only")}</span> }.into_any()
+                            }
+                        }}
+                    </div>
                     <small class="muted">{move || tr(st.lang.get(), "ชุดเปลี่ยนโฉม UI/UX ทั้งแอป · สีเทียน & พิกเซล", "Full-app UI/UX Theme Pack · Storybook & Pixel")}</small>
                 </div>
-                {move || {
-                    let l = st.lang.get();
-                    if st.owns_pack(ThemePack::Pokemon) {
-                        view! { <span class="shop-pill owned">{tr(l, "ในคลัง ✓", "Owned ✓")}</span> }.into_any()
-                    } else {
-                        view! { <span class="shop-pill locked">{tr(l, "🔒 ใช้โค้ดเท่านั้น", "🔒 Code only")}</span> }.into_any()
-                    }
-                }}
             </div>
 
             // พรีวิวฉากหลังสีเทียนทั้ง 3 ฉาก
@@ -296,18 +301,11 @@ pub fn ShopPage() -> impl IntoView {
                 {move || {
                     let idx = preview_scene.get().min(scenes.len() - 1);
                     let l = st.lang.get();
-                    let (src, emoji, th, en, d_th, d_en) = scenes[idx];
+                    let (scene_key, src, emoji, th, en, d_th, d_en) = scenes[idx];
                     view! {
-                        <div class="shop-stage">
+                        <div class=format!("shop-stage scene-{scene_key}")>
                             <img class="shop-stage-img" src=src alt="" decoding="async"/>
                             <div class="shop-stage-scrim"></div>
-                            <div class="shop-stage-buddy">
-                                <img class="shop-stage-art" src=pack::poke_art_url(match idx {
-                                    0 => Who::Turtle,
-                                    1 => Who::Sloth,
-                                    _ => Who::Raccoon,
-                                }) alt="" decoding="async"/>
-                            </div>
                             <div class="shop-stage-cap">
                                 <b>{format!("{emoji} {}", tr(l, th, en))}</b>
                                 <small>{tr(l, d_th, d_en)}</small>
@@ -316,7 +314,7 @@ pub fn ShopPage() -> impl IntoView {
                     }
                 }}
                 <div class="shop-scene-tabs" role="tablist">
-                    {scenes.into_iter().enumerate().map(|(i, (_, emoji, th, en, ..))| view! {
+                    {scenes.into_iter().enumerate().map(|(i, (_, _, emoji, th, en, ..))| view! {
                         <button type="button" class="chip" class:on=move || preview_scene.get() == i
                             on:click=move |_| preview_scene.set(i)>
                             {move || format!("{emoji} {}", tr(st.lang.get(), th, en))}
@@ -325,44 +323,7 @@ pub fn ShopPage() -> impl IntoView {
                 </div>
             </div>
 
-            // รายชื่อคู่หูโปเกม่อนทั้ง 10 ตัว (สลับดู Official Artwork vs Animated Pixel GIF ได้)
-            <div class="shop-roster-head">
-                <b class="hand">{move || tr(st.lang.get(), "ทีมคู่หู 10 โปเกม่อน", "10 Pokémon Companions")}</b>
-                <div class="seg shop-mode-seg">
-                    <button type="button" class:on=move || !preview_pixel.get() on:click=move |_| preview_pixel.set(false)>
-                        {move || tr(st.lang.get(), "Artwork", "Artwork")}
-                    </button>
-                    <button type="button" class:on=move || preview_pixel.get() on:click=move |_| preview_pixel.set(true)>
-                        {move || tr(st.lang.get(), "Pixel ขยับได้", "Pixel GIF")}
-                    </button>
-                </div>
-            </div>
-            <div class="shop-roster">
-                {TEAM.into_iter().map(|w| view! {
-                    <div class="shop-mon">
-                        <div class="shop-mon-pic">
-                            {move || if preview_pixel.get() {
-                                view! { <img class="poke-px" src=pack::poke_px_url(w) alt="" loading="lazy" decoding="async"/> }.into_any()
-                            } else {
-                                view! { <img class="poke-art" src=pack::poke_art_url(w) alt="" loading="lazy" decoding="async"/> }.into_any()
-                            }}
-                        </div>
-                        <small class="shop-dex">{pack::poke_dex(w)}</small>
-                        <b>{move || pack::poke_name(w, st.lang.get())}</b>
-                        <small class="muted">{move || pack::poke_role(w, st.lang.get())}</small>
-                    </div>
-                }).collect_view()}
-            </div>
-
-            // ไฮไลต์สิ่งที่จะเปลี่ยนในแอป
-            <ul class="shop-perks">
-                <li>{move || tr(st.lang.get(), "🎨 โทนสีโปเกม่อนทั้งโหมดสว่างและโหมดมืด (อุ่นสบายตา)", "🎨 Full Light & Dark Pokémon color palettes")}</li>
-                <li>{move || tr(st.lang.get(), "⚡ หน้าจอโหลด Pikachu + Pokéball และปุ่ม + Pokéball กลางแถบล่าง", "⚡ Pikachu Pokéball loading splash & Pokéball + nav button")}</li>
-                <li>{move || tr(st.lang.get(), "🖼️ ฉากการ์ดเงินเปลี่ยนตามสภาพอากาศ + พื้นหลังแชตพิเศษ 3 ฉาก", "🖼️ Dynamic 3-scene balance sky + 3 exclusive chat backgrounds")}</li>
-                <li>{move || tr(st.lang.get(), "🤖 ทีม AI แชตและตัวละครทั้ง 10 ตำแหน่งเปลี่ยนเป็นโปเกม่อนครบทีม", "🤖 All 10 buddies & AI chat cast transform into Pokémon")}</li>
-            </ul>
-
-            // กล่องกรอกโค้ดปลดล็อก (เฉพาะกรอกโค้ดเท่านั้น ไม่มีปุ่มซื้อ/ปุ่มฟรี)
+            // กล่องกรอกโค้ดปลดล็อก (วางเด่นชัดใต้พรีวิว ไม่ต้องเลื่อนยาว)
             <div class="shop-redeem-box">
                 <Show
                     when=move || !st.owns_pack(ThemePack::Pokemon)
@@ -393,13 +354,13 @@ pub fn ShopPage() -> impl IntoView {
                             autocomplete="off"
                             autocapitalize="characters"
                             spellcheck="false"
-                            placeholder=move || tr(st.lang.get(), "เช่น POKE-XXXX-XXXX", "e.g. POKE-XXXX-XXXX")
+                            placeholder=move || tr(st.lang.get(), "กรอกโค้ด เช่น POKE-XXXX", "Enter code e.g. POKE-XXXX")
                             prop:value=move || code.get()
                             on:input=move |ev| code.set(event_target_value(&ev))
                         />
-                        <button type="submit" class="btn primary" disabled=move || redeeming.get() || code.with(|c| c.trim().is_empty())>
+                        <button type="submit" class="btn primary shop-redeem-btn" disabled=move || redeeming.get() || code.with(|c| c.trim().is_empty())>
                             {move || if redeeming.get() {
-                                tr(st.lang.get(), "กำลังตรวจ…", "Checking…")
+                                tr(st.lang.get(), "ตรวจ…", "Wait…")
                             } else {
                                 tr(st.lang.get(), "ปลดล็อก", "Redeem")
                             }}
@@ -416,6 +377,43 @@ pub fn ShopPage() -> impl IntoView {
                     <p class=if ok { "shop-msg ok" } else { "shop-msg bad" } role="status">{msg}</p>
                 })}
             </div>
+
+            // รายชื่อคู่หูโปเกม่อนทั้ง 10 ตัว (สลับดู Official Artwork vs Animated Pixel GIF ได้)
+            <div class="shop-roster-head">
+                <b class="hand">{move || tr(st.lang.get(), "ทีมคู่หู 10 โปเกม่อน", "10 Pokémon Companions")}</b>
+                <div class="seg shop-mode-seg">
+                    <button type="button" class:on=move || !preview_pixel.get() on:click=move |_| preview_pixel.set(false)>
+                        "Artwork"
+                    </button>
+                    <button type="button" class:on=move || preview_pixel.get() on:click=move |_| preview_pixel.set(true)>
+                        "Pixel ✨"
+                    </button>
+                </div>
+            </div>
+            <div class="shop-roster">
+                {TEAM.into_iter().map(|w| view! {
+                    <div class="shop-mon">
+                        <div class="shop-mon-pic">
+                            {move || if preview_pixel.get() {
+                                view! { <img class="poke-px" src=pack::poke_px_url(w) alt="" loading="lazy" decoding="async"/> }.into_any()
+                            } else {
+                                view! { <img class="poke-art" src=pack::poke_art_url(w) alt="" loading="lazy" decoding="async"/> }.into_any()
+                            }}
+                        </div>
+                        <small class="shop-dex">{pack::poke_dex(w)}</small>
+                        <b>{move || pack::poke_name(w, st.lang.get())}</b>
+                        <small class="muted">{move || pack::poke_role(w, st.lang.get())}</small>
+                    </div>
+                }).collect_view()}
+            </div>
+
+            // ไฮไลต์สิ่งที่จะเปลี่ยนในแอป
+            <ul class="shop-perks">
+                <li>{move || tr(st.lang.get(), "🎨 โทนสีโปเกม่อนทั้งโหมดสว่างและโหมดมืด (อุ่นสบายตา)", "🎨 Full Light & Dark Pokémon color palettes")}</li>
+                <li>{move || tr(st.lang.get(), "⚡ หน้าจอโหลด Pikachu + Pokéball และปุ่ม + Pokéball กลางแถบล่าง", "⚡ Pikachu Pokéball loading splash & Pokéball + nav button")}</li>
+                <li>{move || tr(st.lang.get(), "🖼️ ฉากการ์ดเงินเปลี่ยนตามสภาพอากาศ + พื้นหลังแชตพิเศษ 3 ฉาก", "🖼️ Dynamic 3-scene balance sky + 3 exclusive chat backgrounds")}</li>
+                <li>{move || tr(st.lang.get(), "🤖 ทีม AI แชตและตัวละครทั้ง 10 ตำแหน่งเปลี่ยนเป็นโปเกม่อนครบทีม", "🤖 All 10 buddies & AI chat cast transform into Pokémon")}</li>
+            </ul>
         </div>
     }
 }
