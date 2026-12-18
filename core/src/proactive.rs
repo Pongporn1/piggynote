@@ -81,22 +81,33 @@ pub fn scan(
         pace_per_day.or(avg).or(profile.daily_budget)
     };
 
-    // ── 1) Cash-Cliff: เช็ก 7 วันข้างหน้าว่ามีบิล/หนี้ทำให้เงินขาดมือไหม ──
+    // ── 1) Cash-Cliff: เช็ก 7 วันข้างหน้าว่ามีบิล/หนี้/รายจ่ายล่วงหน้าทำให้เงินขาดมือไหม ──
     let horizon_7 = today + Duration::days(7);
     let planned_7 = utilities::effective_planned(txs, recs, &profile.discipline, today, horizon_7);
     let sched_7 = cash::Schedule::new(balance, today, horizon_7, txs, recs, loans, &planned_7);
     let assess_7 = sched_7.assess(pace.unwrap_or(0.0), spent_today);
-    let has_upcoming_outflow = sched_7.events().any(|(d, amt)| d >= today && amt < -0.01);
     if let Some(gap_day) = assess_7.first_gap {
-        if assess_7.shortfall >= 10.0 && (has_upcoming_outflow || balance > 0.0) {
+        let has_outflow_by_gap = sched_7.events().any(|(d, amt)| d >= today && d <= gap_day && amt < -0.01);
+        let bill_deepens_gap = sched_7.events().any(|(d, amt)| d >= today && amt < -0.01) && {
+            let base_assess = cash::Schedule::new(balance, today, horizon_7, txs, &[], &[], &[])
+                .assess(pace.unwrap_or(0.0), spent_today);
+            assess_7.shortfall >= base_assess.shortfall + 10.0
+        };
+        if assess_7.shortfall >= 10.0 && (has_outflow_by_gap || bill_deepens_gap) {
             let target = plan::target_date(profile.goal_date, recs, today);
             let planned_target = utilities::effective_planned(txs, recs, &profile.discipline, today, target);
             let full_sched = cash::Schedule::new(balance, today, target, txs, recs, loans, &planned_target);
-            let safe_daily = full_sched.allowance(spent_today).per_day.floor();
+            let cliff_sched = cash::Schedule::new(balance, today, gap_day, txs, recs, loans, &planned_7);
+            let safe_daily = cliff_sched
+                .allowance(spent_today)
+                .per_day
+                .min(full_sched.allowance(spent_today).per_day)
+                .floor();
             let days_away = (gap_day - today).num_days().max(0);
-            let (action, lbl_th, lbl_en) = if safe_daily >= 10.0
-                && profile.daily_budget.is_none_or(|cur| (cur - safe_daily).abs() >= 1.0)
-            {
+            let suggest_budget = scope.is_all()
+                && safe_daily >= 10.0
+                && profile.daily_budget.is_none_or(|cur| safe_daily <= cur - 1.0);
+            let (action, lbl_th, lbl_en) = if suggest_budget {
                 (
                     Action::SetDailyBudget { amount: Some(safe_daily) },
                     format!("ตั้งงบวันละ {}", baht(safe_daily)),
@@ -123,20 +134,47 @@ pub fn scan(
             } else {
                 format!("in {days_away}d ({})", gap_day.format("%-d %b"))
             };
+            let scope_th = if profile.goal_date.is_some_and(|g| gap_day > g) {
+                "ในช่วง 7 วันข้างหน้า"
+            } else {
+                "ก่อนถึงวันเป้าหมาย"
+            };
+            let scope_en = if profile.goal_date.is_some_and(|g| gap_day > g) {
+                "within the next 7 days"
+            } else {
+                "before your target date"
+            };
+            let (body_th, body_en) = if suggest_budget {
+                (
+                    format!(
+                        "มีบิล/รายจ่ายรอตัด ทำให้มีโอกาสขาดมือราว {} {scope_th} ลองลดงบรายวันให้ปลอดภัยก่อนบิลตัดนะ",
+                        baht(assess_7.shortfall)
+                    ),
+                    format!(
+                        "Projected shortfall of {} {scope_en} ahead of upcoming bills — lower your daily budget to stay safe.",
+                        baht(assess_7.shortfall)
+                    ),
+                )
+            } else {
+                (
+                    format!(
+                        "มีบิล/รายจ่ายรอตัด ทำให้มีโอกาสขาดมือราว {} {scope_th} ลองตรวจบิลและกันเงินสำรองไว้ก่อนถึงวันตัดนะ",
+                        baht(assess_7.shortfall)
+                    ),
+                    format!(
+                        "Projected shortfall of {} {scope_en} ahead of upcoming bills — review your schedule and set cash aside early.",
+                        baht(assess_7.shortfall)
+                    ),
+                )
+            };
             out.push(Trigger {
                 id: format!("cliff:{gap_day}"),
                 kind: TriggerKind::CashCliff,
                 urgency: Urgency::High,
                 title_th: format!("ระวังเงินขาดมือ{when_th}"),
                 title_en: format!("Cash-cliff risk {when_en}"),
-                body_th: format!(
-                    "จังหวะนี้มีโอกาสขาดมือราว {} ก่อนถึงวันเป้าหมาย ลองลดงบรายวันให้ปลอดภัยก่อนบิลตัดนะ",
-                    baht(assess_7.shortfall)
-                ),
-                body_en: format!(
-                    "Projected shortfall of {} ahead of upcoming outflows — lock in a safer daily budget now.",
-                    baht(assess_7.shortfall)
-                ),
+                body_th,
+                body_en,
                 action_label_th: lbl_th,
                 action_label_en: lbl_en,
                 action,
@@ -173,7 +211,10 @@ pub fn scan(
                 steps.push(Action::SavingsMove { target: short_ref(gid), amount: *amt });
             }
         }
-        if split.per_day >= 10.0 && profile.daily_budget.is_none_or(|b| (b - split.per_day).abs() >= 1.0) {
+        if scope.is_all()
+            && split.per_day >= 10.0
+            && profile.daily_budget.is_none_or(|b| (b - split.per_day).abs() >= 1.0)
+        {
             steps.push(Action::SetDailyBudget { amount: Some(split.per_day) });
         }
         if !steps.is_empty() {
@@ -384,6 +425,31 @@ mod tests {
         assert!(
             t3.iter().any(|t| t.kind == TriggerKind::Watchdog && matches!(t.action, Action::DeleteRecurring { .. })),
             "{t3:?}"
+        );
+
+        // 4) No bogus CashCliff budget increase when user has a stricter scoped food budget and no upcoming bill before gap
+        let mut scoped = Profile {
+            start_balance: 280.0,
+            goal_date: Some(d("2026-11-12")),
+            daily_budget: Some(150.0),
+            ..Default::default()
+        };
+        scoped.discipline.daily_budget_scope = discipline::DailyBudgetScope::FoodDrinkSnack;
+        let future_inc = Recurring {
+            id: "inc1".into(),
+            kind: Kind::Income,
+            name: "พ่อให้เงิน".into(),
+            amount: 1000.0,
+            day: 12,
+            category: "other_in".into(),
+            start_date: d("2026-01-01"),
+            active: true,
+            last_posted: None,
+        };
+        let t4 = scan(&scoped, &[], &[future_inc], &[], today, Some(379.0));
+        assert!(
+            !t4.iter().any(|t| t.kind == TriggerKind::CashCliff),
+            "should not trigger CashCliff without an upcoming outflow before gap: {t4:?}"
         );
     }
 }

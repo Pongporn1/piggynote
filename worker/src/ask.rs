@@ -473,12 +473,17 @@ fn split_tag(tag: &str) -> Option<(String, String)> {
     if flat.len() != t.chars().filter(|c| !matches!(c, '-' | '_' | ' ' | '|' | '/')).count() {
         return None; // มีตัวอักษรอื่น (ภาษาไทย ตัวเลข) = วงเล็บธรรมดาในข้อความ
     }
-    // ชื่อยาวก่อน กันชื่อสั้นไปจับชื่อยาวที่ขึ้นต้นเหมือนกัน
-    let mut names: Vec<&str> = CAST.iter().map(|c| c.0).chain(["mood"]).collect();
-    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
-    let who = names.into_iter().find(|n| flat.starts_with(n))?;
-    let mood = &flat[who.len()..];
-    (mood.is_empty() || MOODS.contains(&mood)).then(|| (who.to_string(), mood.to_string()))
+    // ชื่อยาวก่อน กันชื่อสั้นไปจับชื่อยาวที่ขึ้นต้นเหมือนกัน (รองรับทั้งชื่อคลาสสิกและชื่อธีมโปเกม่อน)
+    let mut names: Vec<(&str, &str)> = CAST.iter().map(|c| (c.0, c.0)).chain([("mood", "mood")]).collect();
+    for (k, pen, _) in POKE_CAST {
+        names.push((pen, k));
+    }
+    names.sort_by_key(|(alias, _)| std::cmp::Reverse(alias.len()));
+    let (alias, canonical) = names
+        .into_iter()
+        .find(|(alias, _)| flat.starts_with(&alias.to_ascii_lowercase()))?;
+    let mood = &flat[alias.len()..];
+    (mood.is_empty() || MOODS.contains(&mood)).then(|| (canonical.to_string(), mood.to_string()))
 }
 
 fn parse_turns(text: &str, main: &'static str, buddy_names: &std::collections::BTreeMap<String, String>) -> Vec<(&'static str, &'static str, String)> {
@@ -493,7 +498,12 @@ fn parse_turns(text: &str, main: &'static str, buddy_names: &std::collections::B
             if a == "mood" {
                 Some((main, mood))
             } else {
-                CAST.iter().find(|c| c.0 == a).map(|c| (c.0, mood))
+                let canon = POKE_CAST
+                    .iter()
+                    .find(|p| p.1.eq_ignore_ascii_case(&a))
+                    .map(|p| p.0)
+                    .unwrap_or(a.as_str());
+                CAST.iter().find(|c| c.0 == canon).map(|c| (c.0, mood))
             }
         });
         match (parsed, close) {
@@ -609,8 +619,13 @@ pub async fn chat(mut req: Request, ctx: RouteContext<()>) -> Result<Response> {
         crate::usage::warm_used_today().await;
         crate::context::Data::default()
     } else {
-        // ดึงข้อมูลทั้งแอปสดๆ (RLS = เห็นแค่ของผู้ใช้คนนี้)
-        match crate::context::gather(&supa, &token).await {
+        // ดึงข้อมูลทั้งแอปสดๆ (RLS = เห็นแค่ของผู้ใช้คนนี้) ขนานกับอุ่นแคชโควตา/cooldown เพื่อลด latency
+        let (gather_res, _) = futures_util::future::join(
+            crate::context::gather(&supa, &token),
+            crate::usage::warm_used_today(),
+        )
+        .await;
+        match gather_res {
             Ok(data) => data,
             Err(_) => return error(503, "context_unavailable"),
         }
@@ -2057,5 +2072,16 @@ mod tests {
 
         assert_eq!(super::strip_self_name("พิคาชู: เงินเหลือเยอะเลย!", "pig", None), "เงินเหลือเยอะเลย!");
         assert_eq!(super::strip_self_name("Espeon: You are on track.", "cat", None), "You are on track.");
+
+        let empty = Default::default();
+        let poke_turns = super::parse_turns("[espeon:happy] สวัสดี! [pikachu:smug] ปิก้า! [Growlithe:proud] สู้!", "cat", &empty);
+        assert_eq!(
+            poke_turns,
+            vec![
+                ("cat", "happy", "สวัสดี!".to_string()),
+                ("pig", "smug", "ปิก้า!".to_string()),
+                ("shiba", "proud", "สู้!".to_string()),
+            ]
+        );
     }
 }

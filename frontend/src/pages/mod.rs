@@ -433,9 +433,28 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
         Lang::Th => format!("อาจขาด ~{} ก่อน {}", m(a.shortfall), i18n::date_short(l, a.target)),
         Lang::En => format!("~{} short before {}", m(a.shortfall), i18n::date_short(l, a.target)),
     };
-    let pace = match l {
-        Lang::Th => format!("ควรใช้ ≤ {}/วัน (ตอนนี้ ~{})", i18n::money(a.allowed_per_day.floor()), m(a.current_per_day)),
-        Lang::En => format!("Aim ≤ {}/day (now ~{})", i18n::money(a.allowed_per_day.floor()), m(a.current_per_day)),
+    let (cur_budget, daily_scope) = st.profile.with_untracked(|p| {
+        let cur = p.as_ref().and_then(|p| p.daily_budget);
+        let sc = p.as_ref().map(dis::effective_daily_scope).unwrap_or(dis::DailyBudgetScope::All);
+        (cur, sc)
+    });
+    let pace = if daily_scope.is_all() {
+        match l {
+            Lang::Th => format!("ควรใช้ ≤ {}/วัน (ตอนนี้ ~{})", i18n::money(a.allowed_per_day.floor()), m(a.current_per_day)),
+            Lang::En => format!("Aim ≤ {}/day (now ~{})", i18n::money(a.allowed_per_day.floor()), m(a.current_per_day)),
+        }
+    } else {
+        let scope_lbl = daily_scope_label(l, &daily_scope);
+        let cur_note = cur_budget
+            .map(|b| match l {
+                Lang::Th => format!(" · งบ{scope_lbl}ตั้งไว้ {}", i18n::money(b)),
+                Lang::En => format!(" · {scope_lbl} budget {}", i18n::money(b)),
+            })
+            .unwrap_or_default();
+        match l {
+            Lang::Th => format!("ควรใช้รวมทุกหมวด ≤ {}/วัน (ตอนนี้ ~{}{cur_note})", i18n::money(a.allowed_per_day.floor()), m(a.current_per_day)),
+            Lang::En => format!("Aim ≤ {}/day total (now ~{}{cur_note})", i18n::money(a.allowed_per_day.floor()), m(a.current_per_day)),
+        }
     };
     let (effort, effort_cls) = match a.effort {
         Effort::Easy => (tr(l, "ปรับนิดเดียวก็พอ", "A small tweak does it"), "chip ok"),
@@ -488,11 +507,12 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
             <ul class="plan-steps">{rows}</ul>
         }
     });
-    // ปุ่มตั้งงบต่อวันตามแผน — ปัดลงเป็นเลขจำง่าย และโชว์เฉพาะเมื่อยังไม่ได้ตั้งไว้เท่านี้
-    // ปัดลงเป็นบาทเต็ม (฿142.01 → ฿142) ไม่ให้ดูแม่นเกินจริง
+    // ปุ่มตั้งงบต่อวันตามแผน — ใช้เฉพาะเมื่อนับงบทุกหมวด และงบตามแผน "ลดลง" จากที่ตั้งไว้จริง (ห้ามเสนอให้เพิ่มงบจาก ฿150 → ฿328)
     let budget = a.allowed_per_day.floor();
     crate::smart::remember_plan(st.clock.get_untracked().today, &a.steps);
-    let already = st.profile.with_untracked(|p| p.as_ref().and_then(|p| p.daily_budget)).is_some_and(|b| (b - budget).abs() < 0.005);
+    let should_offer_budget = daily_scope.is_all()
+        && budget >= 1.0
+        && cur_budget.is_none_or(|b| budget <= b - 1.0);
     let saving = RwSignal::new(false);
     let set_budget = move |_| {
         let Some(mut p) = st.profile.get_untracked() else { return };
@@ -514,19 +534,26 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
             saving.try_set(false);
         });
     };
-    let budget_btn = (budget >= 1.0 && !already).then(|| {
+    let budget_btn = should_offer_budget.then(|| {
         let label = match l {
             Lang::Th => format!("ตั้งงบวันละ {} ตามแผนนี้", i18n::money(budget)),
             Lang::En => format!("Set my daily budget to {}", i18n::money(budget)),
         };
         view! { <button class="btn primary plan-btn" disabled=move || saving.get() on:click=set_budget>{label}</button> }
     });
+    let coach_heading = {
+        let name = crate::cast::Who::Shiba.display_name(st, l);
+        match l {
+            Lang::Th => format!("แผนของ{name}"),
+            Lang::En => format!("{name}'s plan"),
+        }
+    };
     view! {
         <div class="plan">
             <p class="plan-head"><b>{head}</b></p>
             <p class="small">{pace}<span class=effort_cls>{effort}</span></p>
             {has_steps.then(|| view! {
-                <b class="plan-sub with-buddy">{crate::cast::sticker(crate::cast::Who::Shiba, l, 58)}{tr(l, "แผนของโค้ชชิบะ", "Coach Shiba's plan")}</b>
+                <b class="plan-sub with-buddy">{crate::cast::sticker(crate::cast::Who::Shiba, l, 58)}{coach_heading}</b>
                 <ul class="plan-steps">{steps}</ul>
                 <span class="w100" inner_html=crate::sketch::progress(a.coverage(), "#bfe8d2", "plan")></span>
             })}

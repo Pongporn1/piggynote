@@ -3806,11 +3806,14 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   image-rendering: crisp-edges;
   filter: drop-shadow(0 1.5px 0 rgba(39, 38, 66, .22));
 }
-.poke-buddy.is-art .poke-sprite {
-  filter: drop-shadow(0 0 1.5px #fffdf8) drop-shadow(0 3px 0 rgba(39, 38, 66, .22));
+.poke-buddy.is-art {
   animation: poke-bob 3.6s ease-in-out infinite;
 }
-.poke-buddy.vit-fainted .poke-sprite { filter: grayscale(.45) opacity(.82); animation: none; }
+.poke-buddy.is-art .poke-sprite {
+  filter: drop-shadow(0 0 1.5px #fffdf8) drop-shadow(0 3px 0 rgba(39, 38, 66, .22));
+}
+.poke-buddy.vit-fainted { animation: none; }
+.poke-buddy.vit-fainted .poke-sprite { filter: grayscale(.45) opacity(.82); }
 .poke-buddy.vit-tired .poke-sprite { filter: saturate(.78) drop-shadow(0 2px 0 rgba(39, 38, 66, .2)); }
 .poke-buddy.skin-payday .poke-sprite,
 .poke-buddy.skin-tycoon .poke-sprite,
@@ -3886,9 +3889,7 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   }
 }
 .balance-card:has(.poke-sky) .habit-row {
-  background: color-mix(in srgb, var(--card) 82%, transparent) !important;
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  background: color-mix(in srgb, var(--card) 92%, transparent) !important;
 }
 .balance-card:has(.poke-sky) .bal-main .huge {
   text-shadow: 0 2px 10px color-mix(in srgb, var(--card) 65%, transparent);
@@ -4411,5 +4412,5 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
 @media (prefers-reduced-motion: reduce) {
   .poke-loader-ball,
   .poke-loader-img,
-  .poke-buddy.is-art .poke-sprite { animation: none !important; }
+  .poke-buddy.is-art { animation: none !important; }
 }

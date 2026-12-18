@@ -342,6 +342,14 @@ impl AppState {
                         if !DISCIPLINE_DIRTY.with(|d| d.get()) {
                             st.profile.set(Some(saved));
                             st.persist_cache();
+                        } else {
+                            // มีคำขอถัดไปคิวอยู่แล้ว: อัปเดต updated_at ล่าสุดไว้กันรอบถัดไปยิง If-Match ตัวเก่าแล้วชน 409 ตัวเอง
+                            st.profile.update(|cur| {
+                                if let Some(p) = cur {
+                                    p.updated_at = saved.updated_at.clone();
+                                }
+                            });
+                            st.persist_cache();
                         }
                     }
                     Err(e) => {

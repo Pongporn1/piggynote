@@ -297,6 +297,9 @@ pub fn scheduled(txs: &[Tx], schedule: &crate::cash::Schedule, spent_today: f64,
                             continue;
                         }
                         let save = ((from - to) * times_per_day).min(remaining);
+                        if save < 3.0 {
+                            continue;
+                        }
                         steps.push(Step::Cheaper { category: c.to_string(), from, to, save_per_day: save });
                         remaining -= save;
                     }

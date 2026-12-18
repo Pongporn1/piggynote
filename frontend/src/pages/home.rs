@@ -178,11 +178,14 @@ fn Dashboard() -> impl IntoView {
                 view! { <p class="small next-income"><span inner_html=icons::svg("calendar", 22, "#fff")></span>{t}</p> }
             });
 
-        // วันนี้น่าจะใช้อีกเท่าไหร่ (สมองดูจากเวลาตอนนี้ + เวลาที่ปกติใช้เงิน)
+        // วันนี้น่าจะใช้อีกเท่าไหร่ (สมองดูจากเวลาตอนนี้ + เวลาที่ปกติใช้เงิน — รวมทุกหมวด)
+        let all_scope = snap.daily_scope.is_all();
         let today_more = snap.mind.as_ref().map(|m| m.today_more).filter(|v| *v >= 10.0).map(|v| {
-            let t = match l {
-                i18n::Lang::Th => format!("วันนี้น่าจะใช้อีก ~{}", money(v.round())),
-                i18n::Lang::En => format!("~{} more expected today", money(v.round())),
+            let t = match (l, all_scope) {
+                (i18n::Lang::Th, true) => format!("วันนี้น่าจะใช้อีก ~{}", money(v.round())),
+                (i18n::Lang::En, true) => format!("~{} more expected today", money(v.round())),
+                (i18n::Lang::Th, false) => format!("วันนี้น่าจะใช้อีก ~{} (ทุกหมวด)", money(v.round())),
+                (i18n::Lang::En, false) => format!("~{} more expected today (all categories)", money(v.round())),
             };
             view! { <p class="small muted odds">{t}</p> }
         });
