@@ -442,6 +442,8 @@ fn Dashboard() -> impl IntoView {
                         <b>{tr(l, "ร้านค้า & คลังธีม", "Theme Shop & Inventory")}</b>
                         <small>{if st.pack.get().is_pokemon() {
                             tr(l, "กำลังใช้: Pokémon Storybook ⚡", "Active: Pokémon Storybook ⚡")
+                        } else if piggy_core::discipline::POKEMON_FREE_ACCESS {
+                            tr(l, "ธีมโปเกม่อนใช้ฟรีทุกคน ✨ · แตะเพื่อเปลี่ยน", "Free Pokémon theme ✨ · tap to switch")
                         } else if st.owns_pack(crate::pack::ThemePack::Pokemon) {
                             tr(l, "มีธีมโปเกม่อนในคลังแล้ว · แตะเพื่อสลับ", "Pokémon theme owned · tap to switch")
                         } else {

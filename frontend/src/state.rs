@@ -213,12 +213,12 @@ impl AppState {
         self.pack.set(pack);
     }
 
-    /// ตรวจว่าบัญชีนี้มีแพ็กธีมนี้ในคลังไหม (Classic มีให้เสมอเป็นค่าเริ่มต้น)
+    /// ตรวจว่าบัญชีนี้มีแพ็กธีมนี้ในคลังไหม (Classic มีให้เสมอ และธีมที่เปิดฟรีใช้ได้ทุกคน)
     pub fn owns_pack(&self, pack: crate::pack::ThemePack) -> bool {
-        if pack == crate::pack::ThemePack::Classic {
+        let id = pack.id();
+        if piggy_core::discipline::is_free_theme(id) {
             return true;
         }
-        let id = pack.id();
         self.owned_themes.with(|v| v.iter().any(|t| t == id))
             || self
                 .profile
@@ -248,7 +248,7 @@ impl AppState {
         let active_id = profile
             .as_ref()
             .and_then(|p| p.discipline.active_theme.as_deref())
-            .filter(|t| *t == piggy_core::discipline::THEME_CLASSIC || owned.iter().any(|x| x == t))
+            .filter(|t| piggy_core::discipline::is_free_theme(t) || owned.iter().any(|x| x == t))
             .unwrap_or(piggy_core::discipline::THEME_CLASSIC);
         self.set_pack(crate::pack::ThemePack::from_id(active_id));
     }

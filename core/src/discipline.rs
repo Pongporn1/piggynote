@@ -187,6 +187,8 @@ pub const CAT_PERSONAS: [&str; 6] = ["auto", "genz", "sweet", "savage", "pro", "
 pub const THEME_CLASSIC: &str = "classic";
 pub const THEME_POKEMON: &str = "pokemon";
 pub const KNOWN_THEMES: [&str; 2] = [THEME_CLASSIC, THEME_POKEMON];
+/// เปิดให้ทุกคนใช้ธีม Pokémon ได้ฟรีชั่วคราวโดยไม่ต้องกรอกโค้ด (เปลี่ยนเป็น false เพื่อกลับมาล็อกด้วยโค้ด)
+pub const POKEMON_FREE_ACCESS: bool = true;
 
 pub fn valid_cat_persona(p: &str) -> bool {
     CAT_PERSONAS.contains(&p)
@@ -194,6 +196,11 @@ pub fn valid_cat_persona(p: &str) -> bool {
 
 pub fn valid_theme_pack(id: &str) -> bool {
     KNOWN_THEMES.contains(&id)
+}
+
+/// ธีมนี้เปิดให้ทุกคนใช้ได้ฟรีโดยไม่ต้องกรอกโค้ดไหม
+pub fn is_free_theme(id: &str) -> bool {
+    id == THEME_CLASSIC || (POKEMON_FREE_ACCESS && id == THEME_POKEMON)
 }
 
 pub fn month_start(date: NaiveDate) -> NaiveDate {
@@ -229,9 +236,9 @@ impl Discipline {
             .unwrap_or(THEME_CLASSIC)
     }
 
-    /// ผู้ใช้มีธีมนี้ในคลังไหม ("classic" เป็นค่าเริ่มต้น มีให้ทุกคนเสมอ)
+    /// ผู้ใช้มีธีมนี้ในคลังไหม ("classic" เป็นค่าเริ่มต้น และธีมที่เปิดฟรีใช้ได้ทุกคน)
     pub fn owns_theme(&self, id: &str) -> bool {
-        id == THEME_CLASSIC || self.unlocked_themes.iter().any(|t| t == id)
+        is_free_theme(id) || self.unlocked_themes.iter().any(|t| t == id)
     }
 }
 
@@ -1112,13 +1119,15 @@ mod tests {
         let legacy: Discipline = serde_json::from_str("{}").unwrap();
         assert_eq!(legacy.active_theme_id(), THEME_CLASSIC);
         assert!(legacy.owns_theme(THEME_CLASSIC));
-        assert!(!legacy.owns_theme(THEME_POKEMON));
+        assert_eq!(legacy.owns_theme(THEME_POKEMON), POKEMON_FREE_ACCESS);
+        assert!(!legacy.owns_theme("digimon"));
         assert!(!serde_json::to_string(&legacy).unwrap().contains("active_theme"));
         assert!(validate(&legacy).is_ok());
 
-        // Requesting pokemon without owning it falls back to classic
+        // Requesting pokemon without explicit unlock follows POKEMON_FREE_ACCESS
         let unowned = Discipline { active_theme: Some(THEME_POKEMON.into()), ..Default::default() };
-        assert_eq!(unowned.active_theme_id(), THEME_CLASSIC);
+        let expected_unowned = if POKEMON_FREE_ACCESS { THEME_POKEMON } else { THEME_CLASSIC };
+        assert_eq!(unowned.active_theme_id(), expected_unowned);
 
         // Owned pokemon theme activates cleanly and roundtrips
         let owned = Discipline {

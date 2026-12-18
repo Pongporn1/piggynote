@@ -260,7 +260,11 @@ pub fn ShopPage() -> impl IntoView {
                                     </div>
                                     <div class="inv-meta">
                                         <b>{ThemePack::Pokemon.name(l)}</b>
-                                        <span class="shop-tag poke">{tr(l, "ปลดล็อกแล้ว", "Unlocked")}</span>
+                                        <span class="shop-tag poke">{if piggy_core::discipline::POKEMON_FREE_ACCESS {
+                                            tr(l, "เปิดใช้ฟรี ✨", "Free ✨")
+                                        } else {
+                                            tr(l, "ปลดล็อกแล้ว", "Unlocked")
+                                        }}</span>
                                     </div>
                                     <button type="button" class="btn small inv-btn" class:primary=!active
                                         disabled=move || active || switching.get()
@@ -276,7 +280,7 @@ pub fn ShopPage() -> impl IntoView {
             </div>
         </div>
 
-        // ── 2) ร้านค้าธีม (Featured Pack + กรอกโค้ดปลดล็อกเท่านั้น) ──
+        // ── 2) ร้านค้าธีม (Featured Pack) ──
         <div class="card shop-card pop" style="--i:1">
             <div class="shop-banner-head">
                 <span class="shop-ball" inner_html=pack::pokeball_svg(36)></span>
@@ -285,7 +289,9 @@ pub fn ShopPage() -> impl IntoView {
                         <h3 class="hand">"Pokémon Storybook"</h3>
                         {move || {
                             let l = st.lang.get();
-                            if st.owns_pack(ThemePack::Pokemon) {
+                            if piggy_core::discipline::POKEMON_FREE_ACCESS {
+                                view! { <span class="shop-pill owned">{tr(l, "✨ ใช้ฟรีทุกคน", "✨ Free for all")}</span> }.into_any()
+                            } else if st.owns_pack(ThemePack::Pokemon) {
                                 view! { <span class="shop-pill owned">{tr(l, "ในคลัง ✓", "Owned ✓")}</span> }.into_any()
                             } else {
                                 view! { <span class="shop-pill locked">{tr(l, "🔒 ใช้โค้ดเท่านั้น", "🔒 Code only")}</span> }.into_any()
@@ -323,7 +329,7 @@ pub fn ShopPage() -> impl IntoView {
                 </div>
             </div>
 
-            // กล่องกรอกโค้ดปลดล็อก (วางเด่นชัดใต้พรีวิว ไม่ต้องเลื่อนยาว)
+            // กล่องสวมใส่ทันที (เมื่อเปิดให้ทุกคนใช้ฟรี) หรือกล่องกรอกโค้ดปลดล็อก
             <div class="shop-redeem-box">
                 <Show
                     when=move || !st.owns_pack(ThemePack::Pokemon)
@@ -331,6 +337,12 @@ pub fn ShopPage() -> impl IntoView {
                         <div class="shop-owned-bar">
                             <p class="small">{move || if just_unlocked.get() {
                                 tr(st.lang.get(), "🎉 ปลดล็อกเรียบร้อย! กดปุ่มด้านล่างเพื่อเปลี่ยนโฉมแอปได้เลย", "🎉 Unlocked! Tap below to transform your app now.")
+                            } else if piggy_core::discipline::POKEMON_FREE_ACCESS {
+                                if st.pack.get() == ThemePack::Pokemon {
+                                    tr(st.lang.get(), "⚡ กำลังใช้ธีม Pokémon Storybook อยู่ — สลับกลับธีมดั้งเดิมได้ตลอดจากคลังธีมด้านบน", "⚡ Pokémon Storybook is active — switch back to Classic anytime above.")
+                                } else {
+                                    tr(st.lang.get(), "✨ เปิดให้ทุกคนใช้ฟรีตอนนี้ ไม่ต้องกรอกโค้ด! กดสวมใส่เพื่อเปลี่ยนโฉมทั้งแอปได้เลย", "✨ Free for everyone right now — no code needed! Tap below to equip.")
+                                }
                             } else {
                                 tr(st.lang.get(), "คุณปลดล็อกธีมนี้แล้ว สลับใช้งานได้ตลอดจากคลังธีมด้านบน", "You already own this theme — switch anytime from your inventory.")
                             }}</p>

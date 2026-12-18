@@ -164,7 +164,9 @@ pub fn parse_redemptions(body: &str) -> Vec<String> {
 pub fn clamp_profile_themes(profile: &mut Profile, authoritative_unlocked: &[String]) {
     profile.discipline.unlocked_themes = sanitize_unlocked(authoritative_unlocked.iter().cloned());
     if let Some(ref active) = profile.discipline.active_theme {
-        if active != THEME_CLASSIC && !profile.discipline.unlocked_themes.iter().any(|t| t == active) {
+        if !piggy_core::discipline::is_free_theme(active)
+            && !profile.discipline.unlocked_themes.iter().any(|t| t == active)
+        {
             profile.discipline.active_theme = None;
         }
     }
@@ -189,7 +191,7 @@ pub fn inject_owned_into_profile_json(profile_val: &mut serde_json::Value, unloc
             dmap.insert("unlocked_themes".into(), serde_json::json!(clean));
         }
         if let Some(active) = dmap.get("active_theme").and_then(|v| v.as_str()).map(str::to_string) {
-            if active != THEME_CLASSIC && !clean.iter().any(|t| t == &active) {
+            if !piggy_core::discipline::is_free_theme(&active) && !clean.iter().any(|t| t == &active) {
                 dmap.remove("active_theme");
             }
         }
@@ -221,7 +223,7 @@ pub async fn enforce_theme_ownership(
             .discipline
             .active_theme
             .as_deref()
-            .is_some_and(|t| t != THEME_CLASSIC);
+            .is_some_and(|t| !piggy_core::discipline::is_free_theme(t));
     if !wants_premium {
         return Ok(Ok(()));
     }
@@ -274,7 +276,7 @@ pub async fn inventory(req: Request, ctx: RouteContext<()>) -> Result<Response> 
     } else {
         serde_json::from_str(&profile_raw).ok()
     };
-    let unlocked = match red_res.0 {
+    let mut unlocked = match red_res.0 {
         200 => parse_redemptions(&red_res.1),
         404 => profile
             .as_ref()
@@ -282,12 +284,15 @@ pub async fn inventory(req: Request, ctx: RouteContext<()>) -> Result<Response> 
             .unwrap_or_default(),
         st => return forward(st, red_res.1),
     };
+    if piggy_core::discipline::POKEMON_FREE_ACCESS && !unlocked.iter().any(|t| t == THEME_POKEMON) {
+        unlocked.push(THEME_POKEMON.to_string());
+    }
     let mut owned = vec![THEME_CLASSIC.to_string()];
     owned.extend(unlocked.iter().cloned());
     let active = profile
         .as_ref()
         .and_then(|p| p.discipline.active_theme.as_deref())
-        .filter(|t| *t == THEME_CLASSIC || unlocked.iter().any(|u| u == t))
+        .filter(|t| piggy_core::discipline::is_free_theme(t) || unlocked.iter().any(|u| u == t))
         .unwrap_or(THEME_CLASSIC)
         .to_string();
     json_response(
@@ -515,9 +520,15 @@ mod tests {
         let mut p = Profile::default();
         p.discipline.unlocked_themes = vec![THEME_POKEMON.into()];
         p.discipline.active_theme = Some(THEME_POKEMON.into());
-        // Server says user owns nothing -> forged unlock & active_theme are wiped
+        // Server says user owns nothing -> forged unlock is wiped; active_theme stays only if theme is free
         clamp_profile_themes(&mut p, &[]);
         assert!(p.discipline.unlocked_themes.is_empty());
+        let expected_active = piggy_core::discipline::is_free_theme(THEME_POKEMON).then_some(THEME_POKEMON);
+        assert_eq!(p.discipline.active_theme.as_deref(), expected_active);
+
+        // Unknown theme is always cleared even when free access is enabled
+        p.discipline.active_theme = Some("unknown_pack".into());
+        clamp_profile_themes(&mut p, &[]);
         assert_eq!(p.discipline.active_theme, None);
 
         // Server confirms ownership -> pokemon stays active
@@ -533,10 +544,16 @@ mod tests {
             "start_balance": 1000.0,
             "discipline": { "active_theme": "pokemon" }
         });
-        // Not owned -> active_theme removed
+        // Not in redemption table -> unlocked_themes removed; active_theme kept iff free
+        inject_owned_into_profile_json(&mut val, &[]);
+        let expected = piggy_core::discipline::is_free_theme(THEME_POKEMON).then_some("pokemon");
+        assert_eq!(val.pointer("/discipline/active_theme").and_then(|v| v.as_str()), expected);
+        assert!(val.pointer("/discipline/unlocked_themes").is_none());
+
+        // Unknown theme always stripped
+        val["discipline"]["active_theme"] = serde_json::json!("unknown_pack");
         inject_owned_into_profile_json(&mut val, &[]);
         assert!(val.pointer("/discipline/active_theme").is_none());
-        assert!(val.pointer("/discipline/unlocked_themes").is_none());
 
         // Owned -> unlocked_themes injected and active_theme preserved
         val["discipline"]["active_theme"] = serde_json::json!("pokemon");

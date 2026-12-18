@@ -273,7 +273,7 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
                 return forward(l_res.0, l_res.1);
             }
             let mut profile: serde_json::Value = serde_json::from_str(&first_row(&p_res.1)?)?;
-            let owned_themes = if theme_res.0 == 200 {
+            let mut owned_themes = if theme_res.0 == 200 {
                 let unlocked = shop::parse_redemptions(&theme_res.1);
                 shop::inject_owned_into_profile_json(&mut profile, &unlocked);
                 unlocked
@@ -288,6 +288,11 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
                     })
                     .unwrap_or_default()
             };
+            if piggy_core::discipline::POKEMON_FREE_ACCESS
+                && !owned_themes.iter().any(|t| t == piggy_core::discipline::THEME_POKEMON)
+            {
+                owned_themes.push(piggy_core::discipline::THEME_POKEMON.to_string());
+            }
             let recurring: serde_json::Value = serde_json::from_str(&r_res.1)?;
             let loans: serde_json::Value = serde_json::from_str(&l_res.1)?;
             let now_ms = Date::now().as_millis() as i64;
