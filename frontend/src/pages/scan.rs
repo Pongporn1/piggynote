@@ -422,7 +422,7 @@ pub fn ScanPage() -> impl IntoView {
         <SubHeader th="สแกนใบเสร็จ" en="Scan receipts" icon="camera" color=BLUE buddy=crate::cast::Who::Raccoon/>
         <label class="card drop pop" style="--i:0">
             <input type="file" accept="image/*" multiple class="hidden-input" on:change=on_files/>
-            <span class="bob" inner_html=icons::svg("camera", 64, BLUE)></span>
+            <span class="bob" inner_html=move || icons::for_pack(st.pack.get(), "camera", 64, BLUE)></span>
             <b class="hand">{move || tr(st.lang.get(), "แตะเพื่อถ่ายรูปหรือเลือกใบเสร็จ", "Tap to snap or pick receipts")}</b>
             <small class="muted">{move || tr(st.lang.get(),
                 "เลือกได้ทีละหลายใบ (สูงสุด 20) · AI อ่านยอด เช็กซ้ำ และจำชื่อที่คุณตั้งให้ผู้รับซ้ำได้ · รูปไม่ถูกเก็บไว้",

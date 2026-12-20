@@ -72,8 +72,8 @@ pub struct AppState {
     pub theme: RwSignal<Theme>,
     /// แพ็กธีม UI/UX ที่กำลังสวมใส่อยู่ (Classic ดีฟอลต์ หรือ Pokémon ที่ปลดล็อกด้วยโค้ด)
     pub pack: RwSignal<crate::pack::ThemePack>,
-    /// สไตล์ตัวละครโปเกม่อนทั้งแอป (false = Official Artwork คมชัด, true = Retro Pixel)
-    pub poke_pixel: RwSignal<bool>,
+    /// สไตล์ตัวละครโปเกม่อนทั้งแอป (Live3D / ActionPmd / Art)
+    pub poke_style: RwSignal<crate::pack::PokeStyle>,
     /// รายการธีมพรีเมียมที่บัญชีนี้ปลดล็อกแล้ว (ซิงค์จากเซิร์ฟเวอร์ — Classic มีในคลังเสมอ)
     pub owned_themes: RwSignal<Vec<String>>,
     /// ท้องฟ้าหลังการ์ดเงินคงเหลือ เปิดอยู่ไหม (จำไว้ในเครื่องนี้ ค่าเริ่มต้น = เปิด)
@@ -202,7 +202,7 @@ impl AppState {
                 _ => Theme::Auto,
             }),
             pack: RwSignal::new(crate::pack::ThemePack::load_local()),
-            poke_pixel: RwSignal::new(crate::pack::load_pixel_mode()),
+            poke_style: RwSignal::new(crate::pack::PokeStyle::load_local()),
             owned_themes: RwSignal::new(Vec::new()),
             sky: RwSignal::new(LocalStorage::get::<bool>(SKY_KEY).unwrap_or(true)),
             font: RwSignal::new(crate::fonts::saved()),
@@ -216,10 +216,10 @@ impl AppState {
         self.pack.set(pack);
     }
 
-    /// เปลี่ยนสไตล์ตัวละครโปเกม่อนทั้งแอป (Artwork vs Pixel) และจำไว้ในเครื่อง
-    pub fn set_poke_pixel(&self, pixel: bool) {
-        crate::pack::save_pixel_mode(pixel);
-        self.poke_pixel.set(pixel);
+    /// เปลี่ยนสไตล์อนิเมชั่นตัวละครโปเกม่อนทั้งแอป (3D Live / 5-Action PMD / Artwork) และจำไว้ในเครื่อง
+    pub fn set_poke_style(&self, style: crate::pack::PokeStyle) {
+        style.save_local();
+        self.poke_style.set(style);
     }
 
     /// ตรวจว่าบัญชีนี้มีแพ็กธีมนี้ในคลังไหม (Classic มีให้เสมอ และธีมที่เปิดฟรีใช้ได้ทุกคน)

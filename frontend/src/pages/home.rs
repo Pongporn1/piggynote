@@ -134,7 +134,7 @@ fn Dashboard() -> impl IntoView {
             None
         };
         let goal_note = match (snap.projection, profile.goal_date.filter(|g| *g >= today)) {
-            (Projection::Until { until, .. }, Some(goal)) => Some(goal_compare(l, until, goal)),
+            (Projection::Until { until, .. }, Some(goal)) => Some(goal_compare(pack, l, until, goal)),
             _ => None,
         };
 
@@ -547,10 +547,10 @@ fn txs_recent(st: crate::state::AppState) -> Vec<piggy_core::Tx> {
 }
 
 /// ข้อความเทียบ "วันที่เงินหมด" กับ "วันเป้าหมาย"
-fn goal_compare(l: i18n::Lang, until: NaiveDate, goal: NaiveDate) -> AnyView {
+fn goal_compare(pack: crate::pack::ThemePack, l: i18n::Lang, until: NaiveDate, goal: NaiveDate) -> AnyView {
     if until >= goal {
         view! {
-            <p class="good"><span inner_html=icons::svg("sparkle", 22, YELLOW)></span>
+            <p class="good"><span inner_html=icons::for_pack(pack, "sparkle", 22, YELLOW)></span>
                 {tr(l, "น่าจะพอถึงเป้าหมาย", "On track for goal")}</p>
         }
         .into_any()
@@ -560,7 +560,7 @@ fn goal_compare(l: i18n::Lang, until: NaiveDate, goal: NaiveDate) -> AnyView {
             i18n::Lang::Th => format!("อาจไม่พอก่อนเป้า {short} วัน"),
             i18n::Lang::En => format!("Short of goal by {short}d"),
         };
-        view! { <p class="bad"><span inner_html=icons::svg("warn", 22, "#ffe59a")></span>{msg}</p> }.into_any()
+        view! { <p class="bad"><span inner_html=icons::for_pack(pack, "warn", 22, "#ffe59a")></span>{msg}</p> }.into_any()
     }
 }
 
@@ -604,7 +604,11 @@ fn Welcome() -> impl IntoView {
 
     view! {
         <div class="welcome">
-            <span class="wiggle" inner_html=icons::svg("piggy", 110, PINK)></span>
+            {move || if st.pack.get().is_pokemon() {
+                crate::cast::sticker_anim(crate::cast::Who::Pig, st.lang.get(), 110, Some(crate::pack::PokeAnim::Hop)).into_any()
+            } else {
+                view! { <span class="wiggle" inner_html=icons::svg("piggy", 110, PINK)></span> }.into_any()
+            }}
             <h2 class="hand">{move || tr(st.lang.get(), "ยินดีต้อนรับ!", "Welcome!")}</h2>
             <div class="card tape">
                 <label>{move || tr(st.lang.get(), "ตอนนี้มีเงินอยู่เท่าไหร่?", "How much money do you have now?")}</label>

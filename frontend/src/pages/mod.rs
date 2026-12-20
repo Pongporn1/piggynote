@@ -484,12 +484,16 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
         (true, Lang::En) => format!("Done saves {}/day → until ~{} ({} short)",
             m(covered_shown), i18n::date_short(l, a.reach), m(a.still_short * a.days as f64)),
     };
+    let pack = st.pack.get_untracked();
+    let is_poke = pack.is_pokemon();
     let rescue = (!a.rescue.is_empty()).then(|| {
         let rows = a.rescue.iter().map(|r| {
             let (icon, color, text) = match r {
-                Rescue::UseSavings { amount } => ("jar", category::MINT, match l {
-                    Lang::Th => format!("ดึงจากกระปุกออม {}", m(*amount)),
-                    Lang::En => format!("Take {} from your savings jar", m(*amount)),
+                Rescue::UseSavings { amount } => ("jar", category::MINT, match (l, is_poke) {
+                    (Lang::Th, true) => format!("ดึงจากคลังออม (Coin Case) {}", m(*amount)),
+                    (Lang::En, true) => format!("Take {} from your Coin Case", m(*amount)),
+                    (Lang::Th, false) => format!("ดึงจากกระปุกออม {}", m(*amount)),
+                    (Lang::En, false) => format!("Take {} from your savings jar", m(*amount)),
                 }),
                 Rescue::CollectLoans { amount } => ("loan", category::PINK, match l {
                     Lang::Th => format!("ทวงเงินที่ให้ยืมไว้ {}", m(*amount)),
@@ -500,7 +504,7 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
                     Lang::En => format!("Find {} of extra income", m(*amount)),
                 }),
             };
-            view! { <li><span inner_html=icons::svg(icon, 26, color)></span><span class="step-text">{text}</span></li> }
+            view! { <li><span inner_html=icons::for_pack(pack, icon, 26, color)></span><span class="step-text">{text}</span></li> }
         }).collect_view();
         view! {
             <b class="plan-sub">{tr(l, "ส่วนที่ยังขาด ปิดได้ด้วย", "To cover the rest")}</b>
@@ -524,9 +528,11 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
                 Ok(saved) => {
                     st.profile.set(Some(saved));
                     st.persist_cache();
-                    st.notify(match l {
-                        Lang::Th => format!("ตั้งงบวันละ {} แล้ว หมูจะช่วยนับให้ทุกวัน", i18n::money(budget)),
-                        Lang::En => format!("Daily budget set to {} — Piggy will keep count", i18n::money(budget)),
+                    st.notify(match (l, st.pack.get_untracked().is_pokemon()) {
+                        (Lang::Th, true) => format!("ตั้งงบวันละ {} แล้ว พิคาชูจะช่วยนับให้ทุกวัน ⚡", i18n::money(budget)),
+                        (Lang::En, true) => format!("Daily budget set to {} — Pikachu will keep count ⚡", i18n::money(budget)),
+                        (Lang::Th, false) => format!("ตั้งงบวันละ {} แล้ว หมูจะช่วยนับให้ทุกวัน", i18n::money(budget)),
+                        (Lang::En, false) => format!("Daily budget set to {} — Piggy will keep count", i18n::money(budget)),
                     });
                 }
                 Err(e) => st.notify(e),
@@ -593,7 +599,7 @@ pub fn overspend_modal(st: AppState, l: Lang, advice: Option<Advice>) -> impl In
         Lang::En => format!("Scope: {}", daily_scope_label(l, &snap.daily_scope)),
     });
     view! {
-        <span class="shake" inner_html=icons::svg("warn", 64, "#ffe59a")></span>
+        <span class="shake" inner_html=icons::for_pack(st.pack.get_untracked(), "warn", 64, "#ffe59a")></span>
         <h3>{tr(l, "เกินงบแล้วนะ!", "Over budget!")}</h3>
         {scope_note.map(|s| view! { <p class="small muted">{s}</p> })}
         {over.map(|o| view! { <p class="big-amt">{format!("+{}", i18n::money(o))}</p> })}
@@ -641,9 +647,11 @@ pub fn payday_split(st: AppState, income: f64) -> Option<piggy_core::payday::Spl
 /// ป๊อปอัปวันเงินเข้า: แผนเดียว ยืนยันทีเดียว (หยอดเป้า + ตั้งงบต่อวัน)
 pub fn payday_modal(st: AppState, l: Lang, s: piggy_core::payday::Split) -> impl IntoView {
     let m = |v: f64| i18n::money(v);
+    let pack = st.pack.get_untracked();
+    let is_poke = pack.is_pokemon();
     let bills = s.bills.iter().take(3).map(|b| view! {
         <li>
-            <span inner_html=icons::svg("calendar", 26, category::YELLOW)></span>
+            <span inner_html=icons::for_pack(pack, "calendar", 26, category::YELLOW)></span>
             <span>{match l {
                 Lang::Th => format!("กันไว้จ่าย{} ({})", b.name, i18n::date_short(l, b.date)),
                 Lang::En => format!("Keep for {} ({})", b.name, i18n::date_short(l, b.date)),
@@ -653,7 +661,7 @@ pub fn payday_modal(st: AppState, l: Lang, s: piggy_core::payday::Split) -> impl
     }).collect_view();
     let save = s.save.clone().map(|(_, name, amount)| view! {
         <li>
-            <span inner_html=icons::svg("jar", 26, category::MINT)></span>
+            <span inner_html=icons::for_pack(pack, "jar", 26, category::MINT)></span>
             <span>{match l { Lang::Th => format!("หยอดเป้า \"{name}\""), Lang::En => format!("Add to \"{name}\"") }}</span>
             <b>{m(amount)}</b>
         </li>
@@ -695,12 +703,16 @@ pub fn payday_modal(st: AppState, l: Lang, s: piggy_core::payday::Split) -> impl
     view! {
         <span class="wiggle">{crate::cast::sticker(crate::cast::Who::Pig, l, 76)}</span>
         <h3>{match l { Lang::Th => format!("เงินเข้า {} แล้ว!", m(s.income)), Lang::En => format!("{} came in!", m(s.income)) }}</h3>
-        <p class="muted">{tr(l, "น้องหมูแบ่งให้แบบนี้ดีไหม?", "How about splitting it like this?")}</p>
+        <p class="muted">{if is_poke {
+            tr(l, "พิคาชูแบ่งให้แบบนี้ดีไหม? ⚡", "Pikachu split it like this — looks good? ⚡")
+        } else {
+            tr(l, "น้องหมูแบ่งให้แบบนี้ดีไหม?", "How about splitting it like this?")
+        }}</p>
         <ul class="pay-list">
             {bills}
             {save}
             <li>
-                <span inner_html=icons::svg("coin", 26, category::PINK)></span>
+                <span inner_html=icons::for_pack(pack, "coin", 26, category::PINK)></span>
                 <span>{match l {
                     Lang::Th => format!("ใช้ได้วันละ (ถึง {})", i18n::date_short(l, s.until)),
                     Lang::En => format!("Daily budget (to {})", i18n::date_short(l, s.until)),
@@ -792,7 +804,7 @@ pub fn goal_reached_modal(st: AppState, l: Lang, reached: NaiveDate) -> impl Int
     let min_date = tomorrow.format("%Y-%m-%d").to_string();
 
     view! {
-        <span inner_html=icons::svg("flag", 58, category::MINT)></span>
+        <span inner_html=icons::for_pack(st.pack.get_untracked(), "flag", 58, category::MINT)></span>
         <h3>{title}</h3>
         <p class="muted">{tr(l, "ตั้งวันเป้าหมายรอบใหม่เพื่อคำนวณงบต่อวัน", "Set a new goal date to keep planning your daily budget.")}</p>
         <div class="goal-modal-field">

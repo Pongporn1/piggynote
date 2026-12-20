@@ -128,15 +128,16 @@ fn Loading() -> impl IntoView {
     view! {
         <div class="center-screen">
             {move || if st.pack.get().is_pokemon() {
-                let src = if st.poke_pixel.get() {
-                    crate::pack::poke_px_url(crate::cast::Who::Pig)
-                } else {
-                    crate::pack::poke_art_url(crate::cast::Who::Pig)
+                let src = match st.poke_style.get() {
+                    crate::pack::PokeStyle::Art => crate::pack::poke_art_url(crate::cast::Who::Pig),
+                    crate::pack::PokeStyle::Live3D | crate::pack::PokeStyle::ActionPmd => {
+                        crate::pack::poke_3d_url(crate::cast::Who::Pig, false)
+                    }
                 };
                 view! {
                     <span class="poke-loader">
                         <span class="poke-loader-ball" aria-hidden="true"></span>
-                        <img class="poke-loader-img" class:is-px=move || st.poke_pixel.get() src=src alt="" width="76" height="76"/>
+                        <img class="poke-loader-img" src=src alt="" width="76" height="76"/>
                     </span>
                     <p class="hand">{move || tr(st.lang.get(), "กำลังเปิด PokéWallet...", "Opening your PokéWallet...")}</p>
                 }
@@ -251,14 +252,15 @@ fn Main() -> impl IntoView {
     view! {
         <header class="top">
             {move || if st.pack.get().is_pokemon() {
-                let src = if st.poke_pixel.get() {
-                    crate::pack::poke_px_url(crate::cast::Who::Pig)
-                } else {
-                    crate::pack::poke_art_url(crate::cast::Who::Pig)
+                let src = match st.poke_style.get() {
+                    crate::pack::PokeStyle::Art => crate::pack::poke_art_url(crate::cast::Who::Pig),
+                    crate::pack::PokeStyle::Live3D | crate::pack::PokeStyle::ActionPmd => {
+                        crate::pack::poke_3d_url(crate::cast::Who::Pig, false)
+                    }
                 };
                 view! {
                     <span class="mood-pig poke-head-mascot">
-                        <img class=if st.poke_pixel.get() { "poke-px" } else { "poke-art" } src=src alt="" width="40" height="40"/>
+                        <img class="poke-art" src=src alt="" width="40" height="40"/>
                     </span>
                 }
                 .into_any()

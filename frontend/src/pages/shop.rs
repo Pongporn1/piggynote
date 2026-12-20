@@ -23,6 +23,7 @@ pub fn ShopPage() -> impl IntoView {
     let feedback = RwSignal::new(None::<(bool, String)>);
     let just_unlocked = RwSignal::new(false);
     let preview_scene = RwSignal::new(0usize); // 0 = totodile, 1 = snorlax, 2 = psyduck
+    let preview_anim = RwSignal::new(pack::PokeAnim::Idle);
 
     // ดึงสิทธิ์คลังธีมล่าสุดจากเซิร์ฟเวอร์ (กรณีเพิ่งปลดล็อกอีกเครื่อง)
     spawn_local(async move {
@@ -255,10 +256,9 @@ pub fn ShopPage() -> impl IntoView {
                             <div class="inv-item poke" class:active=active>
                                 <div class="inv-head">
                                     <div class="inv-thumb poke">
-                                        {move || if st.poke_pixel.get() {
-                                            view! { <img class="poke-px" src=pack::poke_px_url(Who::Pig) alt="" width="40" height="40"/> }.into_any()
-                                        } else {
-                                            view! { <img class="poke-art" src=pack::poke_art_url(Who::Pig) alt="" width="40" height="40"/> }.into_any()
+                                        {move || match st.poke_style.get() {
+                                            pack::PokeStyle::Art => view! { <img class="poke-art" src=pack::poke_art_url(Who::Pig) alt="" width="40" height="40"/> }.into_any(),
+                                            pack::PokeStyle::Live3D | pack::PokeStyle::ActionPmd => view! { <img class="poke-art" src=pack::poke_3d_url(Who::Pig, false) alt="" width="40" height="40"/> }.into_any(),
                                         }}
                                     </div>
                                     <div class="inv-meta">
@@ -393,41 +393,81 @@ pub fn ShopPage() -> impl IntoView {
                 })}
             </div>
 
-            // รายชื่อคู่หูโปเกม่อนทั้ง 10 ตัว (สลับสไตล์ Official Artwork vs Animated Pixel มีผลทั้งแอปทันที)
+            // รายชื่อคู่หูโปเกม่อนทั้ง 10 ตัว (สลับสไตล์ 3D Live / 5-Action PMD / Artwork มีผลทั้งแอปทันที)
             <div class="shop-roster-head">
                 <b class="hand">{move || tr(st.lang.get(), "ทีมคู่หู 10 โปเกม่อน", "10 Pokémon Companions")}</b>
                 <div class="seg shop-mode-seg">
-                    <button type="button" class:on=move || !st.poke_pixel.get() on:click=move |_| st.set_poke_pixel(false)>
-                        "Artwork"
+                    <button type="button" class:on=move || st.poke_style.get() == pack::PokeStyle::Live3D
+                        on:click=move |_| st.set_poke_style(pack::PokeStyle::Live3D)>
+                        "3D Live ✨"
                     </button>
-                    <button type="button" class:on=move || st.poke_pixel.get() on:click=move |_| st.set_poke_pixel(true)>
-                        "Pixel ✨"
+                    <button type="button" class:on=move || st.poke_style.get() == pack::PokeStyle::ActionPmd
+                        on:click=move |_| st.set_poke_style(pack::PokeStyle::ActionPmd)>
+                        {move || tr(st.lang.get(), "5 ท่า 🕹️", "5-Act 🕹️")}
+                    </button>
+                    <button type="button" class:on=move || st.poke_style.get() == pack::PokeStyle::Art
+                        on:click=move |_| st.set_poke_style(pack::PokeStyle::Art)>
+                        "Artwork"
                     </button>
                 </div>
             </div>
+            <Show when=move || st.poke_style.get() == pack::PokeStyle::ActionPmd>
+                <div class="shop-anim-tabs" role="tablist">
+                    {pack::PokeAnim::ALL.into_iter().map(|a| view! {
+                        <button type="button" class="chip" class:on=move || preview_anim.get() == a
+                            on:click=move |_| preview_anim.set(a)>
+                            {move || a.label(st.lang.get())}
+                        </button>
+                    }).collect_view()}
+                </div>
+            </Show>
             <div class="shop-roster">
-                {TEAM.into_iter().map(|w| view! {
-                    <div class="shop-mon">
-                        <div class="shop-mon-pic">
-                            {move || if st.poke_pixel.get() {
-                                view! { <img class="poke-px" src=pack::poke_px_url(w) alt="" loading="lazy" decoding="async"/> }.into_any()
-                            } else {
-                                view! { <img class="poke-art" src=pack::poke_art_url(w) alt="" loading="lazy" decoding="async"/> }.into_any()
-                            }}
-                        </div>
-                        <small class="shop-dex">{pack::poke_dex(w)}</small>
-                        <b>{move || pack::poke_name(w, st.lang.get())}</b>
-                        <small class="muted">{move || pack::poke_role(w, st.lang.get())}</small>
-                    </div>
+                {TEAM.into_iter().map(|w| {
+                    let mon_tap = RwSignal::new(false);
+                    let mon_gen = StoredValue::new(0u32);
+                    let on_mon_tap = move |_| {
+                        let n = mon_gen.get_value().wrapping_add(1);
+                        mon_gen.set_value(n);
+                        mon_tap.set(true);
+                        set_timeout(move || { if mon_gen.try_get_value() == Some(n) { mon_tap.try_set(false); } }, std::time::Duration::from_millis(1200));
+                    };
+                    view! {
+                        <button type="button" class="shop-mon" class:poke-tapped=move || mon_tap.get() on:click=on_mon_tap>
+                            <div class="shop-mon-pic">
+                                {move || match st.poke_style.get() {
+                                    pack::PokeStyle::Live3D => {
+                                        let shiny = mon_tap.get();
+                                        view! { <img class="poke-art" src=pack::poke_3d_url(w, shiny) alt="" loading="lazy" decoding="async"/> }.into_any()
+                                    }
+                                    pack::PokeStyle::ActionPmd => {
+                                        let a = if mon_tap.get() { pack::PokeAnim::Hop } else { preview_anim.get() };
+                                        let (frames, fw, fh, dur_ms) = pack::poke_pmd_meta(w, a);
+                                        let src = pack::poke_pmd_url(w, a);
+                                        view! {
+                                            <span class="poke-pmd" style=format!("--pf:{frames};--pw:{fw};--ph:{fh};--pd:{dur_ms}ms")>
+                                                <img class="poke-pmd-strip" src=src alt="" loading="lazy" decoding="async"/>
+                                            </span>
+                                        }.into_any()
+                                    }
+                                    pack::PokeStyle::Art => {
+                                        view! { <img class="poke-art" src=pack::poke_art_url(w) alt="" loading="lazy" decoding="async"/> }.into_any()
+                                    }
+                                }}
+                            </div>
+                            <small class="shop-dex">{pack::poke_dex(w)}</small>
+                            <b>{move || pack::poke_name(w, st.lang.get())}</b>
+                            <small class="muted">{move || pack::poke_role(w, st.lang.get())}</small>
+                        </button>
+                    }
                 }).collect_view()}
             </div>
 
             // ไฮไลต์สิ่งที่จะเปลี่ยนในแอป
             <ul class="shop-perks">
-                <li>{move || tr(st.lang.get(), "📱 โฉมใหม่ Rotom Phone / Pokédex OS ทั้งโหมดสว่างและมืด (คมชัดอ่านง่าย)", "📱 Full Rotom Phone / Pokédex OS UI across Light & Dark modes")}</li>
-                <li>{move || tr(st.lang.get(), "💚 หลอด HP/EXP, กราฟค่าพลัง Pokédex และกล่องเข็มกลัดยิม 6 เหรียญ", "💚 Game HP/EXP bars, Pokédex stat charts & 6-slot Gym Badge Case")}</li>
-                <li>{move || tr(st.lang.get(), "🎨 ไอคอนคอลแลปครบทุกแท็บ + สลับสไตล์ Artwork / Pixel ทั้งแอปได้ทันที", "🎨 Custom collab icons across tabs + live Artwork / Pixel toggle")}</li>
-                <li>{move || tr(st.lang.get(), "🤖 คู่หู 10 โปเกม่อนในกล่องคำพูดเกม + 3 ฉากแชตพิเศษ", "🤖 10 Pokémon buddies in game dialogue boxes + 3 exclusive chat scenes")}</li>
+                <li>{move || tr(st.lang.get(), "✨ โมเดล 3D ขยับได้ทั้ง 10 ตัว (Showdown) + แปลงร่าง Shiny อัตโนมัติเมื่อเงินเข้า/สตรีคแรง", "✨ Smooth 3D animated sprites for all 10 companions + auto-Shiny on Payday/Streak")}</li>
+                <li>{move || tr(st.lang.get(), "🕹️ โหมด 5 ท่า (PMDCollab): Idle · Hop · Charge · Sleep · Hurt เปลี่ยนตามสภาพเงินและอารมณ์แชต", "🕹️ 5-Action PMD sprites (Idle · Hop · Charge · Sleep · Hurt) driven by cash & chat mood")}</li>
+                <li>{move || tr(st.lang.get(), "👆 แตะตัวละครหน้าหลัก/หน้าย่อย/ร้านค้า เพื่อให้กระโดดตอบโต้พร้อมประกายสีธาตุ", "👆 Tap buddies on Home, subpages & Shop for hop reactions and type bursts")}</li>
+                <li>{move || tr(st.lang.get(), "📱 Rotom Phone / Pokédex OS ครบทุกหน้า: หลอด HP/EXP, กราฟ Pokédex, กล่องเข็มกลัดยิม และ 3 ฉากแชต", "📱 Full Rotom Phone / Pokédex OS: HP/EXP bars, stat charts, Gym Badge Case & 3 chat scenes")}</li>
             </ul>
         </div>
     }

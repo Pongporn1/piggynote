@@ -1,0 +1,16 @@
+Open-Source Pokémon Animation Assets Attribution
+=================================================
+
+This theme pack uses open-source community-curated animated sprites for fan/non-commercial display:
+
+1. Showdown 3D Animated Sprites (Normal & Shiny GIFs: ani3d-*.gif, ani3d-shiny-*.gif)
+   Source: https://github.com/PokeAPI/sprites (sprites/pokemon/other/showdown/)
+   Origin: Smogon / Pokémon Showdown community sprite project (https://github.com/smogon/sprites)
+
+2. Multi-Action Sprites (Idle, Hop, Charge, Sleep, Hurt strips: pmd/*.png)
+   Source: https://github.com/PMDCollab/SpriteCollab (https://sprites.pmdcollab.org/)
+   License: Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
+   Processing: Cropped losslessly to Row 0 (front-facing directional row) with timing from AnimData.xml.
+
+Pokémon and Pokémon character names are trademarks of Nintendo, Creatures Inc., and GAME FREAK Inc.
+This project is a non-commercial fan theme pack and is not affiliated with or endorsed by The Pokémon Company.

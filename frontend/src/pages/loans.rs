@@ -203,7 +203,7 @@ pub fn LoansPage() -> impl IntoView {
                     view! {
                         <div class="loan">
                             <div class="tx">
-                                <span class="tx-ic" inner_html=icons::svg("loan", 38, if ln.direction == LoanDir::Borrow { "#ffc2d1" } else { "#bdebd3" })></span>
+                                <span class="tx-ic" inner_html=icons::for_pack(st.pack.get(), "loan", 38, if ln.direction == LoanDir::Borrow { "#ffc2d1" } else { "#bdebd3" })></span>
                                 <span class="tx-main"><b>{ln.person.clone()}</b>{due_txt}{paid_txt}{note}</span>
                                 <span class="amt" class:income=ln.direction == LoanDir::Lend>{money(if open { ln.outstanding() } else { ln.amount })}</span>
                             </div>

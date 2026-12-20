@@ -271,11 +271,12 @@
       var poke = document.documentElement.getAttribute("data-pack") === "pokemon";
       var msg = document.getElementById("boot-msg");
       if (poke) {
-        var isPx = localStorage.getItem("piggynote.poke_style") === "\"pixel\"";
+        var mode = localStorage.getItem("piggynote.poke_anim_mode");
+        var isArt = mode === "\"art\"";
         var art = document.getElementById("boot-art");
         if (art) {
           art.className = "poke-loader";
-          art.innerHTML = '<span class="poke-loader-ball" aria-hidden="true"></span><img class="poke-loader-img' + (isPx ? ' is-px' : '') + '" src="/themes/pokemon/' + (isPx ? 'px-pig.gif' : 'art-pig.webp') + '" alt="" width="76" height="76"/>';
+          art.innerHTML = '<span class="poke-loader-ball" aria-hidden="true"></span><img class="poke-loader-img" src="/themes/pokemon/' + (isArt ? 'art-pig.webp' : 'ani3d-pig.gif') + '" alt="" width="76" height="76"/>';
         }
         if (msg) msg.textContent = en ? "Opening your PokéWallet..." : "กำลังเปิด PokéWallet...";
       } else if (en && msg) {

@@ -564,7 +564,7 @@ fn PushCard() -> impl IntoView {
 
     view! {
         <div class="card">
-            <h3 class="hand"><span inner_html=icons::svg("bell", 30, "#ffe59a")></span>{move || tr(st.lang.get(), " แจ้งเตือนให้จด", " Daily reminder")}</h3>
+            <h3 class="hand"><span inner_html=move || icons::for_pack(st.pack.get(), "bell", 30, "#ffe59a")></span>{move || tr(st.lang.get(), " แจ้งเตือนให้จด", " Daily reminder")}</h3>
             <p class="muted small">{move || tr(st.lang.get(),
                 "เตือนให้จดทุกวัน (เลือกเวลา หรืออัตโนมัติ)",
                 "Daily logging reminder (pick a time or auto)")}</p>
@@ -834,10 +834,14 @@ fn ProfileCard() -> impl IntoView {
                 <span class="avatar big">
                     {move || match st.avatar.get() {
                         Some(src) => view! { <img src=src alt=""/> }.into_any(),
-                        None => view! { <span inner_html=icons::svg("pig-happy", 60, "#ffc2d1")></span> }.into_any(),
+                        None => if st.pack.get().is_pokemon() {
+                            view! { <span inner_html=crate::pack::pokeball_svg(56)></span> }.into_any()
+                        } else {
+                            view! { <span inner_html=icons::svg("pig-happy", 60, "#ffc2d1")></span> }.into_any()
+                        },
                     }}
                 </span>
-                <span class="avatar-badge" inner_html=icons::svg("camera", 22, "#b5dcf7")></span>
+                <span class="avatar-badge" inner_html=move || icons::for_pack(st.pack.get(), "camera", 22, "#b5dcf7")></span>
             </label>
             <div class="profile-text">
                 <b class="hand">{move || {

@@ -6,7 +6,7 @@
 //! 3. ส่ง "สรุปตัวเลข" (ไม่ใช่รายการดิบ) + ผลจากข้อ 2 + บทสนทนาก่อนหน้า ให้ AI เล่าเป็นภาษาคน
 //! 4. ถ้า AI ใช้ไม่ได้ → ตอบด้วยตัวเลขจากข้อ 2 ตรงๆ แอปยังใช้ได้
 use super::{cat_name, snapshot};
-use crate::{api, cast::{sticker, Who}, i18n::{self, tr, Lang}, state::{use_app, AppState}};
+use crate::{api, cast::{sticker, sticker_anim, Who}, i18n::{self, tr, Lang}, state::{use_app, AppState}};
 use leptos::{prelude::*, task::spawn_local};
 use piggy_core::{agent::Action, ask::{self, Answer, Intent}, highlight::{self, Mark}, cash::Schedule, plan::Projection, Kind, Tx};
 use serde::{Deserialize, Serialize};
@@ -893,7 +893,7 @@ fn WorkRow() -> impl IntoView {
             };
             view! {
                 <div class=move || format!("chat-row work-row who-{}", who.get().key()) aria-live="polite">
-                    <span class="chat-face work-face">{move || sticker(who.get(), l, 44)}</span>
+                    <span class="chat-face work-face">{move || sticker_anim(who.get(), l, 44, Some(crate::pack::PokeAnim::Charge))}</span>
                     <div class="chat-bubble work-bubble">
                         <span class="chat-who work-who">{move || who.get().display_name(st, l)}<small>{move || who.get().display_role(st, l)}</small></span>
                         <div class="work-main">
@@ -1129,7 +1129,7 @@ fn Bubble(m: Msg) -> impl IntoView {
         <div class=row>
             {(!m.me).then(|| view! {
                 <span class="chat-face">
-                    {move || sticker(who, st.lang.get(), if guest { 36 } else { 40 })}
+                    {move || sticker_anim(who, st.lang.get(), if guest { 36 } else { 40 }, Some(crate::pack::PokeAnim::from_chat_mood(&m.mood)))}
                     {(!badge.is_empty()).then(|| view! { <i class="mood-badge" aria-hidden="true">{badge}</i> })}
                 </span>
             })}
@@ -2059,7 +2059,7 @@ pub fn AskPiggy() -> impl IntoView {
                 // ยังไม่ได้คุย: แม่หมอโบกมือทักทาย + การ์ดคำถามแนะนำ
                 <Show when=move || chat.msgs.with(|m| m.is_empty())>
                     <div class="chat-hello">
-                        <span class="hello-cat">{move || sticker(Who::Cat, st.lang.get(), 108)}</span>
+                        <span class="hello-cat">{move || sticker_anim(Who::Cat, st.lang.get(), 108, Some(crate::pack::PokeAnim::Hop))}</span>
                         <h4 class="hand">{move || {
                             let l = st.lang.get();
                             let is_poke = st.pack.get().is_pokemon();

@@ -4,7 +4,7 @@
 //! แสดง Impact Preview (ก่อน → หลัง) และให้กดลงมือทำใน 1 แตะ พร้อมปุ่มย้อนกลับ (Undo) ทันที
 
 use crate::agent_log::{self, AgentSource};
-use crate::cast::sticker;
+use crate::cast::sticker_anim;
 use crate::i18n::{tr, Lang};
 use crate::state::use_app;
 use chrono::{Duration, NaiveDate};
@@ -97,6 +97,11 @@ pub fn ProactiveCards() -> impl IntoView {
                             Urgency::Low => "low",
                         };
                         let is_poke = st.pack.get().is_pokemon();
+                        let boss_anim = match t.kind {
+                            TriggerKind::CashCliff => crate::pack::PokeAnim::Hurt,
+                            TriggerKind::PaydayAutopilot => crate::pack::PokeAnim::Hop,
+                            TriggerKind::Watchdog => crate::pack::PokeAnim::Charge,
+                        };
                         let badge = match (t.kind, is_poke) {
                             (TriggerKind::CashCliff, true) => tr(l, "⚡ Wild Alert · เงินขาดมือ", "⚡ Wild Alert · Cash-Cliff"),
                             (TriggerKind::PaydayAutopilot, true) => tr(l, "⚡ Pay Day · แบ่งเงินเข้า", "⚡ Pay Day · Autopilot"),
@@ -115,7 +120,7 @@ pub fn ProactiveCards() -> impl IntoView {
                         view! {
                             <div class=format!("card proactive-card {urg_cls}")>
                                 <div class="pc-head">
-                                    <span class="pc-boss">{sticker(boss, l, if is_poke { 44 } else { 32 })}</span>
+                                    <span class="pc-boss">{sticker_anim(boss, l, if is_poke { 44 } else { 32 }, Some(boss_anim))}</span>
                                     <div class="pc-titles">
                                         <span class="chip">{badge}</span>
                                         <b class="pc-title">{title}</b>

@@ -93,11 +93,11 @@ pub fn StatsPage() -> impl IntoView {
                     <div inner_html=sketch::day_chart_themed(is_poke, l, &s.daily, today, budget_line)></div>
                     <div class="facts">
                         {s.max_day.map(|(d, v)| view! {
-                            <p><span inner_html=icons::svg("warn", 22, "#ffe59a")></span>
+                            <p><span inner_html=icons::for_pack(pack, "warn", 22, "#ffe59a")></span>
                                 {tr(l, "วันที่ใช้เยอะสุด: ", "Biggest day: ")}<b>{i18n::date_long(l, d)}</b>{format!(" ({})", money(v))}</p>
                         })}
                         {busiest.map(|(i, v)| view! {
-                            <p><span inner_html=icons::svg("calendar", 22, "#fff")></span>
+                            <p><span inner_html=icons::for_pack(pack, "calendar", 22, "#fff")></span>
                                 {tr(l, "ปกติใช้เยอะสุด: ", "You usually spend most on ")}<b>{i18n::weekday_full(l, i)}</b>{format!(" (~{})", money(v))}</p>
                         })}
                     </div>

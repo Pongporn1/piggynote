@@ -462,6 +462,21 @@ pub fn HomePig() -> impl IntoView {
     let st = use_app();
     let Some(skin_cur) = use_context::<Current>() else { return ().into_any() };
     let vital_cur = use_context::<crate::vital::Current>();
+    let tapped = RwSignal::new(false);
+    let tap_gen = StoredValue::new(0u32);
+    let on_tap = move |_| {
+        let n = tap_gen.get_value().wrapping_add(1);
+        tap_gen.set_value(n);
+        tapped.set(true);
+        set_timeout(
+            move || {
+                if tap_gen.try_get_value() == Some(n) {
+                    tapped.try_set(false);
+                }
+            },
+            std::time::Duration::from_millis(1350),
+        );
+    };
     view! {
         {move || {
             let l = st.lang.get();
@@ -469,12 +484,17 @@ pub fn HomePig() -> impl IntoView {
                 let skin = skin_cur.0.try_get();
                 let vital = vital_cur.and_then(|c| c.0.try_get());
                 let (tone, code, label) = crate::pack::poke_status_badge(skin, vital, l);
+                let is_tapped = tapped.get();
+                let anim = is_tapped.then_some(crate::pack::PokeAnim::Hop);
                 view! {
-                    <span class="home-pig poke-home-stage" aria-hidden="true">
-                        <span class="poke-pedestal"></span>
-                        {crate::cast::sticker(W::Pig, l, 114)}
+                    <button type="button" class="home-pig poke-home-stage" class:poke-tapped=is_tapped
+                        aria-label=crate::pack::poke_name(W::Pig, l)
+                        on:click=on_tap>
+                        <span class="poke-pedestal" aria-hidden="true"></span>
+                        {crate::cast::sticker_anim(W::Pig, l, 114, anim)}
+                        {is_tapped.then(|| view! { <span class="poke-burst" aria-hidden="true"></span> })}
                         <span class=format!("poke-status-pill st-{tone}")><b>{code}</b>" "{label}</span>
-                    </span>
+                    </button>
                 }
                 .into_any()
             } else {

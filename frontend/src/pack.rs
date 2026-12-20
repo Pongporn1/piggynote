@@ -9,20 +9,119 @@ use gloo_storage::{LocalStorage, Storage};
 use piggy_core::discipline::{THEME_CLASSIC, THEME_POKEMON};
 
 pub const PACK_KEY: &str = "piggynote.pack";
-pub const POKE_STYLE_KEY: &str = "piggynote.poke_style";
+pub const POKE_ANIM_KEY: &str = "piggynote.poke_anim_mode";
 
 pub const SCENE_TOTODILE: &str = "/themes/pokemon/scene-totodile.webp";
 pub const SCENE_SNORLAX: &str = "/themes/pokemon/scene-snorlax.webp";
 pub const SCENE_PSYDUCK: &str = "/themes/pokemon/scene-psyduck.webp";
 
-/// โหลดสไตล์ภาพโปเกม่อน (ค่าเริ่มต้น false = Official Artwork คมชัดทั้งแอป, true = Pixel ทั้งแอป)
-pub fn load_pixel_mode() -> bool {
-    LocalStorage::get::<String>(POKE_STYLE_KEY).is_ok_and(|s| s == "pixel")
+/// สไตล์ตัวละครโปเกม่อน 3 แบบทั้งแอป (ใช้เหมือนกันทุกหน้า ทุกขนาด)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PokeStyle {
+    /// โมเดล 3D ขยับลื่นจาก PokeAPI/Showdown + Shiny อัตโนมัติเมื่อเงินเข้า/สตรีคแรง (ค่าเริ่มต้น)
+    #[default]
+    Live3D,
+    /// สไปรต์ 5 ท่า (Idle / Hop / Charge / Sleep / Hurt) จาก PMDCollab/SpriteCollab (CC BY-NC 4.0)
+    ActionPmd,
+    /// ภาพ Official Artwork คมชัดนิ่ง
+    Art,
 }
 
-/// บันทึกสไตล์ภาพโปเกม่อนลงเครื่อง ("pixel" หรือ "art")
-pub fn save_pixel_mode(pixel: bool) {
-    let _ = LocalStorage::set(POKE_STYLE_KEY, if pixel { "pixel" } else { "art" });
+impl PokeStyle {
+    pub fn id(self) -> &'static str {
+        match self {
+            PokeStyle::Live3D => "3d",
+            PokeStyle::ActionPmd => "pmd",
+            PokeStyle::Art => "art",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id.trim() {
+            "pmd" => PokeStyle::ActionPmd,
+            "art" => PokeStyle::Art,
+            _ => PokeStyle::Live3D,
+        }
+    }
+
+    pub fn load_local() -> Self {
+        LocalStorage::get::<String>(POKE_ANIM_KEY)
+            .map(|s| Self::from_id(&s))
+            .unwrap_or(PokeStyle::Live3D)
+    }
+
+    pub fn save_local(self) {
+        let _ = LocalStorage::set(POKE_ANIM_KEY, self.id());
+    }
+}
+
+/// ท่าอนิเมชั่นจริง 5 ท่าจาก PMDCollab/SpriteCollab
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PokeAnim {
+    #[default]
+    Idle,
+    Hop,
+    Charge,
+    Sleep,
+    Hurt,
+}
+
+impl PokeAnim {
+    pub const ALL: [PokeAnim; 5] = [
+        PokeAnim::Idle,
+        PokeAnim::Hop,
+        PokeAnim::Charge,
+        PokeAnim::Sleep,
+        PokeAnim::Hurt,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            PokeAnim::Idle => "idle",
+            PokeAnim::Hop => "hop",
+            PokeAnim::Charge => "charge",
+            PokeAnim::Sleep => "sleep",
+            PokeAnim::Hurt => "hurt",
+        }
+    }
+
+    pub fn label(self, l: Lang) -> &'static str {
+        match self {
+            PokeAnim::Idle => tr(l, "พักยืน", "Idle"),
+            PokeAnim::Hop => tr(l, "กระโดดดีใจ", "Hop"),
+            PokeAnim::Charge => tr(l, "ชาร์จพลัง", "Charge"),
+            PokeAnim::Sleep => tr(l, "หลับ", "Sleep"),
+            PokeAnim::Hurt => tr(l, "ตกใจ/เจ็บ", "Hurt"),
+        }
+    }
+
+    pub fn from_state(skin: Option<crate::skin::Skin>, vital: Option<crate::vital::Vital>) -> Self {
+        use crate::skin::Skin;
+        use crate::vital::Vital;
+        match vital {
+            Some(Vital::Fainted | Vital::Tired) => return PokeAnim::Sleep,
+            Some(Vital::Weak) => return PokeAnim::Hurt,
+            _ => {}
+        }
+        match skin {
+            Some(Skin::Storm | Skin::Chilly) => PokeAnim::Hurt,
+            Some(Skin::Payday | Skin::Hero | Skin::Blossom) => PokeAnim::Hop,
+            Some(Skin::Tycoon | Skin::Hardhat) => PokeAnim::Charge,
+            _ => match vital {
+                Some(Vital::Thriving) => PokeAnim::Hop,
+                _ => PokeAnim::Idle,
+            },
+        }
+    }
+
+    pub fn from_chat_mood(mood: &str) -> Self {
+        match mood {
+            "happy" | "proud" => PokeAnim::Hop,
+            "angry" | "shocked" | "sad" => PokeAnim::Hurt,
+            "thinking" | "smug" => PokeAnim::Charge,
+            _ => PokeAnim::Idle,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -67,8 +166,8 @@ impl ThemePack {
             ),
             ThemePack::Pokemon => tr(
                 l,
-                "แปลงโฉมทั้งแอปเป็น Rotom Phone / Pokédex OS: หลอด HP/EXP, กล่องเข็มกลัดยิม, ไอคอน Pokéball, คู่หู 10 ตัว (Artwork/Pixel) และ 3 ฉากแชต",
-                "Full Rotom Phone / Pokédex OS overhaul: HP/EXP bars, Gym Badge Case, Poké icons, 10 companions (Artwork/Pixel) & 3 chat scenes",
+                "Rotom Phone / Pokédex OS เต็มรูปแบบ: โมเดล 3D ขยับ + Shiny, สไปรต์ 5 ท่า (Idle/Hop/Charge/Sleep/Hurt), แตะตัวละครเด้งตอบโต้, หลอด HP/EXP และกล่องเข็มกลัดยิม",
+                "Full Rotom Phone / Pokédex OS: 3D animated + auto-Shiny, 5-action PMD sprites (Idle/Hop/Charge/Sleep/Hurt), tap reactions, HP/EXP bars & Gym Badge Case",
             ),
         }
     }
@@ -245,19 +344,98 @@ pub fn poke_art_url(who: Who) -> &'static str {
     }
 }
 
-/// ลิงก์ภาพ Pixel เคลื่อนไหว (Animated GIF จาก PokeAPI/sprites)
-pub fn poke_px_url(who: Who) -> &'static str {
-    match who {
-        Who::Pig => "/themes/pokemon/px-pig.gif",
-        Who::Cat => "/themes/pokemon/px-cat.gif",
-        Who::Owl => "/themes/pokemon/px-owl.gif",
-        Who::Shiba => "/themes/pokemon/px-shiba.gif",
-        Who::Rabbit => "/themes/pokemon/px-rabbit.gif",
-        Who::Squirrel => "/themes/pokemon/px-squirrel.gif",
-        Who::Sloth => "/themes/pokemon/px-sloth.gif",
-        Who::Fox => "/themes/pokemon/px-fox.gif",
-        Who::Turtle => "/themes/pokemon/px-turtle.gif",
-        Who::Raccoon => "/themes/pokemon/px-raccoon.gif",
+/// วันเงินเข้า / สตรีคแรง / การเงินแกร่ง → แปลงร่างเป็น Shiny อัตโนมัติในโหมด 3D Live!
+pub fn poke_is_shiny(skin: Option<crate::skin::Skin>) -> bool {
+    matches!(
+        skin,
+        Some(crate::skin::Skin::Payday | crate::skin::Skin::Hero | crate::skin::Skin::Tycoon)
+    )
+}
+
+/// ลิงก์ Showdown 3D Animated GIF จาก PokeAPI/sprites (ปกติหรือ Shiny)
+pub fn poke_3d_url(who: Who, shiny: bool) -> &'static str {
+    match (who, shiny) {
+        (Who::Pig, false) => "/themes/pokemon/ani3d-pig.gif",
+        (Who::Cat, false) => "/themes/pokemon/ani3d-cat.gif",
+        (Who::Owl, false) => "/themes/pokemon/ani3d-owl.gif",
+        (Who::Shiba, false) => "/themes/pokemon/ani3d-shiba.gif",
+        (Who::Rabbit, false) => "/themes/pokemon/ani3d-rabbit.gif",
+        (Who::Squirrel, false) => "/themes/pokemon/ani3d-squirrel.gif",
+        (Who::Sloth, false) => "/themes/pokemon/ani3d-sloth.gif",
+        (Who::Fox, false) => "/themes/pokemon/ani3d-fox.gif",
+        (Who::Turtle, false) => "/themes/pokemon/ani3d-turtle.gif",
+        (Who::Raccoon, false) => "/themes/pokemon/ani3d-raccoon.gif",
+        (Who::Pig, true) => "/themes/pokemon/ani3d-shiny-pig.gif",
+        (Who::Cat, true) => "/themes/pokemon/ani3d-shiny-cat.gif",
+        (Who::Owl, true) => "/themes/pokemon/ani3d-shiny-owl.gif",
+        (Who::Shiba, true) => "/themes/pokemon/ani3d-shiny-shiba.gif",
+        (Who::Rabbit, true) => "/themes/pokemon/ani3d-shiny-rabbit.gif",
+        (Who::Squirrel, true) => "/themes/pokemon/ani3d-shiny-squirrel.gif",
+        (Who::Sloth, true) => "/themes/pokemon/ani3d-shiny-sloth.gif",
+        (Who::Fox, true) => "/themes/pokemon/ani3d-shiny-fox.gif",
+        (Who::Turtle, true) => "/themes/pokemon/ani3d-shiny-turtle.gif",
+        (Who::Raccoon, true) => "/themes/pokemon/ani3d-shiny-raccoon.gif",
+    }
+}
+
+/// ลิงก์ PNG strip แถวหน้าจาก PMDCollab/SpriteCollab (CC BY-NC 4.0)
+pub fn poke_pmd_url(who: Who, anim: PokeAnim) -> String {
+    format!("/themes/pokemon/pmd/{}-{}.png", who.key(), anim.key())
+}
+
+/// ข้อมูลเฟรมจริงจาก `AnimData.xml` ของ PMDCollab/SpriteCollab: `(frames, frame_w, frame_h, dur_ms)`
+pub fn poke_pmd_meta(who: Who, anim: PokeAnim) -> (u16, u16, u16, u32) {
+    match (who, anim) {
+        (Who::Pig, PokeAnim::Idle) => (6, 40, 56, 883),
+        (Who::Pig, PokeAnim::Hop) => (10, 40, 88, 400),
+        (Who::Pig, PokeAnim::Charge) => (10, 40, 40, 333),
+        (Who::Pig, PokeAnim::Sleep) => (2, 32, 40, 1083),
+        (Who::Pig, PokeAnim::Hurt) => (2, 48, 64, 260),
+        (Who::Cat, PokeAnim::Idle) => (4, 32, 48, 533),
+        (Who::Cat, PokeAnim::Hop) => (10, 32, 88, 400),
+        (Who::Cat, PokeAnim::Charge) => (10, 32, 40, 333),
+        (Who::Cat, PokeAnim::Sleep) => (2, 32, 32, 1083),
+        (Who::Cat, PokeAnim::Hurt) => (2, 48, 64, 260),
+        (Who::Owl, PokeAnim::Idle) => (6, 24, 32, 933),
+        (Who::Owl, PokeAnim::Hop) => (10, 32, 80, 400),
+        (Who::Owl, PokeAnim::Charge) => (10, 32, 32, 333),
+        (Who::Owl, PokeAnim::Sleep) => (2, 24, 24, 1083),
+        (Who::Owl, PokeAnim::Hurt) => (2, 40, 56, 260),
+        (Who::Shiba, PokeAnim::Idle) => (3, 40, 48, 767),
+        (Who::Shiba, PokeAnim::Hop) => (10, 32, 88, 400),
+        (Who::Shiba, PokeAnim::Charge) => (10, 32, 40, 333),
+        (Who::Shiba, PokeAnim::Sleep) => (2, 32, 32, 1083),
+        (Who::Shiba, PokeAnim::Hurt) => (2, 48, 48, 260),
+        (Who::Rabbit, PokeAnim::Idle) => (2, 24, 32, 533),
+        (Who::Rabbit, PokeAnim::Hop) => (10, 32, 80, 400),
+        (Who::Rabbit, PokeAnim::Charge) => (10, 24, 40, 333),
+        (Who::Rabbit, PokeAnim::Sleep) => (2, 32, 24, 1083),
+        (Who::Rabbit, PokeAnim::Hurt) => (2, 48, 48, 260),
+        (Who::Squirrel, PokeAnim::Idle) => (4, 32, 32, 800),
+        (Who::Squirrel, PokeAnim::Hop) => (10, 24, 80, 400),
+        (Who::Squirrel, PokeAnim::Charge) => (10, 24, 40, 333),
+        (Who::Squirrel, PokeAnim::Sleep) => (2, 24, 32, 1083),
+        (Who::Squirrel, PokeAnim::Hurt) => (2, 40, 56, 260),
+        (Who::Sloth, PokeAnim::Idle) => (6, 32, 64, 867),
+        (Who::Sloth, PokeAnim::Hop) => (10, 32, 96, 400),
+        (Who::Sloth, PokeAnim::Charge) => (10, 32, 48, 333),
+        (Who::Sloth, PokeAnim::Sleep) => (2, 40, 24, 1083),
+        (Who::Sloth, PokeAnim::Hurt) => (2, 48, 64, 260),
+        (Who::Fox, PokeAnim::Idle) => (4, 32, 32, 1400),
+        (Who::Fox, PokeAnim::Hop) => (10, 24, 80, 400),
+        (Who::Fox, PokeAnim::Charge) => (10, 32, 32, 333),
+        (Who::Fox, PokeAnim::Sleep) => (2, 24, 24, 1083),
+        (Who::Fox, PokeAnim::Hurt) => (2, 40, 56, 260),
+        (Who::Turtle, PokeAnim::Idle) => (7, 32, 48, 833),
+        (Who::Turtle, PokeAnim::Hop) => (10, 32, 80, 400),
+        (Who::Turtle, PokeAnim::Charge) => (10, 24, 32, 333),
+        (Who::Turtle, PokeAnim::Sleep) => (2, 24, 32, 1083),
+        (Who::Turtle, PokeAnim::Hurt) => (2, 48, 56, 260),
+        (Who::Raccoon, PokeAnim::Idle) => (4, 24, 40, 1200),
+        (Who::Raccoon, PokeAnim::Hop) => (10, 32, 80, 400),
+        (Who::Raccoon, PokeAnim::Charge) => (10, 24, 40, 333),
+        (Who::Raccoon, PokeAnim::Sleep) => (2, 24, 40, 1167),
+        (Who::Raccoon, PokeAnim::Hurt) => (2, 40, 56, 260),
     }
 }
 
@@ -418,6 +596,19 @@ pub fn poke_icon_svg(name: &str, size: u32) -> Option<String> {
         "back" => wrap(
             r##"<path d="M29 10 L15 24 L29 38" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>"##,
         ),
+        // Rotom Alert Warning Triangle
+        "warn" => wrap(
+            r##"<path d="M24 7 L43 40 H5 Z" fill="#ffcb05" stroke="#1e293b" stroke-width="2.6" stroke-linejoin="round"/>
+<rect x="22" y="18" width="4" height="12" rx="2" fill="#1e293b"/>
+<circle cx="24" cy="34.5" r="2.3" fill="#1e293b"/>"##,
+        ),
+        // Soothe Bell notification icon
+        "bell" => wrap(
+            r##"<path d="M24 8 C15 8 12 15 12 24 L8 34 H40 L36 24 C36 15 33 8 24 8 Z" fill="#ffcb05" stroke="#1e293b" stroke-width="2.6" stroke-linejoin="round"/>
+<circle cx="24" cy="6" r="3" fill="#ef5350" stroke="#1e293b" stroke-width="2"/>
+<path d="M19 35 A5 5 0 0 0 29 35" fill="#f59e0b" stroke="#1e293b" stroke-width="2.4" stroke-linecap="round"/>
+<circle cx="24" cy="24" r="2.2" fill="#b45309"/>"##,
+        ),
         _ => None,
     }
 }
@@ -514,8 +705,57 @@ mod tests {
             assert!(!poke_aliases(who).is_empty(), "{who:?}");
             assert!(poke_dex(who).starts_with('#'), "{who:?}");
             assert!(poke_art_url(who).starts_with("/themes/pokemon/art-") && poke_art_url(who).ends_with(".webp"));
-            assert!(poke_px_url(who).starts_with("/themes/pokemon/px-") && poke_px_url(who).ends_with(".gif"));
+            assert!(poke_3d_url(who, false).starts_with("/themes/pokemon/ani3d-") && poke_3d_url(who, false).ends_with(".gif"));
+            assert!(poke_3d_url(who, true).starts_with("/themes/pokemon/ani3d-shiny-") && poke_3d_url(who, true).ends_with(".gif"));
+            for anim in PokeAnim::ALL {
+                let (frames, fw, fh, dur_ms) = poke_pmd_meta(who, anim);
+                assert!(frames >= 2 && fw > 0 && fh > 0 && dur_ms >= 200, "{who:?} {anim:?}");
+                assert!(poke_pmd_url(who, anim).ends_with(".png"));
+            }
         }
+    }
+
+    #[test]
+    fn all_pokemon_animation_assets_exist_on_disk() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("public");
+        for who in TEAM {
+            for rel in [
+                poke_art_url(who).to_string(),
+                poke_3d_url(who, false).to_string(),
+                poke_3d_url(who, true).to_string(),
+            ] {
+                let full = base.join(rel.trim_start_matches('/'));
+                let len = std::fs::metadata(&full)
+                    .unwrap_or_else(|e| panic!("missing asset {}: {e}", full.display()))
+                    .len();
+                assert!(len > 1000, "asset too small: {} ({len} B)", full.display());
+            }
+            for anim in PokeAnim::ALL {
+                let rel = poke_pmd_url(who, anim);
+                let full = base.join(rel.trim_start_matches('/'));
+                let len = std::fs::metadata(&full)
+                    .unwrap_or_else(|e| panic!("missing PMD asset {}: {e}", full.display()))
+                    .len();
+                assert!(len > 200, "PMD asset too small: {} ({len} B)", full.display());
+            }
+        }
+        assert!(base.join("themes/pokemon/CREDITS.txt").exists());
+    }
+
+    #[test]
+    fn poke_style_and_anim_mappings_work() {
+        assert_eq!(PokeStyle::from_id("3d"), PokeStyle::Live3D);
+        assert_eq!(PokeStyle::from_id("pmd"), PokeStyle::ActionPmd);
+        assert_eq!(PokeStyle::from_id("art"), PokeStyle::Art);
+        assert_eq!(PokeStyle::from_id("unknown"), PokeStyle::Live3D);
+        assert_eq!(PokeAnim::from_state(None, Some(crate::vital::Vital::Fainted)), PokeAnim::Sleep);
+        assert_eq!(PokeAnim::from_state(Some(crate::skin::Skin::Storm), Some(crate::vital::Vital::Fine)), PokeAnim::Hurt);
+        assert_eq!(PokeAnim::from_state(Some(crate::skin::Skin::Payday), Some(crate::vital::Vital::Fine)), PokeAnim::Hop);
+        assert_eq!(PokeAnim::from_state(Some(crate::skin::Skin::Tycoon), Some(crate::vital::Vital::Fine)), PokeAnim::Charge);
+        assert_eq!(PokeAnim::from_chat_mood("happy"), PokeAnim::Hop);
+        assert_eq!(PokeAnim::from_chat_mood("angry"), PokeAnim::Hurt);
+        assert_eq!(PokeAnim::from_chat_mood("thinking"), PokeAnim::Charge);
+        assert_eq!(PokeAnim::from_chat_mood("neutral"), PokeAnim::Idle);
     }
 
     #[test]
@@ -544,7 +784,7 @@ mod tests {
         for name in [
             "piggy", "nav-home", "nav-stats", "nav-list", "nav-gear", "camera", "loan", "repeat",
             "calendar", "jar", "hourglass", "flame", "flag", "trophy", "medal", "coin", "sparkle",
-            "back",
+            "back", "warn", "bell",
         ] {
             let s = poke_icon_svg(name, 28).unwrap_or_else(|| panic!("missing icon {name}"));
             assert!(s.contains("<svg") && s.contains("</svg>") && !s.contains("url(#wob)"), "{name}");

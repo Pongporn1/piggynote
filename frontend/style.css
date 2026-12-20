@@ -3985,6 +3985,10 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
 .nav-btn.plus:active > span.pokeball-plus .pokeball-ic {
   transform: rotate(28deg) scale(.92);
 }
+/* กัน .nav-btn.plus.active > span หมุน Pokéball ตะแคง 90° */
+:root[data-pack="pokemon"] .nav-btn.plus.active > span.pokeball-plus {
+  transform: scale(1.08);
+}
 
 /* ---------- 4) ตัวละครโปเกม่อน & กล่องคำพูดแบบเกม (cast.rs / skin.rs) ---------- */
 .poke-buddy {
@@ -4001,25 +4005,126 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   display: block;
   pointer-events: none;
 }
+.poke-buddy.is-3d .poke-sprite {
+  image-rendering: auto;
+  filter: drop-shadow(0 2px 0 rgba(23, 32, 56, .2));
+}
+.poke-buddy.is-3d.is-shiny .poke-sprite {
+  filter: drop-shadow(0 0 8px rgba(255, 203, 5, .75)) drop-shadow(0 2px 0 rgba(23, 32, 56, .22));
+}
+.poke-shiny-tag {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  font-size: .72rem;
+  line-height: 1;
+  pointer-events: none;
+  animation: poke-caret 1.6s ease-in-out infinite;
+}
 .poke-buddy.is-px .poke-sprite {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
   filter: drop-shadow(0 1.5px 0 rgba(23, 32, 56, .24));
 }
-.poke-buddy.is-art {
+/* PMDCollab 5-Action Sprite Strip Engine (GPU compositor-only steps()) */
+.poke-buddy.is-pmd {
+  place-items: end center;
+  padding-bottom: 4px;
+}
+.poke-pmd {
+  position: relative;
+  overflow: hidden;
+  width: min(calc(var(--bd, 60px) * .9), calc(var(--bd, 60px) * .9 * var(--pw) / var(--ph)));
+  aspect-ratio: var(--pw) / var(--ph);
+  display: block;
+}
+.poke-pmd-strip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  width: calc(var(--pf) * 100%);
+  max-width: none;
+  max-height: none;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  animation: poke-strip var(--pd, 700ms) steps(var(--pf), end) infinite;
+  will-change: transform;
+}
+@keyframes poke-strip {
+  from { transform: translateX(0); }
+  to { transform: translateX(-100%); }
+}
+.poke-buddy.is-pmd.anim-sleep::after {
+  content: "zZ";
+  position: absolute;
+  top: 2px;
+  right: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .68rem;
+  font-weight: 900;
+  color: #60a5fa;
+  pointer-events: none;
+  animation: poke-zzz 2.2s ease-in-out infinite;
+}
+@keyframes poke-zzz {
+  0%, 100% { transform: translate(0, 2px); opacity: .35; }
+  50% { transform: translate(4px, -6px); opacity: 1; }
+}
+/* ปล่อยให้ .chat-row.mood-* ของแชตคุมท่าทางอารมณ์ได้ ไม่ถูก poke-bob ทับ */
+.poke-buddy.is-art:not(.chat-face > *) {
   animation: poke-bob 3.6s ease-in-out infinite;
 }
 .poke-buddy.is-art .poke-sprite {
   filter: drop-shadow(0 0 1.5px #fffdf8) drop-shadow(0 3px 0 rgba(23, 32, 56, .2));
 }
 .poke-buddy.vit-fainted { animation: none; }
-.poke-buddy.vit-fainted .poke-sprite { filter: grayscale(.55) opacity(.78); }
-.poke-buddy.vit-tired .poke-sprite { filter: saturate(.8) drop-shadow(0 2px 0 rgba(23, 32, 56, .2)); }
+.poke-buddy.vit-fainted .poke-sprite,
+.poke-buddy.vit-fainted .poke-pmd-strip { filter: grayscale(.55) opacity(.78); }
+.poke-buddy.vit-tired .poke-sprite,
+.poke-buddy.vit-tired .poke-pmd-strip { filter: saturate(.8) drop-shadow(0 2px 0 rgba(23, 32, 56, .2)); }
 .poke-buddy.skin-payday .poke-sprite,
 .poke-buddy.skin-tycoon .poke-sprite,
 .poke-buddy.skin-hero .poke-sprite {
   filter: drop-shadow(0 0 7px color-mix(in srgb, var(--ptype, #ffcb05) 68%, transparent)) drop-shadow(0 2px 0 rgba(23, 32, 56, .22));
 }
+/* ปฏิกิริยาตอนแตะตัวละคร (Hop + ประกายสีธาตุ) */
+@keyframes poke-tap-jump {
+  0% { transform: translateY(0) scale(1, 1); }
+  22% { transform: translateY(3px) scale(1.1, .9); }
+  50% { transform: translateY(-12px) scale(.94, 1.08); }
+  76% { transform: translateY(0) scale(1.05, .95); }
+  100% { transform: translateY(0) scale(1, 1); }
+}
+@keyframes poke-burst-ring {
+  0% { transform: translate(-50%, -50%) scale(.3); opacity: .9; }
+  100% { transform: translate(-50%, -50%) scale(1.35); opacity: 0; }
+}
+.poke-tapped .poke-buddy,
+.poke-tapped .shop-mon-pic {
+  animation: poke-tap-jump .52s var(--spring) both !important;
+}
+.poke-burst {
+  position: absolute;
+  left: 50%;
+  top: 48%;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: 3px solid var(--ptype, #ffcb05);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--ptype, #ffcb05) 65%, transparent);
+  pointer-events: none;
+  animation: poke-burst-ring .55s ease-out forwards;
+}
+/* ยืนยันแอนิเมชันอารมณ์แชตให้ทำงานครบทุกโหมดของโปเกม่อน */
+.chat-row.mood-angry .chat-face > .poke-buddy { animation: m-shake .5s ease-in-out 3, m-huff 2.2s ease-in-out 1.6s infinite; }
+.chat-row.mood-shocked .chat-face > .poke-buddy { animation: m-jump .6s var(--spring) 2; }
+.chat-row.mood-smug .chat-face > .poke-buddy { transform-origin: 50% 100%; animation: m-tilt 2.4s ease-in-out infinite; }
+.chat-row.mood-happy .chat-face > .poke-buddy,
+.chat-row.mood-proud .chat-face > .poke-buddy { animation: m-bounce .7s ease-in-out infinite; }
+.chat-row.mood-sad .chat-face > .poke-buddy { transform-origin: 50% 100%; animation: m-droop 3s ease-in-out infinite; filter: saturate(.78); }
+.chat-row.mood-thinking .chat-face > .poke-buddy { transform-origin: 50% 100%; animation: m-sway 2.6s ease-in-out infinite; }
 
 /* Pokémon Game Dialogue Box (<Buddy>) */
 .buddy.poke-dialogue {
@@ -4040,6 +4145,9 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   place-items: center;
   padding: 4px;
   overflow: hidden;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
 }
 .poke-shadow {
   position: absolute;
@@ -4246,6 +4354,17 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
 .balance-card:has(.poke-sky-stage.t-night) .muted {
   color: #cbd5e1;
 }
+.balance-card:has(.poke-sky-stage.t-night) .green { color: #86efac; }
+.balance-card:has(.poke-sky-stage.t-night) .red { color: #fca5a5; }
+.balance-card:has(.poke-sky-stage.t-night) .habit-row {
+  background: rgba(15, 23, 42, .68) !important;
+  color: #f1f5ff;
+  border-color: rgba(148, 163, 184, .38);
+}
+.balance-card:has(.poke-sky-stage.t-night) .habit-row b,
+.balance-card:has(.poke-sky-stage.t-night) .habit-row small {
+  color: #e2e8f0;
+}
 .balance-card:has(.poke-sky-stage) .habit-row {
   background: color-mix(in srgb, var(--card) 92%, transparent) !important;
   border-radius: 12px;
@@ -4257,8 +4376,13 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   flex-direction: column;
   align-items: center;
   margin: -10px -4px -2px 0;
+  padding: 0;
+  border: none;
+  background: none;
   position: relative;
   animation: none;
+  pointer-events: auto;
+  cursor: pointer;
 }
 .poke-pedestal {
   position: absolute;
@@ -4547,6 +4671,22 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
     background: linear-gradient(115deg, #2a2544 0%, #202944 100%);
   }
 }
+:root[data-pack="pokemon"] .quick-btn.quick-shop {
+  background: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--yellow) 28%, var(--card)) 0%,
+    color-mix(in srgb, var(--blue) 18%, var(--card)) 100%
+  );
+  border-color: var(--border);
+}
+:root[data-pack="pokemon"][data-theme="dark"] .quick-btn.quick-shop {
+  background: linear-gradient(115deg, #2a2342 0%, #192b4c 100%);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-pack="pokemon"]:not([data-theme="light"]) .quick-btn.quick-shop {
+    background: linear-gradient(115deg, #2a2342 0%, #192b4c 100%);
+  }
+}
 
 .settings-shop-row {
   display: flex;
@@ -4806,6 +4946,16 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
 @media (min-width: 560px) {
   .shop-roster { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
+.shop-anim-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+.shop-anim-tabs .chip {
+  padding: 4px 10px;
+  font-size: .78rem;
+}
 .shop-mon {
   display: flex;
   flex-direction: column;
@@ -4816,18 +4966,28 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   border-radius: 14px;
   border: 2px solid var(--line);
   background: var(--field);
+  color: var(--ink);
+  cursor: pointer;
 }
 .shop-mon-pic {
+  --bd: 60px;
   width: 60px;
   height: 60px;
   display: grid;
   place-items: center;
+  overflow: hidden;
 }
 .shop-mon-pic img {
   max-width: 56px;
   max-height: 56px;
   width: auto;
   height: auto;
+}
+.shop-mon-pic img.poke-pmd-strip {
+  max-width: none;
+  max-height: none;
+  width: calc(var(--pf) * 100%);
+  height: 100%;
 }
 .shop-dex {
   font-size: .68rem;
@@ -4971,5 +5131,11 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   .poke-loader-ball,
   .poke-loader-img,
   .poke-buddy.is-art,
-  .poke-dlg-next { animation: none !important; }
+  .poke-dlg-next,
+  .poke-pmd-strip,
+  .poke-shiny-tag,
+  .poke-buddy.is-pmd.anim-sleep::after,
+  .poke-tapped .poke-buddy,
+  .poke-tapped .shop-mon-pic,
+  .poke-burst { animation: none !important; }
 }

@@ -50,7 +50,7 @@ pub fn HistoryPage() -> impl IntoView {
             if groups.is_empty() {
                 return view! {
                     <div class="card empty">
-                        <span inner_html=icons::svg("nav-list", 56, "#fff")></span>
+                        <span inner_html=icons::for_pack(st.pack.get(), "nav-list", 56, "#fff")></span>
                         <p>{tr(l, "ยังไม่มีรายการ", "Nothing here yet")}</p>
                     </div>
                 }.into_any();
