@@ -128,10 +128,15 @@ fn Loading() -> impl IntoView {
     view! {
         <div class="center-screen">
             {move || if st.pack.get().is_pokemon() {
+                let src = if st.poke_pixel.get() {
+                    crate::pack::poke_px_url(crate::cast::Who::Pig)
+                } else {
+                    crate::pack::poke_art_url(crate::cast::Who::Pig)
+                };
                 view! {
                     <span class="poke-loader">
                         <span class="poke-loader-ball" aria-hidden="true"></span>
-                        <img class="poke-loader-img" src=crate::pack::poke_px_url(crate::cast::Who::Pig) alt="" width="76" height="76"/>
+                        <img class="poke-loader-img" class:is-px=move || st.poke_pixel.get() src=src alt="" width="76" height="76"/>
                     </span>
                     <p class="hand">{move || tr(st.lang.get(), "กำลังเปิด PokéWallet...", "Opening your PokéWallet...")}</p>
                 }
@@ -246,9 +251,14 @@ fn Main() -> impl IntoView {
     view! {
         <header class="top">
             {move || if st.pack.get().is_pokemon() {
+                let src = if st.poke_pixel.get() {
+                    crate::pack::poke_px_url(crate::cast::Who::Pig)
+                } else {
+                    crate::pack::poke_art_url(crate::cast::Who::Pig)
+                };
                 view! {
                     <span class="mood-pig poke-head-mascot">
-                        <img class="poke-px" src=crate::pack::poke_px_url(crate::cast::Who::Pig) alt="" width="42" height="42"/>
+                        <img class=if st.poke_pixel.get() { "poke-px" } else { "poke-art" } src=src alt="" width="40" height="40"/>
                     </span>
                 }
                 .into_any()
@@ -259,11 +269,12 @@ fn Main() -> impl IntoView {
                 .into_any()
             }}
             <div class="top-text">
-                <b class="hand">{move || if st.pack.get().is_pokemon() {
-                    tr(st.lang.get(), "กระปุกจด ⚡", "PiggyNote ⚡")
-                } else {
-                    tr(st.lang.get(), "กระปุกจด", "PiggyNote")
-                }}</b>
+                <span class="top-title-row">
+                    <b class="hand">{move || tr(st.lang.get(), "กระปุกจด", "PiggyNote")}</b>
+                    <Show when=move || st.pack.get().is_pokemon()>
+                        <span class="poke-ed-pill">"POKÉDEX"</span>
+                    </Show>
+                </span>
                 <small>{move || {
                     let l = st.lang.get();
                     let name = st.profile.with(|p| p.as_ref().and_then(|p| p.nickname.clone())).unwrap_or_default();
@@ -358,7 +369,7 @@ fn Nav() -> impl IntoView {
                 {move || if is_add && st.pack.get().is_pokemon() {
                     view! { <span class="pokeball-plus" inner_html=crate::pack::pokeball_svg(40)></span> }.into_any()
                 } else {
-                    view! { <span inner_html=icons::svg(icon, if is_add { 34 } else { 28 }, "#fff")></span> }.into_any()
+                    view! { <span inner_html=icons::for_pack(st.pack.get(), icon, if is_add { 34 } else { 28 }, "#fff")></span> }.into_any()
                 }}
                 <small>{move || tr(st.lang.get(), th, en)}</small>
             </button>

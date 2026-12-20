@@ -301,3 +301,12 @@ pub fn svg(name: &str, size: u32, color: &str) -> String {
         r#"<svg class="{class}" width="{size}" height="{size}" viewBox="0 0 48 48" aria-hidden="true"><g filter="url(#wob)"><g transform="translate(1.8 2)" stroke="none">{fills}</g><g fill="none" stroke="{ink}" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{outlines}{lines}{dots}</g></g></svg>"#
     )
 }
+
+/// เลือกไอคอนตามแพ็กธีม: ธีม Pokémon ใช้ไอคอนคอลแลปคมชัด (ไม่มี #wob), ถ้าไม่มีจะ fallback ไปของเดิม
+pub fn for_pack(pack: crate::pack::ThemePack, name: &str, size: u32, color: &str) -> String {
+    if pack.is_pokemon() {
+        crate::pack::poke_icon_svg(name, size).unwrap_or_else(|| svg(name, size, color))
+    } else {
+        svg(name, size, color)
+    }
+}

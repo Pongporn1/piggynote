@@ -78,6 +78,32 @@ impl Vital {
         }
     }
 
+    /// คำพูดสำรองตอนแรงหมด ตามแพ็กธีม (Classic = กระปุกหมู, Pokémon = HP / Revive สไตล์เทรนเนอร์)
+    pub fn plea_for_pack(self, l: Lang, who: crate::cast::Who, is_pokemon: bool) -> Option<&'static str> {
+        if !is_pokemon {
+            return self.plea(l, who);
+        }
+        const POKE_WEAK: [(&str, &str); 4] = [
+            ("HP ของทีมใกล้หมดแล้ว… วันนี้ใช้เท่าที่จำเป็นนะเทรนเนอร์", "Team HP is getting low… only spend what you need today, Trainer"),
+            ("ช่วงนี้พักฟื้นที่ Poké Center ก่อนนะ อะไรไม่ด่วนรอไว้ทีหลัง", "Let's rest at the Poké Center — hold off on non-urgent buys"),
+            ("แถบ HP ขึ้นสีแดงแล้ว… พรุ่งนี้ลองลดรายจ่ายไปด้วยกันนะ", "HP bar is in the red… let's ease up on spending tomorrow"),
+            ("ยังสู้ไหวอยู่! แต่ถ้าได้รายรับเข้ามาเติมพลังจะดีมากเลย", "Still hanging in! Some income would really restore our HP"),
+        ];
+        const POKE_FAINTED: [(&str, &str); 3] = [
+            ("…HP เหลือ 0 แล้ว… เติมรายรับมาใช้ Revive ให้ทีมหน่อยนะ…", "…HP hit 0… add some income to Revive the team…"),
+            ("…หมดแรงกลางทาง… บันทึกรายรับแล้วจะลุกขึ้นมาช่วยต่อ…", "…fainted on the route… log income and I'll jump back in…"),
+            ("…ต้องกลับ Poké Center แล้ว… มีเงินเข้าเมื่อไหร่บอกด้วยนะ…", "…need a Poké Center… let me know when money arrives…"),
+        ];
+        let pool: &[(&str, &str)] = match self {
+            Vital::Fainted => &POKE_FAINTED,
+            Vital::Weak => &POKE_WEAK,
+            _ => return None,
+        };
+        let seed = format!("{}{}", crate::i18n::today(), who.key()).bytes().fold(13u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+        let (th, en) = pool[seed as usize % pool.len()];
+        Some(tr(l, th, en))
+    }
+
     /// คำพูดสำรองตอนแรงหมด (ใช้เมื่อยังไม่มีคำพูดประจำวันจาก AI — ปกติ AI แต่งให้ตามพลังทีมอยู่แล้ว)
     /// มีหลายประโยค: แต่ละตัวพูดไม่เหมือนกัน และเปลี่ยนทุกวัน (เลือกจาก วันที่ + ชื่อตัวละคร)
     pub fn plea(self, l: Lang, who: crate::cast::Who) -> Option<&'static str> {
@@ -244,10 +270,18 @@ pub fn TeamHealth() -> impl IntoView {
         </div>
         <Show when=move || { cur.0.try_get().unwrap_or(Vital::Fine) <= Vital::Weak }>
             <div class="revive">
-                <p>{move || if cur.0.try_get().unwrap_or(Vital::Fine) == Vital::Fainted {
-                    tr(st.lang.get(), "ทุกตัวหมดแรงเพราะไม่มีเงินในกระปุก จดรายรับเพื่อชุบชีวิตทีม", "The team fainted — there's no money in the bank. Add income to revive them")
-                } else {
-                    tr(st.lang.get(), "เงินใกล้หมด ทีมเริ่มไม่ไหวแล้ว", "Money is almost gone — the team is getting weak")
+                <p>{move || {
+                    let is_poke = st.pack.get().is_pokemon();
+                    let l = st.lang.get();
+                    if cur.0.try_get().unwrap_or(Vital::Fine) == Vital::Fainted {
+                        if is_poke {
+                            tr(l, "ทีม HP หมดแล้วเพราะไม่มีเงินคงเหลือ จดรายรับเพื่อ Revive ทีม", "Your team fainted — no cash left. Add income to Revive them")
+                        } else {
+                            tr(l, "ทุกตัวหมดแรงเพราะไม่มีเงินในกระปุก จดรายรับเพื่อชุบชีวิตทีม", "The team fainted — there's no money in the bank. Add income to revive them")
+                        }
+                    } else {
+                        tr(l, "เงินใกล้หมด ทีมเริ่มไม่ไหวแล้ว", "Money is almost gone — the team is getting weak")
+                    }
                 }}</p>
                 <button class="btn primary" on:click=move |_| {
                     st.prefill.set(Some(crate::state::Prefill {

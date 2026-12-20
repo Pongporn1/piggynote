@@ -555,7 +555,7 @@ pub fn advice_view(st: AppState, l: Lang, a: &Advice) -> impl IntoView {
             {has_steps.then(|| view! {
                 <b class="plan-sub with-buddy">{crate::cast::sticker(crate::cast::Who::Shiba, l, 58)}{coach_heading}</b>
                 <ul class="plan-steps">{steps}</ul>
-                <span class="w100" inner_html=crate::sketch::progress(a.coverage(), "#bfe8d2", "plan")></span>
+                <span class="w100" inner_html=crate::sketch::progress_themed(st.pack.get_untracked().is_pokemon(), a.coverage(), "#bfe8d2", "plan", crate::sketch::BarKind::Exp)></span>
             })}
             <p class="small muted">{covered_line}</p>
             {rescue}
@@ -818,8 +818,8 @@ pub fn SubHeader(
     let st = use_app();
     view! {
         <div class="sub-head">
-            <button class="icon-btn" on:click=move |_| st.tab.set(Tab::Home) inner_html=icons::svg("back", 22, "#fff")></button>
-            <span inner_html=icons::svg(icon, 36, color)></span>
+            <button class="icon-btn" on:click=move |_| st.tab.set(Tab::Home) inner_html=move || icons::for_pack(st.pack.get(), "back", 22, "#fff")></button>
+            <span inner_html=move || icons::for_pack(st.pack.get(), icon, 36, color)></span>
             <h2 class="hand">{move || tr(st.lang.get(), th, en)}</h2>
         </div>
         {buddy.map(|who| view! { <crate::cast::Buddy who=who/> })}

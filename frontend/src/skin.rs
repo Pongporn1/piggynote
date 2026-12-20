@@ -456,12 +456,34 @@ use crate::state::use_app;
 use leptos::prelude::*;
 
 /// น้องหมูเป็นภาพประกอบขนาดเล็ก ให้ยอดเงินเป็นจุดเด่นของการ์ด
+/// โหมดธีม Pokémon: วางคู่หูบนแท่นเงา (Spotlight Pedestal) พร้อมป้ายสถานะเกมแทน Skin SVG เดิม
 #[component]
 pub fn HomePig() -> impl IntoView {
     let st = use_app();
-    if use_context::<Current>().is_none() { return ().into_any() }
+    let Some(skin_cur) = use_context::<Current>() else { return ().into_any() };
+    let vital_cur = use_context::<crate::vital::Current>();
     view! {
-        <span class="home-pig" aria-hidden="true">{move || crate::cast::sticker(W::Pig, st.lang.get(), 140)}</span>
+        {move || {
+            let l = st.lang.get();
+            if st.pack.get().is_pokemon() {
+                let skin = skin_cur.0.try_get();
+                let vital = vital_cur.and_then(|c| c.0.try_get());
+                let (tone, code, label) = crate::pack::poke_status_badge(skin, vital, l);
+                view! {
+                    <span class="home-pig poke-home-stage" aria-hidden="true">
+                        <span class="poke-pedestal"></span>
+                        {crate::cast::sticker(W::Pig, l, 114)}
+                        <span class=format!("poke-status-pill st-{tone}")><b>{code}</b>" "{label}</span>
+                    </span>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <span class="home-pig" aria-hidden="true">{crate::cast::sticker(W::Pig, l, 140)}</span>
+                }
+                .into_any()
+            }
+        }}
     }
     .into_any()
 }

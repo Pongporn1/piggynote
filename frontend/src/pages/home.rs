@@ -32,6 +32,8 @@ fn Dashboard() -> impl IntoView {
     let st = use_app();
     move || {
         let l = st.lang.get();
+        let pack = st.pack.get();
+        let is_poke = pack.is_pokemon();
         let snap = snapshot(st);
         let profile = st.profile.get().unwrap_or_default();
         let recs = st.recurring.get();
@@ -147,7 +149,7 @@ fn Dashboard() -> impl IntoView {
                     i18n::Lang::Th => format!("เข้าถัดไป: {} {} · {}", r.name, money(r.amount), i18n::date_short(l, d)),
                     i18n::Lang::En => format!("Next in: {} {} · {}", r.name, money(r.amount), i18n::date_short(l, d)),
                 };
-                view! { <p class="small next-income"><span inner_html=icons::svg("coin", 22, YELLOW)></span>{t}</p> }
+                view! { <p class="small next-income"><span inner_html=icons::for_pack(pack, "coin", 22, YELLOW)></span>{t}</p> }
             });
 
         // รายจ่ายประจำที่จะถึงใน 7 วัน (เช่น ค่าหอ) — เตือนให้เผื่อเงินไว้
@@ -162,7 +164,7 @@ fn Dashboard() -> impl IntoView {
                     i18n::Lang::Th => format!("บิลถัดไป: {} {} · {}", r.name, money(r.amount), i18n::date_short(l, d)),
                     i18n::Lang::En => format!("Next bill: {} {} · {}", r.name, money(r.amount), i18n::date_short(l, d)),
                 };
-                view! { <p class="small next-income"><span inner_html=icons::svg("repeat", 22, "#fff")></span>{t}</p> }
+                view! { <p class="small next-income"><span inner_html=icons::for_pack(pack, "repeat", 22, "#fff")></span>{t}</p> }
             });
 
         // รายจ่ายก้อนที่วางแผนไว้ ที่จะถึงใน 14 วัน
@@ -175,7 +177,7 @@ fn Dashboard() -> impl IntoView {
                     i18n::Lang::Th => format!("แผนจ่าย: {} {} · {}", p.name, money(p.amount), i18n::date_short(l, p.date)),
                     i18n::Lang::En => format!("Planned: {} {} · {}", p.name, money(p.amount), i18n::date_short(l, p.date)),
                 };
-                view! { <p class="small next-income"><span inner_html=icons::svg("calendar", 22, "#fff")></span>{t}</p> }
+                view! { <p class="small next-income"><span inner_html=icons::for_pack(pack, "calendar", 22, "#fff")></span>{t}</p> }
             });
 
         // วันนี้น่าจะใช้อีกเท่าไหร่ (สมองดูจากเวลาตอนนี้ + เวลาที่ปกติใช้เงิน — รวมทุกหมวด)
@@ -201,7 +203,7 @@ fn Dashboard() -> impl IntoView {
             let sub = tr(l, "ต้องตั้งวันเป้าหมายใหม่ · แตะเพื่อตั้งค่า", "Set a new goal date · tap to update");
             view! {
                 <button class="recap-btn goal-due-btn pop" style="--i:1" on:click=move |_| st.modal.set(Some(crate::state::Modal::GoalReached(g)))>
-                    <span inner_html=icons::svg("flag", 30, MINT)></span>
+                    <span inner_html=icons::for_pack(pack, "flag", 30, MINT)></span>
                     <span class="goal-due-text">
                         <b>{title}</b>
                         <small>{sub}</small>
@@ -224,7 +226,7 @@ fn Dashboard() -> impl IntoView {
                         st.stats_month.set(Some((y, m)));
                         st.tab.set(Tab::Stats);
                     }>
-                        <span inner_html=icons::svg("medal", 30, YELLOW)></span>{t}
+                        <span inner_html=icons::for_pack(pack, "medal", 30, YELLOW)></span>{t}
                     </button>
                 }
             });
@@ -266,7 +268,7 @@ fn Dashboard() -> impl IntoView {
                         <span class="label">{format!("{} {} ({})", tr(l, "งบ", "Budget"), money(b), source)}</span>
                     </div>
                     <div class="mid">{money(budget_spent)}</div>
-                    <span class="w100" inner_html=sketch::progress(budget_spent / b.max(0.01), MINT, "today")></span>
+                    <span class="w100" inner_html=sketch::progress_themed(is_poke, budget_spent / b.max(0.01), MINT, "today", sketch::BarKind::Hp)></span>
                     <p class:red=over class:green=!over class="small">{msg}</p>
                     {other_line}
                 }.into_any()
@@ -305,7 +307,7 @@ fn Dashboard() -> impl IntoView {
                 };
                 view! {
                     <div class="sum-row">
-                        <span inner_html=icons::svg("flag", 30, MINT)></span>
+                        <span inner_html=icons::for_pack(pack, "flag", 30, MINT)></span>
                         <div class="sum-main">
                             <span>{line}</span>
                             {amount}
@@ -342,7 +344,7 @@ fn Dashboard() -> impl IntoView {
             }).collect_view();
             view! {
                 <button class="sum-row sum-btn" on:click=move |_| st.tab.set(Tab::Loans)>
-                    <span inner_html=icons::svg("loan", 30, PINK)></span>
+                    <span inner_html=icons::for_pack(pack, "loan", 30, PINK)></span>
                     <div class="sum-main">
                         <span>{tr(l, "ใกล้ถึงวันนัดคืนเงิน", "Loans due soon")}</span>
                         {rows}
@@ -369,7 +371,7 @@ fn Dashboard() -> impl IntoView {
             });
             view! {
                 <button class="habit-row" on:click=move |_| st.tab.set(Tab::Discipline)>
-                    <span inner_html=icons::svg("flame", 26, "#ffb27a")></span>
+                    <span inner_html=icons::for_pack(pack, "flame", 26, "#ffb27a")></span>
                     <b class="hand">{streak_txt}</b>
                     {ch_txt.map(|t| view! { <small>{t}</small> })}
                 </button>
@@ -385,9 +387,11 @@ fn Dashboard() -> impl IntoView {
             view! { <p class="small muted">{t}</p> }
         });
         let savings_line = (snap.savings > 0.0).then(|| {
-            let t = match l {
-                i18n::Lang::Th => format!("+ อยู่ในกระปุกออม {}", money(snap.savings)),
-                i18n::Lang::En => format!("+ {} in savings", money(snap.savings)),
+            let t = match (l, is_poke) {
+                (i18n::Lang::Th, true) => format!("+ อยู่ในคลังออม (Coin Case) {}", money(snap.savings)),
+                (i18n::Lang::En, true) => format!("+ {} in Coin Case", money(snap.savings)),
+                (i18n::Lang::Th, false) => format!("+ อยู่ในกระปุกออม {}", money(snap.savings)),
+                (i18n::Lang::En, false) => format!("+ {} in savings", money(snap.savings)),
             };
             view! { <p class="small green">{t}</p> }
         });
@@ -418,33 +422,33 @@ fn Dashboard() -> impl IntoView {
         let quick = view! {
             <div class="quick pop" style="--i:1">
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Scan)>
-                    <span inner_html=icons::svg("camera", 34, BLUE)></span><small>{tr(l, "สแกนใบเสร็จ", "Scan receipts")}</small>
+                    <span inner_html=icons::for_pack(pack, "camera", 34, BLUE)></span><small>{tr(l, "สแกนใบเสร็จ", "Scan receipts")}</small>
                 </button>
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Loans)>
-                    <span inner_html=icons::svg("loan", 34, PINK)></span><small>{tr(l, "ยืม / ให้ยืม", "Loans")}</small>
+                    <span inner_html=icons::for_pack(pack, "loan", 34, PINK)></span><small>{tr(l, "ยืม / ให้ยืม", "Loans")}</small>
                 </button>
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Recurring)>
-                    <span inner_html=icons::svg("repeat", 34, "#fff")></span><small>{tr(l, "ประจำ / ล่วงหน้า", "Recurring / planned")}</small>
+                    <span inner_html=icons::for_pack(pack, "repeat", 34, "#fff")></span><small>{tr(l, "ประจำ / ล่วงหน้า", "Recurring / planned")}</small>
                 </button>
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Savings)>
-                    <span inner_html=icons::svg("jar", 34, MINT)></span><small>{tr(l, "เป้าออม", "Savings")}</small>
+                    <span inner_html=icons::for_pack(pack, "jar", 34, MINT)></span><small>{tr(l, "เป้าออม", "Savings")}</small>
                 </button>
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Wishlist)>
-                    <span inner_html=icons::svg("hourglass", 34, PINK)></span><small>{tr(l, "พักก่อนซื้อ", "Wishlist")}</small>
+                    <span inner_html=icons::for_pack(pack, "hourglass", 34, PINK)></span><small>{tr(l, "พักก่อนซื้อ", "Wishlist")}</small>
                 </button>
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Discipline)>
-                    <span inner_html=icons::svg("flame", 34, "#ffb27a")></span><small>{tr(l, "วินัย", "Habits")}</small>
+                    <span inner_html=icons::for_pack(pack, "flame", 34, "#ffb27a")></span><small>{tr(l, "วินัย", "Habits")}</small>
                 </button>
                 <button class="quick-btn quick-shop" on:click=move |_| st.tab.set(Tab::Shop)>
-                    <span class="quick-shop-ic" inner_html=if st.pack.get().is_pokemon() {
+                    <span class="quick-shop-ic" inner_html=if is_poke {
                         crate::pack::pokeball_svg(28)
                     } else {
                         icons::svg("sparkle", 28, "#ffe59a")
                     }></span>
                     <span class="quick-shop-txt">
                         <b>{tr(l, "ร้านค้า & คลังธีม", "Theme Shop & Inventory")}</b>
-                        <small>{if st.pack.get().is_pokemon() {
-                            tr(l, "กำลังใช้: Pokémon Storybook ⚡", "Active: Pokémon Storybook ⚡")
+                        <small>{if is_poke {
+                            tr(l, "กำลังใช้: Pokémon Pokédex ⚡", "Active: Pokémon Pokédex ⚡")
                         } else if piggy_core::discipline::POKEMON_FREE_ACCESS {
                             tr(l, "ธีมโปเกม่อนใช้ฟรีทุกคน ✨ · แตะเพื่อเปลี่ยน", "Free Pokémon theme ✨ · tap to switch")
                         } else if st.owns_pack(crate::pack::ThemePack::Pokemon) {
@@ -471,7 +475,7 @@ fn Dashboard() -> impl IntoView {
                 } else {
                     view! {
                         <div class="empty">
-                            <span inner_html=icons::svg("sparkle", 48, PINK)></span>
+                            <span inner_html=icons::for_pack(pack, "sparkle", 48, PINK)></span>
                             <p>{tr(l, "ยังไม่มีรายการ กดปุ่ม + ด้านล่างเพื่อจดรายการแรก", "No entries yet. Tap + below to add your first one")}</p>
                         </div>
                     }.into_any()
@@ -486,6 +490,12 @@ fn Dashboard() -> impl IntoView {
             <div class="card tape balance-card pop" style="--i:0">
                 // ท้องฟ้าหลังการ์ด: อากาศ = สภาพเงิน, สี = เวลาจริง (ดู sky.rs)
                 <Show when=move || st.sky.get()><crate::sky::Sky/></Show>
+                {is_poke.then(|| view! {
+                    <div class="poke-card-bar" aria-hidden="true">
+                        <span class="poke-leds"><i></i><i></i><i></i><i></i></span>
+                        <span class="poke-card-code">"TRAINER WALLET · #025"</span>
+                    </div>
+                })}
                 // แถวบน: "เงินคงเหลือ" + ตัวเลขตัวโตทางซ้าย · รูปโปรไฟล์ทางขวา (แตะเพื่อไปหน้าตั้งค่า)
                 // ตัวเลขปรับขนาดเองให้เต็มช่องพอดี: --n = จำนวนตัวอักษร (ดู .bal-main .huge ใน style.css)
                 <div class="bal-top">

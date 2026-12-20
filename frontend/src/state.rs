@@ -72,6 +72,8 @@ pub struct AppState {
     pub theme: RwSignal<Theme>,
     /// แพ็กธีม UI/UX ที่กำลังสวมใส่อยู่ (Classic ดีฟอลต์ หรือ Pokémon ที่ปลดล็อกด้วยโค้ด)
     pub pack: RwSignal<crate::pack::ThemePack>,
+    /// สไตล์ตัวละครโปเกม่อนทั้งแอป (false = Official Artwork คมชัด, true = Retro Pixel)
+    pub poke_pixel: RwSignal<bool>,
     /// รายการธีมพรีเมียมที่บัญชีนี้ปลดล็อกแล้ว (ซิงค์จากเซิร์ฟเวอร์ — Classic มีในคลังเสมอ)
     pub owned_themes: RwSignal<Vec<String>>,
     /// ท้องฟ้าหลังการ์ดเงินคงเหลือ เปิดอยู่ไหม (จำไว้ในเครื่องนี้ ค่าเริ่มต้น = เปิด)
@@ -200,6 +202,7 @@ impl AppState {
                 _ => Theme::Auto,
             }),
             pack: RwSignal::new(crate::pack::ThemePack::load_local()),
+            poke_pixel: RwSignal::new(crate::pack::load_pixel_mode()),
             owned_themes: RwSignal::new(Vec::new()),
             sky: RwSignal::new(LocalStorage::get::<bool>(SKY_KEY).unwrap_or(true)),
             font: RwSignal::new(crate::fonts::saved()),
@@ -211,6 +214,12 @@ impl AppState {
     pub fn set_pack(&self, pack: crate::pack::ThemePack) {
         pack.apply_dom();
         self.pack.set(pack);
+    }
+
+    /// เปลี่ยนสไตล์ตัวละครโปเกม่อนทั้งแอป (Artwork vs Pixel) และจำไว้ในเครื่อง
+    pub fn set_poke_pixel(&self, pixel: bool) {
+        crate::pack::save_pixel_mode(pixel);
+        self.poke_pixel.set(pixel);
     }
 
     /// ตรวจว่าบัญชีนี้มีแพ็กธีมนี้ในคลังไหม (Classic มีให้เสมอ และธีมที่เปิดฟรีใช้ได้ทุกคน)

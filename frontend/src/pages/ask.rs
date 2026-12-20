@@ -729,8 +729,13 @@ fn plan_work(st: AppState, text: &str, photos: usize, speaker: Option<Who>, l: L
             steps.push(step(Who::Rabbit, "กำลังเตรียมการ์ดให้ยืนยัน", "Preparing cards to confirm", l));
         }
     } else if has(&["ซื้อ", "อยากได้", "อยากกิน", "ช้อป", "คุ้มไหม", "คุ้มมั้ย", "buy", "afford", "worth"]) {
-        steps.push(step(Who::Cat, "กำลังส่องลูกแก้ว", "Gazing into the crystal ball", l));
-        steps.push(step(Who::Owl, "กำลังคำนวณเงินในกระปุก", "Crunching the numbers", l));
+        if st.pack.get_untracked().is_pokemon() {
+            steps.push(step(Who::Cat, "กำลังใช้พลังจิตพยากรณ์", "Using Psychic forecast", l));
+            steps.push(step(Who::Owl, "กำลังสแกนข้อมูลใน Pokédex", "Scanning your Pokédex ledger", l));
+        } else {
+            steps.push(step(Who::Cat, "กำลังส่องลูกแก้ว", "Gazing into the crystal ball", l));
+            steps.push(step(Who::Owl, "กำลังคำนวณเงินในกระปุก", "Crunching the numbers", l));
+        }
         steps.push(step(Who::Sloth, "กำลังชั่งใจก่อนซื้อ", "Weighing if it's worth it", l));
     } else if has(&["หนี้", "ยืม", "ให้ยืม", "ติดเงิน", "คืนเงิน", "loan", "owe", "borrow", "lend"]) {
         steps.push(step(Who::Fox, "กำลังเปิดสมุดหนี้", "Checking the loans desk", l));
@@ -1870,19 +1875,35 @@ pub fn AskPiggy() -> impl IntoView {
         });
     };
 
-    let samples = [
-        ("มีงบอาหาร 100 บาท ช่วยจัด 3 มื้อให้พอ 1 วันหน่อย", "Plan three meals for one day on a budget of 100 baht"),
-        ("เงินจะพอใช้ถึงวันไหน?", "How long will my money last?"),
-        ("ถ้าใช้วันละ 150 จะอยู่ได้ถึงวันไหน?", "If I spend 150 a day, how long will it last?"),
-        ("ถ้าซื้อของ 1,500 บาทวันนี้ จะพอไหม?", "Can I afford a 1,500 baht buy today?"),
-        ("จดข้าวมันไก่ 50 บาท", "Log chicken rice 50 baht"),
-        ("ตั้งงบวันละ 300 บาท", "Set my daily budget to 300"),
-        ("ทำไมอาทิตย์นี้ใช้เยอะขึ้น?", "Why did spending change this week?"),
-        ("เดือนนี้ซื้อกาแฟไปเท่าไหร่?", "How much did I spend on coffee this month?"),
-        ("ช่วยแนะนำวิธีประหยัดที่เหมาะกับเราหน่อย", "Suggest saving tips that fit my habits"),
-        ("@คุณฮูก เดือนนี้ใช้อะไรไปบ้าง", "@Hoot what did I spend on this month?"),
-        ("@โค้ชชิบะ ช่วยคุมงบให้หน่อย", "@Shiba help me stick to my budget"),
-    ];
+    let samples = if st.pack.get_untracked().is_pokemon() {
+        [
+            ("มีงบอาหาร 100 บาท ช่วยจัด 3 มื้อให้พอ 1 วันหน่อย", "Plan three meals for one day on a budget of 100 baht"),
+            ("เงินจะพอใช้ถึงวันไหน?", "How long will my money last?"),
+            ("ถ้าใช้วันละ 150 จะอยู่ได้ถึงวันไหน?", "If I spend 150 a day, how long will it last?"),
+            ("ถ้าซื้อของ 1,500 บาทวันนี้ จะพอไหม?", "Can I afford a 1,500 baht buy today?"),
+            ("จดข้าวมันไก่ 50 บาท", "Log chicken rice 50 baht"),
+            ("ตั้งงบวันละ 300 บาท", "Set my daily budget to 300"),
+            ("ทำไมอาทิตย์นี้ใช้เยอะขึ้น?", "Why did spending change this week?"),
+            ("เดือนนี้ซื้อกาแฟไปเท่าไหร่?", "How much did I spend on coffee this month?"),
+            ("ช่วยแนะนำวิธีประหยัดที่เหมาะกับเราหน่อย", "Suggest saving tips that fit my habits"),
+            ("@โรวเล็ต เดือนนี้ใช้อะไรไปบ้าง", "@Rowlet what did I spend on this month?"),
+            ("@การ์ดี ช่วยคุมงบให้หน่อย", "@Growlithe help me stick to my budget"),
+        ]
+    } else {
+        [
+            ("มีงบอาหาร 100 บาท ช่วยจัด 3 มื้อให้พอ 1 วันหน่อย", "Plan three meals for one day on a budget of 100 baht"),
+            ("เงินจะพอใช้ถึงวันไหน?", "How long will my money last?"),
+            ("ถ้าใช้วันละ 150 จะอยู่ได้ถึงวันไหน?", "If I spend 150 a day, how long will it last?"),
+            ("ถ้าซื้อของ 1,500 บาทวันนี้ จะพอไหม?", "Can I afford a 1,500 baht buy today?"),
+            ("จดข้าวมันไก่ 50 บาท", "Log chicken rice 50 baht"),
+            ("ตั้งงบวันละ 300 บาท", "Set my daily budget to 300"),
+            ("ทำไมอาทิตย์นี้ใช้เยอะขึ้น?", "Why did spending change this week?"),
+            ("เดือนนี้ซื้อกาแฟไปเท่าไหร่?", "How much did I spend on coffee this month?"),
+            ("ช่วยแนะนำวิธีประหยัดที่เหมาะกับเราหน่อย", "Suggest saving tips that fit my habits"),
+            ("@คุณฮูก เดือนนี้ใช้อะไรไปบ้าง", "@Hoot what did I spend on this month?"),
+            ("@โค้ชชิบะ ช่วยคุมงบให้หน่อย", "@Shiba help me stick to my budget"),
+        ]
+    };
     // ── หน้าแชต ──
     let close = crate::cast::chat_closer();
     // ปัดหัวแชตลงเพื่อปิด (มือถือ): ระยะที่ลากอยู่ → ขยับทั้งหน้าตามนิ้ว ปล่อยเกิน 110px = ปิด
@@ -1892,7 +1913,7 @@ pub fn AskPiggy() -> impl IntoView {
     // เมนู ⋯ + พื้นหลังแชต (chatbg.rs จำไว้ในเครื่อง)
     let menu = RwSignal::new(false);
     let initial_bg = {
-        let saved = crate::chatbg::load();
+        let saved = crate::chatbg::load_for(st.pack.get_untracked());
         if crate::chatbg::is_pokemon_bg(saved) && !st.owns_pack(crate::pack::ThemePack::Pokemon) {
             "notebook"
         } else {
@@ -1901,8 +1922,11 @@ pub fn AskPiggy() -> impl IntoView {
     };
     let bg = RwSignal::new(initial_bg);
     Effect::new(move |_| {
-        if crate::chatbg::is_pokemon_bg(bg.get()) && !st.owns_pack(crate::pack::ThemePack::Pokemon) {
+        let pack = st.pack.get();
+        if crate::chatbg::is_pokemon_bg(bg.get_untracked()) && !st.owns_pack(crate::pack::ThemePack::Pokemon) {
             bg.set("notebook");
+        } else if !crate::chatbg::has_saved() {
+            bg.set(crate::chatbg::load_for(pack));
         }
     });
     let bg_open = RwSignal::new(false);
@@ -2008,7 +2032,11 @@ pub fn AskPiggy() -> impl IntoView {
                             </button>
                             <button type="button" role="menuitem" on:click=move |_| { menu.set(false); persona_open.set(true); }>
                                 <span aria-hidden="true">{move || active_persona(st).emoji}</span>
-                                {move || tr(st.lang.get(), "นิสัยแม่หมอ", "Cat personality")}
+                                {move || if st.pack.get().is_pokemon() {
+                                    tr(st.lang.get(), "นิสัยคู่หู (Nature)", "Partner Nature")
+                                } else {
+                                    tr(st.lang.get(), "นิสัยแม่หมอ", "Cat personality")
+                                }}
                                 <small class="chat-menu-sub">{move || { let p = active_persona(st); tr(st.lang.get(), p.short_th, p.short_en) }}</small>
                             </button>
                             <button type="button" role="menuitem" on:click=move |_| { menu.set(false); friends_open.set(true); }>
@@ -2034,10 +2062,14 @@ pub fn AskPiggy() -> impl IntoView {
                         <span class="hello-cat">{move || sticker(Who::Cat, st.lang.get(), 108)}</span>
                         <h4 class="hand">{move || {
                             let l = st.lang.get();
-                            match (nickname.get_value(), l) {
-                                (Some(n), Lang::Th) => format!("สวัสดีค่ะ คุณ{n} 🔮"),
-                                (Some(n), Lang::En) => format!("Hi {n} 🔮"),
-                                (None, _) => tr(l, "สวัสดีค่ะ 🔮", "Hi there 🔮").to_string(),
+                            let is_poke = st.pack.get().is_pokemon();
+                            match (nickname.get_value(), l, is_poke) {
+                                (Some(n), Lang::Th, true) => format!("สวัสดีเทรนเนอร์ {n} ⚡"),
+                                (Some(n), Lang::En, true) => format!("Hi Trainer {n} ⚡"),
+                                (None, _, true) => tr(l, "สวัสดีเทรนเนอร์ ⚡", "Hi Trainer ⚡").to_string(),
+                                (Some(n), Lang::Th, false) => format!("สวัสดีค่ะ คุณ{n} 🔮"),
+                                (Some(n), Lang::En, false) => format!("Hi {n} 🔮"),
+                                (None, _, false) => tr(l, "สวัสดีค่ะ 🔮", "Hi there 🔮").to_string(),
                             }
                         }}</h4>
                         <p>{move || tr(st.lang.get(),
@@ -2219,7 +2251,11 @@ fn CatPersonaSheet(open: RwSignal<bool>) -> impl IntoView {
         <section class="bg-sheet persona-sheet" role="dialog" aria-modal="true" aria-labelledby="persona-sheet-title"
             on:keydown=move |e| { if e.key() == "Escape" { e.stop_propagation(); close(); } }>
             <div class="bg-sheet-head">
-                <b id="persona-sheet-title" class="hand">{move || tr(st.lang.get(), "นิสัยแม่หมอ", "Cat personality")}</b>
+                <b id="persona-sheet-title" class="hand">{move || if st.pack.get().is_pokemon() {
+                    tr(st.lang.get(), "นิสัยคู่หู (Nature)", "Partner Nature")
+                } else {
+                    tr(st.lang.get(), "นิสัยแม่หมอ", "Cat personality")
+                }}</b>
                 <button type="button" class="bg-done" disabled=move || st.preferences_saving.get() on:click=move |_| close()>
                     {move || tr(st.lang.get(), "เสร็จ", "Done")}
                 </button>

@@ -144,9 +144,11 @@ pub fn SavingsPage() -> impl IntoView {
             let today = i18n::today();
             let goals = st.profile.with(|p| p.as_ref().map(|p| p.discipline.goals.clone()).unwrap_or_default());
             if goals.is_empty() {
-                return view! { <div class="card empty"><span class="bob" inner_html=icons::svg("jar", 56, MINT)></span>
+                return view! { <div class="card empty"><span class="bob" inner_html=icons::for_pack(st.pack.get(), "jar", 56, MINT)></span>
                     <p>{tr(l, "ยังไม่มีเป้า ลองตั้งเป้าของที่อยากได้ด้านล่าง", "No goals yet — add one below")}</p></div> }.into_any();
             }
+            let pack = st.pack.get();
+            let is_poke = pack.is_pokemon();
             goals.into_iter().enumerate().map(|(i, g)| {
                 let pct = if g.target > 0.0 { g.saved / g.target } else { 1.0 };
                 let reached = g.saved + 0.005 >= g.target;
@@ -166,14 +168,14 @@ pub fn SavingsPage() -> impl IntoView {
                             <span class:bob=reached inner_html=icons::svg(&g.icon, 44, MINT)></span>
                             <div class="cat-row-main">
                                 <div class="row between"><b>{g.name.clone()}</b><span>{format!("{:.0}%", (pct * 100.0).min(100.0))}</span></div>
-                                <span class="w100" inner_html=sketch::progress(pct, MINT, &g.id)></span>
+                                <span class="w100" inner_html=sketch::progress_themed(is_poke, pct, MINT, &g.id, sketch::BarKind::Exp)></span>
                                 <small>{format!("{} / {}", money(g.saved), money(g.target))}</small>
                             </div>
                         </div>
                         {per_day.map(|t| view! { <p class="small muted">{t}</p> })}
                         {if reached {
                             view! {
-                                <p class="good"><span inner_html=icons::svg("trophy", 24, "#ffe59a")></span>{tr(l, "ครบเป้าแล้ว!", "Goal reached!")}</p>
+                                <p class="good"><span inner_html=icons::for_pack(pack, "trophy", 24, "#ffe59a")></span>{tr(l, "ครบเป้าแล้ว!", "Goal reached!")}</p>
                                 <button class="btn primary" on:click=move |_| complete(g_done.clone())>{tr(l, "ซื้อเลย (บันทึกเป็นรายจ่าย)", "Buy it (record expense)")}</button>
                             }.into_any()
                         } else { ().into_any() }}

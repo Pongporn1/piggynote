@@ -98,6 +98,8 @@ pub fn DisciplinePage() -> impl IntoView {
         // ── สตรีค + หมู + เหรียญ ──
         {move || {
             let l = st.lang.get();
+            let pack = st.pack.get();
+            let is_poke = pack.is_pokemon();
             let snap = snapshot(st);
             let Some(s) = snap.streak else {
                 return view! {
@@ -108,36 +110,67 @@ pub fn DisciplinePage() -> impl IntoView {
                     </div>
                 }.into_any();
             };
-            let next = dis::next_badge(s.current).map(|n| match l {
-                Lang::Th => format!("อีก {} วันได้เหรียญ {} วัน", n - s.current, n),
-                Lang::En => format!("{} more days to the {}-day medal", n - s.current, n),
+            let next = dis::next_badge(s.current).map(|n| match (l, is_poke) {
+                (Lang::Th, true) => format!("อีก {} วันปลดล็อกเข็มกลัดยิม {n} วัน", n - s.current),
+                (Lang::En, true) => format!("{} more days to the {n}-day Gym Badge", n - s.current),
+                (Lang::Th, false) => format!("อีก {} วันได้เหรียญ {} วัน", n - s.current, n),
+                (Lang::En, false) => format!("{} more days to the {}-day medal", n - s.current, n),
             });
-            let mood_txt = match (snap.mood, l) {
-                (dis::Mood::Happy, Lang::Th) => "หมูอารมณ์ดีมาก! ใช้เงินเก่งสุดๆ",
-                (dis::Mood::Happy, Lang::En) => "Piggy is thrilled — great job!",
-                (dis::Mood::Okay, Lang::Th) => "หมูสบายดี ไปต่อกันเลย",
-                (dis::Mood::Okay, Lang::En) => "Piggy is doing fine",
-                (dis::Mood::Worried, Lang::Th) => "หมูเริ่มกังวลแล้ว ระวังหน่อยนะ",
-                (dis::Mood::Worried, Lang::En) => "Piggy is getting worried",
-                (dis::Mood::Sad, Lang::Th) => "หมูเศร้า วันนี้ใช้เกินงบแล้ว",
-                (dis::Mood::Sad, Lang::En) => "Piggy is sad — over budget today",
+            let mood_txt = if is_poke {
+                match (snap.mood, l) {
+                    (dis::Mood::Happy, Lang::Th) => "พิคาชูพลังเต็มเปี่ยม! รักษาวินัยสุดยอดไปเลยเทรนเนอร์",
+                    (dis::Mood::Happy, Lang::En) => "Pikachu is super charged — awesome discipline, Trainer!",
+                    (dis::Mood::Okay, Lang::Th) => "คู่หูพร้อมลุย ไปต่อกันเลย!",
+                    (dis::Mood::Okay, Lang::En) => "Your partner is ready — keep it going!",
+                    (dis::Mood::Worried, Lang::Th) => "แถบ HP เริ่มลดแล้ว ระวังงบหน่อยนะเทรนเนอร์",
+                    (dis::Mood::Worried, Lang::En) => "HP is dipping — watch your pace, Trainer",
+                    (dis::Mood::Sad, Lang::Th) => "วันนี้ใช้เกินงบแล้ว แวะพักที่ Poké Center ก่อนนะ",
+                    (dis::Mood::Sad, Lang::En) => "Over budget today — time to rest at the Poké Center",
+                }
+            } else {
+                match (snap.mood, l) {
+                    (dis::Mood::Happy, Lang::Th) => "หมูอารมณ์ดีมาก! ใช้เงินเก่งสุดๆ",
+                    (dis::Mood::Happy, Lang::En) => "Piggy is thrilled — great job!",
+                    (dis::Mood::Okay, Lang::Th) => "หมูสบายดี ไปต่อกันเลย",
+                    (dis::Mood::Okay, Lang::En) => "Piggy is doing fine",
+                    (dis::Mood::Worried, Lang::Th) => "หมูเริ่มกังวลแล้ว ระวังหน่อยนะ",
+                    (dis::Mood::Worried, Lang::En) => "Piggy is getting worried",
+                    (dis::Mood::Sad, Lang::Th) => "หมูเศร้า วันนี้ใช้เกินงบแล้ว",
+                    (dis::Mood::Sad, Lang::En) => "Piggy is sad — over budget today",
+                }
             };
             let earned = dis::badges_earned(s.best);
             let medals = dis::BADGES.iter().enumerate().map(|(i, b)| {
                 let got = i < earned;
-                view! {
-                    <div class="medal" class:locked=!got>
-                        <span inner_html=icons::svg("medal", 40, if got { YELLOW } else { "#eeeeee" })></span>
-                        <small>{format!("{b}")}</small>
-                    </div>
+                if is_poke {
+                    view! {
+                        <div class="medal poke-gym-badge" class:locked=!got>
+                            <span class="badge-slot" inner_html=crate::pack::gym_badge_svg(i, got, 44)></span>
+                            <small>{format!("{b}d")}</small>
+                        </div>
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        <div class="medal" class:locked=!got>
+                            <span inner_html=icons::svg("medal", 40, if got { YELLOW } else { "#eeeeee" })></span>
+                            <small>{format!("{b}")}</small>
+                        </div>
+                    }
+                    .into_any()
                 }
             }).collect_view();
+            let mood_visual = if is_poke {
+                view! { <span class="mood-big poke-mood-stage">{crate::cast::sticker(crate::cast::Who::Pig, l, 92)}</span> }.into_any()
+            } else {
+                view! { <span class="mood-big" inner_html=icons::svg(snap.mood_icon(), 84, "#ffc2d1")></span> }.into_any()
+            };
             view! {
-                <div class="card streak-card pop" style="--i:0">
+                <div class="card streak-card pop" class:poke-gym-card=is_poke style="--i:0">
                     <div class="streak-top">
-                        <span class="mood-big" inner_html=icons::svg(snap.mood_icon(), 84, "#ffc2d1")></span>
+                        {mood_visual}
                         <div>
-                            <div class="streak-num"><span inner_html=icons::svg("flame", 34, "#ffb27a")></span>{s.current}</div>
+                            <div class="streak-num"><span inner_html=icons::for_pack(pack, "flame", 34, "#ffb27a")></span>{s.current}</div>
                             <small>{tr(l, "วันติดที่อยู่ในงบ", "days in budget")}</small>
                         </div>
                     </div>
@@ -153,7 +186,10 @@ pub fn DisciplinePage() -> impl IntoView {
                         Lang::Th => format!("สถิติดีสุด {} วัน · งดใช้เงิน {} วันใน 30 วัน", s.best, s.no_spend_30),
                         Lang::En => format!("Best {} days · {} no-spend days in the last 30", s.best, s.no_spend_30),
                     }}</p>
-                    <div class="medals">{medals}</div>
+                    {is_poke.then(|| view! {
+                        <div class="poke-case-label">{tr(l, "กล่องเข็มกลัดยิม (GYM BADGE CASE)", "GYM BADGE CASE")}</div>
+                    })}
+                    <div class="medals" class:poke-badge-case=is_poke>{medals}</div>
                     {next.map(|t| view! { <p class="small">{t}</p> })}
                 </div>
             }.into_any()
@@ -162,12 +198,14 @@ pub fn DisciplinePage() -> impl IntoView {
         // ── ชาเลนจ์ ──
         {move || {
             let l = st.lang.get();
+            let pack = st.pack.get();
+            let is_poke = pack.is_pokemon();
             let snap = snapshot(st);
             let wins = st.profile.with(|p| p.as_ref().map(|p| p.discipline.history.iter().filter(|h| h.won).count()).unwrap_or(0));
             let head = view! {
                 <div class="row between">
                     <h3 class="hand">{tr(l, "ชาเลนจ์สัปดาห์นี้", "This week's challenge")}</h3>
-                    <span class="chip"><span inner_html=icons::svg("trophy", 20, YELLOW)></span>{format!(" {wins}")}</span>
+                    <span class="chip"><span inner_html=icons::for_pack(pack, "trophy", 20, YELLOW)></span>{format!(" {wins}")}</span>
                 </div>
             };
             match snap.challenge {
@@ -193,7 +231,7 @@ pub fn DisciplinePage() -> impl IntoView {
                         <div class="card tilt-r pop" style="--i:1">
                             {head}
                             <p><b>{label}</b></p>
-                            <span class="w100" inner_html=sketch::progress(pct, "#ffd3b0", "challenge")></span>
+                            <span class="w100" inner_html=sketch::progress_themed(is_poke, pct, "#ffd3b0", "challenge", sketch::BarKind::Exp)></span>
                             <div class="row between small"><span>{value}</span><span class=cls>{status}</span></div>
                             <button class="link" on:click=move |_| st.update_discipline(|d| d.challenge = None)>
                                 {tr(l, "ยกเลิกชาเลนจ์", "Cancel challenge")}
@@ -254,6 +292,7 @@ pub fn DisciplinePage() -> impl IntoView {
             <h3 class="hand">{move || tr(st.lang.get(), "งบรายหมวด (ต่อเดือน)", "Category budgets (monthly)")}</h3>
             {move || {
                 let l = st.lang.get();
+                let is_poke = st.pack.get().is_pokemon();
                 let snap = snapshot(st);
                 if snap.categories.is_empty() {
                     return view! { <p class="muted small">{tr(l, "ตั้งงบหมวดที่คุมยาก เช่น เครื่องดื่ม ขนม",
@@ -270,7 +309,7 @@ pub fn DisciplinePage() -> impl IntoView {
                             <div class="cat-row-main">
                                 <div class="row between"><b>{cat_name(l, cat)}</b>
                                     <span>{format!("{} / {}", money(c.spent), money(c.limit))}</span></div>
-                                <span class="w100" inner_html=sketch::progress(c.spent / c.limit, color, &c.category)></span>
+                                <span class="w100" inner_html=sketch::progress_themed(is_poke, c.spent / c.limit, color, &c.category, sketch::BarKind::Hp)></span>
                                 {warn}
                             </div>
                             <button class="icon-btn small" on:click=move |_| { let id = id.clone(); st.update_discipline(move |d| { d.category_limits.remove(&id); }); }
@@ -335,7 +374,7 @@ fn MonthlyBudget() -> impl IntoView {
     view! {
         <section class="card monthly-budget pop" aria-labelledby="monthly-budget-title">
             <div class="monthly-budget-heading">
-                <span aria-hidden="true" inner_html=icons::svg("flag", 34, category::MINT)></span>
+                <span aria-hidden="true" inner_html=move || icons::for_pack(st.pack.get(), "flag", 34, category::MINT)></span>
                 <h3 id="monthly-budget-title" class="hand">{move || tr(st.lang.get(), "งบค่าใช้จ่ายรายเดือน", "Monthly spending budget")}</h3>
             </div>
             <div class="monthly-budget-month">
@@ -347,6 +386,7 @@ fn MonthlyBudget() -> impl IntoView {
             </div>
             {move || {
                 let l = st.lang.get();
+                let is_poke = st.pack.get().is_pokemon();
                 let spent = spent.get();
                 let limit = limit.get();
                 let delta = limit.map(|a| a - spent);
@@ -359,7 +399,7 @@ fn MonthlyBudget() -> impl IntoView {
                         })}
                     </div>
                     {limit.map(|a| view! {
-                        <span class="w100" aria-hidden="true" inner_html=sketch::progress(spent / a, if over { "#f2788f" } else { category::MINT }, "monthly-overall")></span>
+                        <span class="w100" aria-hidden="true" inner_html=sketch::progress_themed(is_poke, spent / a, if over { "#f2788f" } else { category::MINT }, "monthly-overall", sketch::BarKind::Hp)></span>
                     })}
                 }
             }}

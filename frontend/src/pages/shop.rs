@@ -23,7 +23,6 @@ pub fn ShopPage() -> impl IntoView {
     let feedback = RwSignal::new(None::<(bool, String)>);
     let just_unlocked = RwSignal::new(false);
     let preview_scene = RwSignal::new(0usize); // 0 = totodile, 1 = snorlax, 2 = psyduck
-    let preview_pixel = RwSignal::new(false);
 
     // ดึงสิทธิ์คลังธีมล่าสุดจากเซิร์ฟเวอร์ (กรณีเพิ่งปลดล็อกอีกเครื่อง)
     spawn_local(async move {
@@ -256,7 +255,11 @@ pub fn ShopPage() -> impl IntoView {
                             <div class="inv-item poke" class:active=active>
                                 <div class="inv-head">
                                     <div class="inv-thumb poke">
-                                        <img class="poke-px" src=pack::poke_px_url(Who::Pig) alt="" width="40" height="40"/>
+                                        {move || if st.poke_pixel.get() {
+                                            view! { <img class="poke-px" src=pack::poke_px_url(Who::Pig) alt="" width="40" height="40"/> }.into_any()
+                                        } else {
+                                            view! { <img class="poke-art" src=pack::poke_art_url(Who::Pig) alt="" width="40" height="40"/> }.into_any()
+                                        }}
                                     </div>
                                     <div class="inv-meta">
                                         <b>{ThemePack::Pokemon.name(l)}</b>
@@ -286,7 +289,7 @@ pub fn ShopPage() -> impl IntoView {
                 <span class="shop-ball" inner_html=pack::pokeball_svg(36)></span>
                 <div class="shop-banner-title">
                     <div class="shop-banner-top">
-                        <h3 class="hand">"Pokémon Storybook"</h3>
+                        <h3 class="hand">"Pokémon Pokédex Edition"</h3>
                         {move || {
                             let l = st.lang.get();
                             if piggy_core::discipline::POKEMON_FREE_ACCESS {
@@ -298,7 +301,7 @@ pub fn ShopPage() -> impl IntoView {
                             }
                         }}
                     </div>
-                    <small class="muted">{move || tr(st.lang.get(), "ชุดเปลี่ยนโฉม UI/UX ทั้งแอป · สีเทียน & พิกเซล", "Full-app UI/UX Theme Pack · Storybook & Pixel")}</small>
+                    <small class="muted">{move || tr(st.lang.get(), "ชุดเปลี่ยนโฉมทั้งแอปเป็น Rotom Phone / Pokédex OS", "Full-app Rotom Phone / Pokédex OS collab overhaul")}</small>
                 </div>
             </div>
 
@@ -339,7 +342,7 @@ pub fn ShopPage() -> impl IntoView {
                                 tr(st.lang.get(), "🎉 ปลดล็อกเรียบร้อย! กดปุ่มด้านล่างเพื่อเปลี่ยนโฉมแอปได้เลย", "🎉 Unlocked! Tap below to transform your app now.")
                             } else if piggy_core::discipline::POKEMON_FREE_ACCESS {
                                 if st.pack.get() == ThemePack::Pokemon {
-                                    tr(st.lang.get(), "⚡ กำลังใช้ธีม Pokémon Storybook อยู่ — สลับกลับธีมดั้งเดิมได้ตลอดจากคลังธีมด้านบน", "⚡ Pokémon Storybook is active — switch back to Classic anytime above.")
+                                    tr(st.lang.get(), "⚡ กำลังใช้ธีม Pokémon Pokédex Edition อยู่ — สลับกลับธีมดั้งเดิมได้ตลอดจากคลังธีมด้านบน", "⚡ Pokémon Pokédex Edition is active — switch back to Classic anytime above.")
                                 } else {
                                     tr(st.lang.get(), "✨ เปิดให้ทุกคนใช้ฟรีตอนนี้ ไม่ต้องกรอกโค้ด! กดสวมใส่เพื่อเปลี่ยนโฉมทั้งแอปได้เลย", "✨ Free for everyone right now — no code needed! Tap below to equip.")
                                 }
@@ -390,14 +393,14 @@ pub fn ShopPage() -> impl IntoView {
                 })}
             </div>
 
-            // รายชื่อคู่หูโปเกม่อนทั้ง 10 ตัว (สลับดู Official Artwork vs Animated Pixel GIF ได้)
+            // รายชื่อคู่หูโปเกม่อนทั้ง 10 ตัว (สลับสไตล์ Official Artwork vs Animated Pixel มีผลทั้งแอปทันที)
             <div class="shop-roster-head">
                 <b class="hand">{move || tr(st.lang.get(), "ทีมคู่หู 10 โปเกม่อน", "10 Pokémon Companions")}</b>
                 <div class="seg shop-mode-seg">
-                    <button type="button" class:on=move || !preview_pixel.get() on:click=move |_| preview_pixel.set(false)>
+                    <button type="button" class:on=move || !st.poke_pixel.get() on:click=move |_| st.set_poke_pixel(false)>
                         "Artwork"
                     </button>
-                    <button type="button" class:on=move || preview_pixel.get() on:click=move |_| preview_pixel.set(true)>
+                    <button type="button" class:on=move || st.poke_pixel.get() on:click=move |_| st.set_poke_pixel(true)>
                         "Pixel ✨"
                     </button>
                 </div>
@@ -406,7 +409,7 @@ pub fn ShopPage() -> impl IntoView {
                 {TEAM.into_iter().map(|w| view! {
                     <div class="shop-mon">
                         <div class="shop-mon-pic">
-                            {move || if preview_pixel.get() {
+                            {move || if st.poke_pixel.get() {
                                 view! { <img class="poke-px" src=pack::poke_px_url(w) alt="" loading="lazy" decoding="async"/> }.into_any()
                             } else {
                                 view! { <img class="poke-art" src=pack::poke_art_url(w) alt="" loading="lazy" decoding="async"/> }.into_any()
@@ -421,10 +424,10 @@ pub fn ShopPage() -> impl IntoView {
 
             // ไฮไลต์สิ่งที่จะเปลี่ยนในแอป
             <ul class="shop-perks">
-                <li>{move || tr(st.lang.get(), "🎨 โทนสีโปเกม่อนทั้งโหมดสว่างและโหมดมืด (อุ่นสบายตา)", "🎨 Full Light & Dark Pokémon color palettes")}</li>
-                <li>{move || tr(st.lang.get(), "⚡ หน้าจอโหลด Pikachu + Pokéball และปุ่ม + Pokéball กลางแถบล่าง", "⚡ Pikachu Pokéball loading splash & Pokéball + nav button")}</li>
-                <li>{move || tr(st.lang.get(), "🖼️ ฉากการ์ดเงินเปลี่ยนตามสภาพอากาศ + พื้นหลังแชตพิเศษ 3 ฉาก", "🖼️ Dynamic 3-scene balance sky + 3 exclusive chat backgrounds")}</li>
-                <li>{move || tr(st.lang.get(), "🤖 ทีม AI แชตและตัวละครทั้ง 10 ตำแหน่งเปลี่ยนเป็นโปเกม่อนครบทีม", "🤖 All 10 buddies & AI chat cast transform into Pokémon")}</li>
+                <li>{move || tr(st.lang.get(), "📱 โฉมใหม่ Rotom Phone / Pokédex OS ทั้งโหมดสว่างและมืด (คมชัดอ่านง่าย)", "📱 Full Rotom Phone / Pokédex OS UI across Light & Dark modes")}</li>
+                <li>{move || tr(st.lang.get(), "💚 หลอด HP/EXP, กราฟค่าพลัง Pokédex และกล่องเข็มกลัดยิม 6 เหรียญ", "💚 Game HP/EXP bars, Pokédex stat charts & 6-slot Gym Badge Case")}</li>
+                <li>{move || tr(st.lang.get(), "🎨 ไอคอนคอลแลปครบทุกแท็บ + สลับสไตล์ Artwork / Pixel ทั้งแอปได้ทันที", "🎨 Custom collab icons across tabs + live Artwork / Pixel toggle")}</li>
+                <li>{move || tr(st.lang.get(), "🤖 คู่หู 10 โปเกม่อนในกล่องคำพูดเกม + 3 ฉากแชตพิเศษ", "🤖 10 Pokémon buddies in game dialogue boxes + 3 exclusive chat scenes")}</li>
             </ul>
         </div>
     }

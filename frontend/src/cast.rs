@@ -178,14 +178,15 @@ pub fn sticker(who: Who, l: Lang, size: u32) -> impl IntoView {
 }
 
 /// ตัวละครใส่สกิน/อารมณ์ที่กำหนดเอง — คลาส vit-* บอก CSS ให้เล่นท่าทางทั้งตัวตามพลังชีวิต
-/// โหมดธีม Pokémon (Hybrid): size <= 56px ใช้ Pixel GIF เคลื่อนไหว · size > 56px ใช้ Official Artwork คมชัด
+/// โหมดธีม Pokémon: ใช้สไตล์เดียวกันทั้งแอปตาม `st.poke_pixel` (ค่าเริ่มต้น Official Artwork คมชัดทุกขนาด)
 pub fn dressed(who: Who, l: Lang, size: u32, skin: Option<crate::skin::Skin>, vital: Option<crate::vital::Vital>) -> impl IntoView {
-    let pack_sig = use_context::<crate::state::AppState>().map(|s| s.pack);
+    let app_st = use_context::<crate::state::AppState>();
     move || {
-        let is_poke = pack_sig.and_then(|p| p.try_get()).is_some_and(|p| p.is_pokemon());
+        let is_poke = app_st.and_then(|s| s.pack.try_get()).is_some_and(|p| p.is_pokemon());
         if is_poke {
-            let use_px = size <= 56;
+            let use_px = app_st.and_then(|s| s.poke_pixel.try_get()).unwrap_or(false);
             let src = if use_px { crate::pack::poke_px_url(who) } else { crate::pack::poke_art_url(who) };
+            let (_, _, type_hex) = crate::pack::poke_type(who, l);
             let cls = format!(
                 "buddy-pic poke-buddy {} skin-{} vit-{}",
                 if use_px { "is-px" } else { "is-art" },
@@ -193,7 +194,7 @@ pub fn dressed(who: Who, l: Lang, size: u32, skin: Option<crate::skin::Skin>, vi
                 vital.map(|v| v.id()).unwrap_or("fine")
             );
             view! {
-                <span class=cls style=format!("--bd:{size}px")>
+                <span class=cls style=format!("--bd:{size}px;--ptype:{type_hex}")>
                     <img class="poke-sprite" src=src alt="" decoding="async"/>
                 </span>
             }
@@ -210,24 +211,54 @@ pub fn dressed(who: Who, l: Lang, size: u32, skin: Option<crate::skin::Skin>, vi
 #[component]
 pub fn Buddy(who: Who, #[prop(optional)] say: Option<(&'static str, &'static str)>) -> impl IntoView {
     let st = use_app();
+    let line_text = move |is_poke: bool| {
+        let l = st.lang.get();
+        let plea = use_context::<crate::vital::Current>()
+            .and_then(|c| c.0.try_get())
+            .and_then(|v| v.plea_for_pack(l, who, is_poke))
+            .map(String::from);
+        crate::lines::today(who, l)
+            .or(plea)
+            .unwrap_or_else(|| say.map(|(th, en)| tr(l, th, en)).unwrap_or_else(|| who.display_line(st, l)).to_string())
+    };
     view! {
-        <div class="buddy">
-            {move || sticker(who, st.lang.get(), 100)}
-            <div class="buddy-bubble">
-                <b>{move || who.display_name(st, st.lang.get())}</b>
-                <small class="muted">{move || format!(" · {}", who.display_role(st, st.lang.get()))}</small>
-                <p>{move || {
-                    let l = st.lang.get();
-                    // ลำดับ: คำพูดประจำวันจาก AI (แต่งใหม่ทุกวัน และรู้อยู่แล้วว่าแรงทีมเหลือเท่าไหร่)
-                    //   → แรงหมด: ประโยคสำรองที่เปลี่ยนทุกวัน → คำพูดเฉพาะหน้า → คำพูดประจำตัว
-                    // (เดิมประโยค "แรงหมด" มาก่อน AI และมีแค่ประโยคเดียว → เงินน้อยเมื่อไหร่ก็พูดซ้ำทุกวัน)
-                    let plea = move || use_context::<crate::vital::Current>().and_then(|c| c.0.try_get()).and_then(|v| v.plea(l, who)).map(String::from);
-                    crate::lines::today(who, l)
-                        .or_else(plea)
-                        .unwrap_or_else(|| say.map(|(th, en)| tr(l, th, en)).unwrap_or_else(|| who.display_line(st, l)).to_string())
-                }}</p>
-            </div>
-        </div>
+        {move || {
+            let l = st.lang.get();
+            if st.pack.get().is_pokemon() {
+                let (_, type_lbl, type_hex) = crate::pack::poke_type(who, l);
+                view! {
+                    <div class="buddy poke-dialogue">
+                        <span class="poke-portrait" style=format!("--ptype:{type_hex}")>
+                            {sticker(who, l, 74)}
+                            <span class="poke-shadow" aria-hidden="true"></span>
+                        </span>
+                        <div class="buddy-bubble poke-box">
+                            <div class="poke-dlg-head">
+                                <span class="poke-dex-pill">{crate::pack::poke_dex(who)}</span>
+                                <b>{who.display_name(st, l)}</b>
+                                <span class="poke-type-tag" style=format!("--ptype:{type_hex}")>{type_lbl}</span>
+                                <small class="muted poke-dlg-role">{who.display_role(st, l)}</small>
+                            </div>
+                            <p>{line_text(true)}</p>
+                            <span class="poke-dlg-next" aria-hidden="true">"▾"</span>
+                        </div>
+                    </div>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <div class="buddy">
+                        {sticker(who, l, 100)}
+                        <div class="buddy-bubble">
+                            <b>{who.display_name(st, l)}</b>
+                            <small class="muted">{format!(" · {}", who.display_role(st, l))}</small>
+                            <p>{line_text(false)}</p>
+                        </div>
+                    </div>
+                }
+                .into_any()
+            }
+        }}
     }
 }
 
@@ -331,10 +362,14 @@ pub fn AskBuddy() -> impl IntoView {
     });
     on_cleanup(move || scroll.remove());
     view! {
-        <button class="ask-fab" class:hide=move || open.get() class:tucked=move || tucked.get() on:click=tap
+        <button class="ask-fab" class:poke-fab=move || st.pack.get().is_pokemon() class:hide=move || open.get() class:tucked=move || tucked.get() on:click=tap
             aria-label=move || tr(st.lang.get(), "ถามกระปุก", "Ask Piggy")>
             <span class="ask-fab-tip">{move || tr(st.lang.get(), "ถาม?", "Ask?")}</span>
-            {move || sticker(Who::Cat, st.lang.get(), 70)}
+            {move || if st.pack.get().is_pokemon() {
+                view! { <span class="poke-fab-orb">{sticker(Who::Cat, st.lang.get(), 50)}</span> }.into_any()
+            } else {
+                sticker(Who::Cat, st.lang.get(), 70).into_any()
+            }}
         </button>
         // หน้าแชต: มือถือ = เต็มจอ (เลื่อนขึ้นจากล่าง) · จอกว้าง = แผงด้านขวาเต็มความสูง
         // สร้างเฉพาะตอนเปิด แต่บทสนทนาเก็บใน context (pages::ask::Chat) จึงไม่หาย

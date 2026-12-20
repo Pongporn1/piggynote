@@ -131,11 +131,9 @@ pub fn Sky() -> impl IntoView {
         {move || if st.pack.get().is_pokemon() {
             let w = weather_sig.get();
             let t = tod.get();
-            let (scene_id, src) = crate::pack::poke_scene_for(w, t);
             view! {
-                <div class=format!("bal-sky poke-sky poke-scene-{scene_id} w-{w} t-{t}") aria-hidden="true">
-                    <img class="poke-sky-img" src=src alt="" decoding="async"/>
-                    <span class="poke-sky-scrim"></span>
+                <div class=format!("bal-sky poke-sky-stage w-{w} t-{t}") aria-hidden="true">
+                    <span class="poke-sky-wm" inner_html=r##"<svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="54" fill="none" stroke="currentColor" stroke-width="10"/><line x1="6" y1="60" x2="114" y2="60" stroke="currentColor" stroke-width="10"/><circle cx="60" cy="60" r="18" fill="none" stroke="currentColor" stroke-width="10"/></svg>"##></span>
                     <span class="sky-stars"></span>
                 </div>
             }

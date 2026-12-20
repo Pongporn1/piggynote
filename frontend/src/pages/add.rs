@@ -110,7 +110,11 @@ pub fn AddPage() -> impl IntoView {
                     } else if lost_challenge {
                         st.notify(tr(l, "อุ๊ย ชาเลนจ์สัปดาห์นี้พลาดแล้ว ไม่เป็นไรนะ", "Oops — this week's challenge is lost"));
                     } else if !queued {
-                        st.notify(tr(l, "จดแล้ว!", "Saved!"));
+                        if st.pack.get_untracked().is_pokemon() {
+                            st.notify(tr(l, "Gotcha! บันทึกแล้ว ⚡", "Gotcha! Logged ⚡"));
+                        } else {
+                            st.notify(tr(l, "จดแล้ว!", "Saved!"));
+                        }
                     }
                 }
                 Err(e) => {
@@ -209,7 +213,7 @@ pub fn AddPage() -> impl IntoView {
         <crate::cast::Buddy who=crate::cast::Who::Rabbit/>
         <crate::smart::GuessChips on_pick=pick/>
         <button class="scan-cta" on:click=move |_| st.tab.set(Tab::Scan)>
-            <span inner_html=icons::svg("camera", 30, "#b5dcf7")></span>
+            <span inner_html=move || icons::for_pack(st.pack.get(), "camera", 30, "#b5dcf7")></span>
             {move || tr(st.lang.get(), "มีใบเสร็จ? ถ่ายรูปให้แอปจดให้", "Got receipts? Snap them instead")}
         </button>
         <div class="seg">
@@ -288,7 +292,7 @@ pub fn AddPage() -> impl IntoView {
         </div>
 
         <button class="btn primary big save" disabled=move || saving.get() on:click=save>
-            <span inner_html=icons::svg("sparkle", 26, "#ffe59a")></span>
+            <span inner_html=move || icons::for_pack(st.pack.get(), "sparkle", 26, "#ffe59a")></span>
             {move || if saving.get() { tr(st.lang.get(), "กำลังบันทึก...", "Saving...") } else { tr(st.lang.get(), "บันทึก", "Save") }}
         </button>
     }

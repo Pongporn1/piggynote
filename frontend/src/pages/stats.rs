@@ -36,13 +36,15 @@ pub fn StatsPage() -> impl IntoView {
         </div>
         {move || {
             let l = st.lang.get();
+            let pack = st.pack.get();
+            let is_poke = pack.is_pokemon();
             let today = i18n::today();
             let r = range.get();
             let name = move |id: &str| cat_name(l, category::find_or_other(Kind::Expense, id)).to_string();
             let Some(s) = st.txs.with(|t| budget::stats(t, today, r, name)) else {
                 return view! {
                     <div class="card empty">
-                        <span inner_html=icons::svg("nav-stats", 56, "#fff")></span>
+                        <span inner_html=icons::for_pack(pack, "nav-stats", 56, "#fff")></span>
                         <p>{tr(l, "ยังไม่มีรายจ่าย จดสักรายการแล้วสถิติจะโผล่ที่นี่", "No spending yet. Add an expense to see stats here")}</p>
                     </div>
                 }.into_any();
@@ -88,7 +90,7 @@ pub fn StatsPage() -> impl IntoView {
 
                 <div class="card">
                     <h3 class="hand">{chart_title}</h3>
-                    <div inner_html=sketch::day_chart(l, &s.daily, today, budget_line)></div>
+                    <div inner_html=sketch::day_chart_themed(is_poke, l, &s.daily, today, budget_line)></div>
                     <div class="facts">
                         {s.max_day.map(|(d, v)| view! {
                             <p><span inner_html=icons::svg("warn", 22, "#ffe59a")></span>
@@ -111,7 +113,7 @@ pub fn StatsPage() -> impl IntoView {
                                 <span inner_html=icons::svg(c.icon, 36, c.color)></span>
                                 <div class="cat-row-main">
                                     <div class="row between"><b>{cat_name(l, c)}</b><span>{format!("{} · {:.0}%", money(*v), pct)}</span></div>
-                                    <span class="w100" inner_html=sketch::progress(v / max_cat, c.color, id)></span>
+                                    <span class="w100" inner_html=sketch::progress_themed(is_poke, v / max_cat, c.color, id, sketch::BarKind::Exp)></span>
                                 </div>
                             </div>
                         }
@@ -402,11 +404,17 @@ fn BrainCard() -> impl IntoView {
     let st = use_app();
     move || {
         let l = st.lang.get();
+        let is_poke = st.pack.get().is_pokemon();
         let today = st.today.get();
+        let brain_title = if is_poke {
+            tr(l, "พลังจิตพยากรณ์ของเอสเปียน", "Espeon's Psychic Forecast")
+        } else {
+            tr(l, "ลูกแก้วของแม่หมอเหมียว", "Madam Meow's crystal ball")
+        };
         let Some(m) = st.mind.get() else {
             return view! {
                 <div class="card tape brain">
-                    <h3 class="hand with-buddy">{crate::cast::sticker(crate::cast::Who::Cat, l, 72)}{tr(l, "ลูกแก้วของแม่หมอเหมียว", "Madam Meow's crystal ball")}</h3>
+                    <h3 class="hand with-buddy">{crate::cast::sticker(crate::cast::Who::Cat, l, 72)}{brain_title}</h3>
                     <p class="muted small">{tr(l, "จดรายจ่ายครบ 3 วัน เพื่อเริ่มวิเคราะห์นิสัยการเงิน",
                         "Log 3 days of spending to unlock habit forecasts")}</p>
                 </div>
@@ -478,7 +486,7 @@ fn BrainCard() -> impl IntoView {
         let chart = (total7 > 0.0).then(|| view! {
             <div class="brain-next">
                 <b>{next_title}</b>
-                <div inner_html=sketch::day_chart(l, &m.next7, today, budget_line)></div>
+                <div inner_html=sketch::day_chart_themed(is_poke, l, &m.next7, today, budget_line)></div>
             </div>
         });
 
@@ -495,8 +503,8 @@ fn BrainCard() -> impl IntoView {
 
         view! {
             <div class="card tape brain">
-                <h3 class="hand with-buddy">{crate::cast::sticker(crate::cast::Who::Cat, l, 72)}{tr(l, "ลูกแก้วของแม่หมอเหมียว", "Madam Meow's crystal ball")}<span class="chip">{level}</span></h3>
-                <span class="w100" inner_html=sketch::progress(n as f64 / 90.0, "#bfe8d2", "brain")></span>
+                <h3 class="hand with-buddy">{crate::cast::sticker(crate::cast::Who::Cat, l, 72)}{brain_title}<span class="chip">{level}</span></h3>
+                <span class="w100" inner_html=sketch::progress_themed(is_poke, n as f64 / 90.0, "#bfe8d2", "brain", sketch::BarKind::Exp)></span>
                 <p class="small muted">{learn_line}</p>
                 <details class="brain-details">
                     <summary>{tr(l, "ดูรายละเอียดความแม่นยำ", "Forecast accuracy details")}</summary>

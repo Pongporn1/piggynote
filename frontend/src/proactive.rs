@@ -96,10 +96,14 @@ pub fn ProactiveCards() -> impl IntoView {
                             Urgency::Medium => "med",
                             Urgency::Low => "low",
                         };
-                        let badge = match t.kind {
-                            TriggerKind::CashCliff => tr(l, "⚡ เตือนเงินขาดมือ", "⚡ Cash-Cliff Alert"),
-                            TriggerKind::PaydayAutopilot => tr(l, "✨ แบ่งเงินวันเงินออก", "✨ Payday Autopilot"),
-                            TriggerKind::Watchdog => tr(l, "🔍 ตรวจพบจุดผิดปกติ", "🔍 Watchdog"),
+                        let is_poke = st.pack.get().is_pokemon();
+                        let badge = match (t.kind, is_poke) {
+                            (TriggerKind::CashCliff, true) => tr(l, "⚡ Wild Alert · เงินขาดมือ", "⚡ Wild Alert · Cash-Cliff"),
+                            (TriggerKind::PaydayAutopilot, true) => tr(l, "⚡ Pay Day · แบ่งเงินเข้า", "⚡ Pay Day · Autopilot"),
+                            (TriggerKind::Watchdog, true) => tr(l, "🔍 PokéNav · จุดผิดปกติ", "🔍 PokéNav · Watchdog"),
+                            (TriggerKind::CashCliff, false) => tr(l, "⚡ เตือนเงินขาดมือ", "⚡ Cash-Cliff Alert"),
+                            (TriggerKind::PaydayAutopilot, false) => tr(l, "✨ แบ่งเงินวันเงินออก", "✨ Payday Autopilot"),
+                            (TriggerKind::Watchdog, false) => tr(l, "🔍 ตรวจพบจุดผิดปกติ", "🔍 Watchdog"),
                         };
                         let title = if l == Lang::Th { t.title_th.clone() } else { t.title_en.clone() };
                         let body = if l == Lang::Th { t.body_th.clone() } else { t.body_en.clone() };
@@ -111,7 +115,7 @@ pub fn ProactiveCards() -> impl IntoView {
                         view! {
                             <div class=format!("card proactive-card {urg_cls}")>
                                 <div class="pc-head">
-                                    <span class="pc-boss">{sticker(boss, l, 32)}</span>
+                                    <span class="pc-boss">{sticker(boss, l, if is_poke { 44 } else { 32 })}</span>
                                     <div class="pc-titles">
                                         <span class="chip">{badge}</span>
                                         <b class="pc-title">{title}</b>

@@ -29,10 +29,26 @@ pub fn is_pokemon_bg(key: &str) -> bool {
     key.starts_with("poke-")
 }
 
+/// ผู้ใช้เคยกดเลือกพื้นหลังเองแล้วหรือยัง
+pub fn has_saved() -> bool {
+    LocalStorage::get::<String>(KEY).is_ok()
+}
+
 /// พื้นหลังที่เลือกไว้ (ค่าเริ่มต้น: สมุดจด — เข้ากับลายมือ/กระดาษของทั้งแอป)
 pub fn load() -> &'static str {
     let saved: Option<String> = LocalStorage::get(KEY).ok();
     saved.and_then(|s| ALL.iter().find(|b| b.0 == s).map(|b| b.0)).unwrap_or("notebook")
+}
+
+/// พื้นหลังเริ่มต้นตามแพ็กธีม (ถ้าผู้ใช้ยังไม่เคยเลือกเอง)
+pub fn load_for(pack: crate::pack::ThemePack) -> &'static str {
+    if has_saved() {
+        load()
+    } else if pack.is_pokemon() {
+        "poke-totodile"
+    } else {
+        "notebook"
+    }
 }
 
 pub fn save(key: &str) {
