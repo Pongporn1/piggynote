@@ -19,6 +19,7 @@ mod mascot;
 mod orb;
 mod pack;
 mod pages;
+mod pokedex;
 mod proactive;
 mod scroll;
 mod sketch;

@@ -22,19 +22,31 @@ pub fn ShopPage() -> impl IntoView {
     let switching = RwSignal::new(false);
     let feedback = RwSignal::new(None::<(bool, String)>);
     let just_unlocked = RwSignal::new(false);
-    let preview_scene = RwSignal::new(0usize); // 0 = totodile, 1 = snorlax, 2 = psyduck
+    let initial_wp = {
+        let c = st.clock.get_untracked();
+        pack::poke_wallpaper_for(c.today, c.minute).0
+    };
+    let preview_scene = RwSignal::new(initial_wp);
     let preview_anim = RwSignal::new(pack::PokeAnim::Idle);
+    let wild_tap = RwSignal::new(false);
+    let wild_tap_gen = StoredValue::new(0u32);
 
-    // ดึงสิทธิ์คลังธีมล่าสุดจากเซิร์ฟเวอร์ (กรณีเพิ่งปลดล็อกอีกเครื่อง)
+    // ดึงสิทธิ์คลังธีมล่าสุดจากเซิร์ฟเวอร์ — ใช้ pack_gen กันคำขอค้างกลับมาทับธีมที่ผู้ใช้เพิ่งกดสลับ
     spawn_local(async move {
         let gen = api::session_gen();
+        let pack_gen = crate::state::AppState::pack_gen();
         if let Ok(inv) = api::fetch_shop_inventory(st).await {
             if api::session_gen() != gen || st.session.get_untracked().is_none() {
                 return;
             }
             let cur_prof = st.profile.get_untracked();
-            st.sync_pack_from_profile(&cur_prof, &inv.unlocked);
-            if !inv.active.is_empty() && st.owns_pack(ThemePack::from_id(&inv.active)) {
+            st.sync_pack_if_fresh(pack_gen, &cur_prof, &inv.unlocked);
+            if crate::state::AppState::pack_gen() == pack_gen
+                && !crate::state::AppState::is_pack_saving()
+                && ThemePack::load_pending().is_none()
+                && !inv.active.is_empty()
+                && st.owns_pack(ThemePack::from_id(&inv.active))
+            {
                 st.set_pack(ThemePack::from_id(&inv.active));
             }
         }
@@ -53,40 +65,67 @@ pub fn ShopPage() -> impl IntoView {
             return;
         }
         let prev = st.pack.get_untracked();
-        // สลับหน้าตาให้เห็นทันที แล้วบันทึกขึ้นโปรไฟล์ (ซิงค์ข้ามเครื่อง)
-        st.set_pack(target);
-        switching.set(true);
         let target_id = (target != ThemePack::Classic).then(|| target.id().to_string());
+        // สลับหน้าตาให้เห็นทันที + จด pending ไว้กันหายตอนรีเฟรช/ออฟไลน์ + อัปเดตแคชโปรไฟล์ในเครื่อง
+        st.set_pack_user(target);
+        target.set_pending();
+        st.profile.update(|cur| {
+            if let Some(p) = cur {
+                p.discipline.active_theme = target_id.clone();
+            }
+        });
+        st.persist_cache();
+        switching.set(true);
+        crate::state::AppState::set_pack_saving(true);
         let gen = api::session_gen();
+        let my_pack_gen = crate::state::AppState::pack_gen();
         spawn_local(async move {
+            struct SwitchGuard(RwSignal<bool>);
+            impl Drop for SwitchGuard {
+                fn drop(&mut self) {
+                    self.0.try_set(false);
+                    crate::state::AppState::set_pack_saving(false);
+                }
+            }
+            let _guard = SwitchGuard(switching);
             let l = st.lang.get_untracked();
             let res = api::save_profile_merged(st, |p| {
                 p.discipline.active_theme = target_id.clone();
             })
             .await;
-            switching.try_set(false);
-            if api::session_gen() != gen || st.session.get_untracked().is_none() {
+            if api::session_gen() != gen
+                || st.session.get_untracked().is_none()
+                || crate::state::AppState::pack_gen() != my_pack_gen
+            {
                 return;
             }
             match res {
                 Ok((_, saved)) => {
+                    ThemePack::clear_pending();
                     st.profile.set(Some(saved));
                     st.persist_cache();
                     let msg = match (target, l) {
                         (ThemePack::Pokemon, Lang::Th) => "สวมใส่ธีมโปเกม่อนแล้ว! ปิก้า⚡",
-                        (ThemePack::Pokemon, Lang::En) => "Pokémon Storybook theme equipped! ⚡",
+                        (ThemePack::Pokemon, Lang::En) => "Pokémon Pokédex theme equipped! ⚡",
                         (ThemePack::Classic, Lang::Th) => "กลับมาใช้ธีมกระปุกจด คลาสสิกแล้ว 🐷",
                         (ThemePack::Classic, Lang::En) => "Switched back to Classic PiggyNote 🐷",
                     };
                     st.notify(msg);
                 }
                 Err(e) => {
-                    // ออฟไลน์ยังสลับให้ลองดูได้ แต่ถ้าเซิร์ฟเวอร์ปฏิเสธสิทธิ์ให้ย้อนกลับ
-                    if e != "offline" {
-                        st.set_pack(prev);
+                    let lower = e.to_ascii_lowercase();
+                    let denied = lower.contains("403") || lower.contains("forbidden") || lower.contains("not owned");
+                    if denied {
+                        ThemePack::clear_pending();
+                        st.set_pack_user(prev);
                         st.notify(e);
                     } else {
-                        st.notify(tr(l, "เปลี่ยนธีมในเครื่องแล้ว (จะซิงค์เมื่อมีเน็ต)", "Switched locally (will sync when online)"));
+                        // ออฟไลน์หรือเซิร์ฟเวอร์ยุ่งชั่วคราว → คงธีมที่เลือกไว้ (pending จะซิงค์อัตโนมัติเมื่อออนไลน์)
+                        st.notify(tr(
+                            l,
+                            "เปลี่ยนธีมในเครื่องแล้ว (จะซิงค์ขึ้นบัญชีอัตโนมัติ)",
+                            "Switched locally (will sync automatically)",
+                        ));
                     }
                 }
             }
@@ -162,35 +201,20 @@ pub fn ShopPage() -> impl IntoView {
         });
     };
 
-    let scenes = [
-        (
-            "totodile",
-            pack::SCENE_TOTODILE,
-            "🐊",
-            "ลำธารวานิโนโกะ",
-            "Totodile River",
-            "ขึ้นอัตโนมัติในวันสบายใจ / วันเงินเข้า",
-            "Shown on sunny & payday states",
-        ),
-        (
-            "snorlax",
-            pack::SCENE_SNORLAX,
-            "🌿",
-            "ทุ่งหิ่งห้อยคาบิกอน",
-            "Snorlax Meadow",
-            "ขึ้นอัตโนมัติช่วงเย็น-กลางคืน / วันปกติ",
-            "Shown on calm twilight & night states",
-        ),
-        (
-            "psyduck",
-            pack::SCENE_PSYDUCK,
-            "🌠",
-            "คืนดาวตกโกดัก",
-            "Psyduck Starfall",
-            "ขึ้นอัตโนมัติเมื่อเงินตึง / ฝนตก",
-            "Shown when budget is tight or stormy",
-        ),
-    ];
+    let scenes = pack::WALLPAPER_SCENES;
+    let trigger_wild_hop = move || {
+        let n = wild_tap_gen.get_value().wrapping_add(1);
+        wild_tap_gen.set_value(n);
+        wild_tap.set(true);
+        set_timeout(
+            move || {
+                if wild_tap_gen.try_get_value() == Some(n) {
+                    wild_tap.try_set(false);
+                }
+            },
+            std::time::Duration::from_millis(1100),
+        );
+    };
 
     view! {
         <div class="sub-head">
@@ -257,8 +281,35 @@ pub fn ShopPage() -> impl IntoView {
                                 <div class="inv-head">
                                     <div class="inv-thumb poke">
                                         {move || match st.poke_style.get() {
-                                            pack::PokeStyle::Art => view! { <img class="poke-art" src=pack::poke_art_url(Who::Pig) alt="" width="40" height="40"/> }.into_any(),
-                                            pack::PokeStyle::Live3D | pack::PokeStyle::ActionPmd => view! { <img class="poke-art" src=pack::poke_3d_url(Who::Pig, false) alt="" width="40" height="40"/> }.into_any(),
+                                            pack::PokeStyle::ActionPmd => {
+                                                let pw = st.active_pmd_who(Who::Pig);
+                                                let (frames, fw, fh, dur_ms) = pack::poke_pmd_meta(pw, pack::PokeAnim::Idle);
+                                                let (bw, bh) = pack::poke_pmd_box(fw, fh, 40);
+                                                view! {
+                                                    <span class="poke-pmd" style=format!("width:{bw}px;height:{bh}px")>
+                                                        <img
+                                                            class=format!("poke-pmd-strip pf-{frames}")
+                                                            style=format!("animation-duration:{dur_ms}ms")
+                                                            src=pack::poke_pmd_url(pw, pack::PokeAnim::Idle)
+                                                            alt=""
+                                                        />
+                                                    </span>
+                                                }.into_any()
+                                            }
+                                            style => {
+                                                let id = st.active_poke_id(Who::Pig);
+                                                let (src, _) = crate::pokedex::sprite_url(id, style, false);
+                                                view! {
+                                                    <img
+                                                        class="poke-art"
+                                                        src=src
+                                                        alt=""
+                                                        width="40"
+                                                        height="40"
+                                                        on:error=move |ev| crate::pokedex::handle_sprite_error(ev, id, Who::Pig, style, false)
+                                                    />
+                                                }.into_any()
+                                            }
                                         }}
                                     </div>
                                     <div class="inv-meta">
@@ -301,35 +352,85 @@ pub fn ShopPage() -> impl IntoView {
                             }
                         }}
                     </div>
-                    <small class="muted">{move || tr(st.lang.get(), "ชุดเปลี่ยนโฉมทั้งแอปเป็น Rotom Phone / Pokédex OS", "Full-app Rotom Phone / Pokédex OS collab overhaul")}</small>
+                    <small class="muted">{move || tr(st.lang.get(), "พื้นหลัง 3 ฉากสีเทียนสุ่ม 3 เวลาต่อวัน + สุ่มเจอโปเกม่อนครบ 1,025 ตัว", "3 painted app wallpapers (3×/day) + wild encounters across all 1,025 Pokémon")}</small>
                 </div>
             </div>
 
-            // พรีวิวฉากหลังสีเทียนทั้ง 3 ฉาก
+            // พรีวิวพื้นหลังแอป 3 ฉาก (สุ่มสลับ 3 เวลาต่อวัน: เช้า / บ่าย / ค่ำ)
             <div class="shop-showcase">
                 {move || {
                     let idx = preview_scene.get().min(scenes.len() - 1);
                     let l = st.lang.get();
-                    let (scene_key, src, emoji, th, en, d_th, d_en) = scenes[idx];
+                    let clk = st.clock.get();
+                    let (order, cur_slot) = pack::poke_wallpaper_schedule(clk.today, clk.minute);
+                    let active_idx = order[cur_slot];
+                    let assigned_slot = order.iter().position(|&x| x == idx).unwrap_or(0);
+                    let (scene_key, src, emoji, th, en) = scenes[idx];
+                    let is_now = idx == active_idx;
+                    let desc = if is_now {
+                        match l {
+                            Lang::Th => format!("✨ กำลังเป็นพื้นหลังแอปตอนนี้ · รอบ{}", crate::pokedex::slot_label(cur_slot, l)),
+                            Lang::En => format!("✨ Active app wallpaper now · {}", crate::pokedex::slot_label(cur_slot, l)),
+                        }
+                    } else {
+                        match l {
+                            Lang::Th => format!("คิวพื้นหลังวันนี้: รอบ{} (สุ่มเรียงใหม่ทุกวัน 3 เวลา)", crate::pokedex::slot_label(assigned_slot, l)),
+                            Lang::En => format!("Scheduled today: {} (shuffled 3× daily)", crate::pokedex::slot_label(assigned_slot, l)),
+                        }
+                    };
                     view! {
                         <div class=format!("shop-stage scene-{scene_key}")>
                             <img class="shop-stage-img" src=src alt="" decoding="async"/>
                             <div class="shop-stage-scrim"></div>
+                            {is_now.then(|| view! {
+                                <span class="shop-live-badge">{tr(l, "● ใช้อยู่ตอนนี้", "● Active now")}</span>
+                            })}
                             <div class="shop-stage-cap">
                                 <b>{format!("{emoji} {}", tr(l, th, en))}</b>
-                                <small>{tr(l, d_th, d_en)}</small>
+                                <small>{desc}</small>
                             </div>
                         </div>
                     }
                 }}
                 <div class="shop-scene-tabs" role="tablist">
-                    {scenes.into_iter().enumerate().map(|(i, (_, _, emoji, th, en, ..))| view! {
+                    {scenes.into_iter().enumerate().map(|(i, (_, _, emoji, th, en))| view! {
                         <button type="button" class="chip" class:on=move || preview_scene.get() == i
                             on:click=move |_| preview_scene.set(i)>
                             {move || format!("{emoji} {}", tr(st.lang.get(), th, en))}
                         </button>
                     }).collect_view()}
                 </div>
+                {move || {
+                    let l = st.lang.get();
+                    let clk = st.clock.get();
+                    let (order, cur_slot) = pack::poke_wallpaper_schedule(clk.today, clk.minute);
+                    let slots = [
+                        (0usize, tr(l, "เช้า", "Morning")),
+                        (1usize, tr(l, "บ่าย", "Afternoon")),
+                        (2usize, tr(l, "ค่ำ", "Night")),
+                    ];
+                    view! {
+                        <div class="shop-wp-sched">
+                            {slots.into_iter().map(|(s, slbl)| {
+                                let sc_idx = order[s];
+                                let (_, _, em, ..) = scenes[sc_idx];
+                                let short = match sc_idx {
+                                    0 => tr(l, "วานิโนโกะ", "Totodile"),
+                                    1 => tr(l, "คาบิกอน", "Snorlax"),
+                                    _ => tr(l, "โกดัก", "Psyduck"),
+                                };
+                                let active = s == cur_slot;
+                                view! {
+                                    <button type="button" class="shop-wp-slot" class:now=active
+                                        on:click=move |_| preview_scene.set(sc_idx)>
+                                        <small>{slbl}</small>
+                                        <b>{format!("{em} {short}")}</b>
+                                    </button>
+                                }
+                            }).collect_view()}
+                        </div>
+                    }
+                }}
             </div>
 
             // กล่องสวมใส่ทันที (เมื่อเปิดให้ทุกคนใช้ฟรี) หรือกล่องกรอกโค้ดปลดล็อก
@@ -342,7 +443,7 @@ pub fn ShopPage() -> impl IntoView {
                                 tr(st.lang.get(), "🎉 ปลดล็อกเรียบร้อย! กดปุ่มด้านล่างเพื่อเปลี่ยนโฉมแอปได้เลย", "🎉 Unlocked! Tap below to transform your app now.")
                             } else if piggy_core::discipline::POKEMON_FREE_ACCESS {
                                 if st.pack.get() == ThemePack::Pokemon {
-                                    tr(st.lang.get(), "⚡ กำลังใช้ธีม Pokémon Pokédex Edition อยู่ — สลับกลับธีมดั้งเดิมได้ตลอดจากคลังธีมด้านบน", "⚡ Pokémon Pokédex Edition is active — switch back to Classic anytime above.")
+                                    tr(st.lang.get(), "⚡ กำลังใช้ธีม Pokémon Pokédex Edition อยู่ — พื้นหลังจะสุ่มเปลี่ยน 3 เวลาต่อวันอัตโนมัติ", "⚡ Pokémon Pokédex Edition is active — wallpapers & wild Pokémon rotate 3× daily.")
                                 } else {
                                     tr(st.lang.get(), "✨ เปิดให้ทุกคนใช้ฟรีตอนนี้ ไม่ต้องกรอกโค้ด! กดสวมใส่เพื่อเปลี่ยนโฉมทั้งแอปได้เลย", "✨ Free for everyone right now — no code needed! Tap below to equip.")
                                 }
@@ -393,9 +494,88 @@ pub fn ShopPage() -> impl IntoView {
                 })}
             </div>
 
-            // รายชื่อคู่หูโปเกม่อนทั้ง 10 ตัว (สลับสไตล์ 3D Live / 5-Action PMD / Artwork มีผลทั้งแอปทันที)
+            // หญ้าสูงสุ่มเจอโปเกม่อนครบทั้ง 1,025 ตัว (#001–#1025)
+            <div class="shop-wild-box">
+                <div class="shop-wild-head">
+                    <div>
+                        <b class="hand">{move || tr(st.lang.get(), "🌿 สุ่มเจอโปเกม่อนได้ทุกตัว (#001–#1025)", "🌿 Wild Encounters (#001–#1025)")}</b>
+                        <small class="muted">{move || tr(st.lang.get(),
+                            "สุ่มเปลี่ยนอัตโนมัติ 3 เวลาต่อวันทั่วทั้งแอป หรือกดสุ่มตัวใหม่ได้ตลอด (ออฟไลน์ตกกลับมาใช้ 10 ตัวในเครื่อง)",
+                            "Rotates 3× daily across all 1,025 Pokémon, or re-roll anytime (auto-falls back to 10 local buddies offline)")}</small>
+                    </div>
+                </div>
+                {move || {
+                    let l = st.lang.get();
+                    let style = st.poke_style.get();
+                    let clk = st.clock.get();
+                    let seed = st.poke_seed.get();
+                    let is_tapped = wild_tap.get();
+                    let (dex, name, type_lbl, type_hex, shiny, pic) = match style {
+                        pack::PokeStyle::ActionPmd => {
+                            let pw = st.active_pmd_who(Who::Pig);
+                            let anim = if is_tapped { pack::PokeAnim::Hop } else { preview_anim.get() };
+                            let (frames, fw, fh, dur_ms) = pack::poke_pmd_meta(pw, anim);
+                            let (bw, bh) = pack::poke_pmd_box(fw, fh, 72);
+                            let (_, tl, hx) = pack::poke_type(pw, l);
+                            let v = view! {
+                                <span class="poke-pmd" style=format!("width:{bw}px;height:{bh}px")>
+                                    <img
+                                        class=format!("poke-pmd-strip pf-{frames}")
+                                        style=format!("animation-duration:{dur_ms}ms")
+                                        src=pack::poke_pmd_url(pw, anim)
+                                        alt=""
+                                    />
+                                </span>
+                            }.into_any();
+                            (pack::poke_dex(pw).to_string(), pack::poke_name(pw, l).to_string(), tl, hx, false, v)
+                        }
+                        _ => {
+                            let id = st.active_poke_id(Who::Pig);
+                            let sp = crate::pokedex::species(id);
+                            let (_, tl, hx) = crate::pokedex::type_meta(sp.type_id, l);
+                            let sh = crate::pokedex::encounter_is_wild_shiny(id, clk.today, clk.minute, seed);
+                            let (src, _) = crate::pokedex::sprite_url(id, style, sh);
+                            let v = view! {
+                                <img
+                                    class="poke-art shop-wild-img"
+                                    src=src
+                                    alt=""
+                                    decoding="async"
+                                    on:error=move |ev| crate::pokedex::handle_sprite_error(ev, id, Who::Pig, style, sh)
+                                />
+                            }.into_any();
+                            (crate::pokedex::dex_code(id), crate::pokedex::display_name(id, l).to_string(), tl, hx, sh, v)
+                        }
+                    };
+                    view! {
+                        <div class="shop-wild-card" style=format!("--ptype:{type_hex}")>
+                            <div class="shop-wild-pic" class:poke-tapped=is_tapped>{pic}</div>
+                            <div class="shop-wild-meta">
+                                <div class="poke-dlg-head">
+                                    <span class="poke-dex-pill">{dex}</span>
+                                    <b>{name}</b>
+                                    <span class="poke-type-tag" style=format!("--ptype:{type_hex}")>{type_lbl}</span>
+                                    {shiny.then(|| view! { <span class="shop-shiny-pill">"✨ SHINY"</span> })}
+                                </div>
+                                <small class="muted">{if style == pack::PokeStyle::ActionPmd {
+                                    tr(l, "โหมด 5 ท่าสุ่มสลับจาก 10 ตัวในเครื่อง · สลับเป็น 3D Live หรือ Artwork เพื่อสุ่มครบทั้ง 1,025 ตัว", "5-Act mode shuffles all 10 animated buddies · Switch to 3D Live or Artwork for all 1,025 Pokémon")
+                                } else {
+                                    tr(l, "โปเกม่อนคู่หูบนหน้าหลักตอนนี้ (ทุกหน้าจะได้ตัวสุ่มไม่ซ้ำกัน!)", "Your current lead wild encounter (each screen meets a different Pokémon!)")
+                                }}</small>
+                                <button type="button" class="btn small primary shop-wild-roll"
+                                    on:click=move |_| { st.reroll_wild_pokemon(); trigger_wild_hop(); }>
+                                    "🎲 "
+                                    {tr(l, "สุ่มตัวใหม่!", "Re-roll!")}
+                                </button>
+                            </div>
+                        </div>
+                    }
+                }}
+            </div>
+
+            // เลือกสไตล์อนิเมชั่น (มีผลทั้งแอปทันที) + คู่หูประจำเครื่อง 10 ตัว (โหมด 5 ท่า & สำรองออฟไลน์)
             <div class="shop-roster-head">
-                <b class="hand">{move || tr(st.lang.get(), "ทีมคู่หู 10 โปเกม่อน", "10 Pokémon Companions")}</b>
+                <b class="hand">{move || tr(st.lang.get(), "สไตล์ตัวละคร & 10 คู่หูในเครื่อง", "Sprite Style & 10 Local Buddies")}</b>
                 <div class="seg shop-mode-seg">
                     <button type="button" class:on=move || st.poke_style.get() == pack::PokeStyle::Live3D
                         on:click=move |_| st.set_poke_style(pack::PokeStyle::Live3D)>
@@ -442,10 +622,18 @@ pub fn ShopPage() -> impl IntoView {
                                     pack::PokeStyle::ActionPmd => {
                                         let a = if mon_tap.get() { pack::PokeAnim::Hop } else { preview_anim.get() };
                                         let (frames, fw, fh, dur_ms) = pack::poke_pmd_meta(w, a);
+                                        let (bw, bh) = pack::poke_pmd_box(fw, fh, 60);
                                         let src = pack::poke_pmd_url(w, a);
                                         view! {
-                                            <span class="poke-pmd" style=format!("--pf:{frames};--pw:{fw};--ph:{fh};--pd:{dur_ms}ms")>
-                                                <img class="poke-pmd-strip" src=src alt="" loading="lazy" decoding="async"/>
+                                            <span class="poke-pmd" style=format!("width:{bw}px;height:{bh}px")>
+                                                <img
+                                                    class=format!("poke-pmd-strip pf-{frames}")
+                                                    style=format!("animation-duration:{dur_ms}ms")
+                                                    src=src
+                                                    alt=""
+                                                    loading="lazy"
+                                                    decoding="async"
+                                                />
                                             </span>
                                         }.into_any()
                                     }
@@ -464,9 +652,9 @@ pub fn ShopPage() -> impl IntoView {
 
             // ไฮไลต์สิ่งที่จะเปลี่ยนในแอป
             <ul class="shop-perks">
-                <li>{move || tr(st.lang.get(), "✨ โมเดล 3D ขยับได้ทั้ง 10 ตัว (Showdown) + แปลงร่าง Shiny อัตโนมัติเมื่อเงินเข้า/สตรีคแรง", "✨ Smooth 3D animated sprites for all 10 companions + auto-Shiny on Payday/Streak")}</li>
-                <li>{move || tr(st.lang.get(), "🕹️ โหมด 5 ท่า (PMDCollab): Idle · Hop · Charge · Sleep · Hurt เปลี่ยนตามสภาพเงินและอารมณ์แชต", "🕹️ 5-Action PMD sprites (Idle · Hop · Charge · Sleep · Hurt) driven by cash & chat mood")}</li>
-                <li>{move || tr(st.lang.get(), "👆 แตะตัวละครหน้าหลัก/หน้าย่อย/ร้านค้า เพื่อให้กระโดดตอบโต้พร้อมประกายสีธาตุ", "👆 Tap buddies on Home, subpages & Shop for hop reactions and type bursts")}</li>
+                <li>{move || tr(st.lang.get(), "🖼️ พื้นหลังแอป 3 ฉากสีเทียน (วานิโนโกะ · คาบิกอน · โกดัก) สุ่มเปลี่ยนครบ 3 เวลาต่อวัน เช้า/บ่าย/ค่ำ", "🖼️ 3 hand-painted full-app wallpapers (Totodile · Snorlax · Psyduck) shuffled 3× daily")}</li>
+                <li>{move || tr(st.lang.get(), "🌿 สุ่มเจอโปเกม่อนครบทั้ง 1,025 ตัว (#001–#1025) พร้อมลุ้น Shiny ✨ และกดสุ่มตัวใหม่ได้ทุกหน้า", "🌿 Wild encounters across all 1,025 Pokémon (#001–#1025) with Shiny ✨ chances & instant re-roll")}</li>
+                <li>{move || tr(st.lang.get(), "🕹️ โหมด 5 ท่า (PMDCollab) แก้ให้ขยับลื่นบน iPhone Safari ครบทั้ง Idle · Hop · Charge · Sleep · Hurt", "🕹️ Safari-safe 5-Action PMD sprites (Idle · Hop · Charge · Sleep · Hurt) + offline 10-buddy fallback")}</li>
                 <li>{move || tr(st.lang.get(), "📱 Rotom Phone / Pokédex OS ครบทุกหน้า: หลอด HP/EXP, กราฟ Pokédex, กล่องเข็มกลัดยิม และ 3 ฉากแชต", "📱 Full Rotom Phone / Pokédex OS: HP/EXP bars, stat charts, Gym Badge Case & 3 chat scenes")}</li>
             </ul>
         </div>

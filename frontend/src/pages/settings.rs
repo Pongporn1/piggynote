@@ -418,6 +418,28 @@ pub fn SettingsPage() -> impl IntoView {
                     {move || tr(st.lang.get(), "เปิดร้านค้า", "Open shop")}
                 </button>
             </div>
+            <Show when=move || st.pack.get().is_pokemon()>
+                <div class="settings-poke-bar">
+                    <div class="seg shop-mode-seg">
+                        <button type="button" class:on=move || st.poke_style.get() == crate::pack::PokeStyle::Live3D
+                            on:click=move |_| st.set_poke_style(crate::pack::PokeStyle::Live3D)>
+                            "3D Live ✨"
+                        </button>
+                        <button type="button" class:on=move || st.poke_style.get() == crate::pack::PokeStyle::ActionPmd
+                            on:click=move |_| st.set_poke_style(crate::pack::PokeStyle::ActionPmd)>
+                            {move || tr(st.lang.get(), "5 ท่า 🕹️", "5-Act 🕹️")}
+                        </button>
+                        <button type="button" class:on=move || st.poke_style.get() == crate::pack::PokeStyle::Art
+                            on:click=move |_| st.set_poke_style(crate::pack::PokeStyle::Art)>
+                            "Artwork"
+                        </button>
+                    </div>
+                    <button type="button" class="btn small" on:click=move |_| st.reroll_wild_pokemon()>
+                        "🎲 "
+                        {move || tr(st.lang.get(), "สุ่มโปเกม่อนใหม่", "New Pokémon")}
+                    </button>
+                </div>
+            </Show>
         </div>
 
         <AboutCard/>

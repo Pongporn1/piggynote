@@ -491,9 +491,27 @@ fn Dashboard() -> impl IntoView {
                 // ท้องฟ้าหลังการ์ด: อากาศ = สภาพเงิน, สี = เวลาจริง (ดู sky.rs)
                 <Show when=move || st.sky.get()><crate::sky::Sky/></Show>
                 {is_poke.then(|| view! {
-                    <div class="poke-card-bar" aria-hidden="true">
-                        <span class="poke-leds"><i></i><i></i><i></i><i></i></span>
-                        <span class="poke-card-code">"TRAINER WALLET · #025"</span>
+                    <div class="poke-card-bar">
+                        <span class="poke-leds" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                        <span class="poke-card-code">{move || {
+                            let l = st.lang.get();
+                            match st.poke_style.get() {
+                                crate::pack::PokeStyle::ActionPmd => {
+                                    let pw = st.active_pmd_who(crate::cast::Who::Pig);
+                                    format!("{} · {}", crate::pack::poke_dex(pw), crate::pack::poke_name(pw, l))
+                                }
+                                _ => {
+                                    let id = st.active_poke_id(crate::cast::Who::Pig);
+                                    format!("{} · {}", crate::pokedex::dex_code(id), crate::pokedex::display_name(id, l))
+                                }
+                            }
+                        }}</span>
+                        <button type="button" class="poke-roll-btn"
+                            title=move || tr(st.lang.get(), "สุ่มเจอโปเกม่อนตัวใหม่ (#001–#1025)", "Encounter another wild Pokémon (#001–#1025)")
+                            on:click=move |_| st.reroll_wild_pokemon()>
+                            "🎲 "
+                            {move || tr(st.lang.get(), "สุ่มตัวใหม่", "New")}
+                        </button>
                     </div>
                 })}
                 // แถวบน: "เงินคงเหลือ" + ตัวเลขตัวโตทางซ้าย · รูปโปรไฟล์ทางขวา (แตะเพื่อไปหน้าตั้งค่า)

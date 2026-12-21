@@ -74,6 +74,8 @@ pub struct AppState {
     pub pack: RwSignal<crate::pack::ThemePack>,
     /// สไตล์ตัวละครโปเกม่อนทั้งแอป (Live3D / ActionPmd / Art)
     pub poke_style: RwSignal<crate::pack::PokeStyle>,
+    /// เมล็ดสุ่มโปเกม่อนป่า (#001–#1025) — เปลี่ยนเมื่อผู้ใช้กดสุ่มตัวใหม่
+    pub poke_seed: RwSignal<u32>,
     /// รายการธีมพรีเมียมที่บัญชีนี้ปลดล็อกแล้ว (ซิงค์จากเซิร์ฟเวอร์ — Classic มีในคลังเสมอ)
     pub owned_themes: RwSignal<Vec<String>>,
     /// ท้องฟ้าหลังการ์ดเงินคงเหลือ เปิดอยู่ไหม (จำไว้ในเครื่องนี้ ค่าเริ่มต้น = เปิด)
@@ -203,11 +205,25 @@ impl AppState {
             }),
             pack: RwSignal::new(crate::pack::ThemePack::load_local()),
             poke_style: RwSignal::new(crate::pack::PokeStyle::load_local()),
+            poke_seed: RwSignal::new(crate::pokedex::load_seed()),
             owned_themes: RwSignal::new(Vec::new()),
             sky: RwSignal::new(LocalStorage::get::<bool>(SKY_KEY).unwrap_or(true)),
             font: RwSignal::new(crate::fonts::saved()),
             font_en: RwSignal::new(crate::fonts::saved_en()),
         }
+    }
+
+    /// เลขรุ่นการเปลี่ยนธีมโดยผู้ใช้ (ไว้กันคำขอจากเซิร์ฟเวอร์ที่ค้างอยู่กลับมาทับธีมที่ผู้ใช้เพิ่งกดเลือก)
+    pub fn pack_gen() -> u64 {
+        PACK_GEN.with(std::cell::Cell::get)
+    }
+
+    pub fn set_pack_saving(busy: bool) {
+        PACK_SAVING.with(|f| f.set(busy));
+    }
+
+    pub fn is_pack_saving() -> bool {
+        PACK_SAVING.with(std::cell::Cell::get)
     }
 
     /// เปลี่ยนแพ็กธีม UI/UX ที่กำลังใช้อยู่ (อัปเดต data-pack บน <html> + จำไว้ในเครื่องสำหรับหน้าโหลด)
@@ -216,10 +232,37 @@ impl AppState {
         self.pack.set(pack);
     }
 
+    /// ผู้ใช้กดเลือกธีมเอง → เพิ่มเลขรุ่น PACK_GEN เพื่อไม่ให้การโหลดข้อมูลพื้นหลังมาทับกลับ
+    pub fn set_pack_user(&self, pack: crate::pack::ThemePack) {
+        PACK_GEN.with(|g| g.set(g.get().wrapping_add(1)));
+        self.set_pack(pack);
+    }
+
     /// เปลี่ยนสไตล์อนิเมชั่นตัวละครโปเกม่อนทั้งแอป (3D Live / 5-Action PMD / Artwork) และจำไว้ในเครื่อง
     pub fn set_poke_style(&self, style: crate::pack::PokeStyle) {
         style.save_local();
         self.poke_style.set(style);
+    }
+
+    /// สุ่มเจอโปเกม่อนป่าตัวใหม่ทั้งแอป (#001–#1025) ทันที
+    pub fn reroll_wild_pokemon(&self) {
+        let next = crate::pokedex::fresh_seed(self.poke_seed.get_untracked());
+        crate::pokedex::save_seed(next);
+        self.poke_seed.set(next);
+    }
+
+    /// เลข Pokédex (#1..=#1025) ที่สุ่มเจอสำหรับตำแหน่ง `who` ในช่วงเวลานี้ (reactive ต่อเวลา + ปุ่มสุ่มใหม่)
+    pub fn active_poke_id(&self, who: crate::cast::Who) -> u16 {
+        let clk = self.clock.get();
+        let seed = self.poke_seed.get();
+        crate::pokedex::encounter_id(who, clk.today, clk.minute, seed)
+    }
+
+    /// คู่หู PMD 5 ท่าที่สุ่มเจอสำหรับตำแหน่ง `who` ในช่วงเวลานี้
+    pub fn active_pmd_who(&self, who: crate::cast::Who) -> crate::cast::Who {
+        let clk = self.clock.get();
+        let seed = self.poke_seed.get();
+        crate::pokedex::encounter_pmd_who(who, clk.today, clk.minute, seed)
     }
 
     /// ตรวจว่าบัญชีนี้มีแพ็กธีมนี้ในคลังไหม (Classic มีให้เสมอ และธีมที่เปิดฟรีใช้ได้ทุกคน)
@@ -236,6 +279,12 @@ impl AppState {
 
     /// ซิงค์สิทธิ์และธีมที่กำลังใส่จากโปรไฟล์ + รายการธีมที่เซิร์ฟเวอร์ยืนยัน
     pub fn sync_pack_from_profile(&self, profile: &Option<Profile>, server_owned: &[String]) {
+        self.sync_pack_if_fresh(Self::pack_gen(), profile, server_owned);
+    }
+
+    /// ซิงค์สิทธิ์ธีมเสมอ แต่จะอัปเดต `self.pack` เฉพาะเมื่อผู้ใช้ยังไม่ได้กดเปลี่ยนธีมระหว่างรอคำขอ
+    /// และไม่มีธีมรอซิงค์ออฟไลน์ค้างอยู่
+    pub fn sync_pack_if_fresh(&self, expected_gen: u64, profile: &Option<Profile>, server_owned: &[String]) {
         let mut owned: Vec<String> = server_owned
             .iter()
             .filter(|t| *t != piggy_core::discipline::THEME_CLASSIC && piggy_core::discipline::valid_theme_pack(t))
@@ -254,6 +303,17 @@ impl AppState {
         owned.sort();
         owned.dedup();
         self.owned_themes.set(owned.clone());
+        if Self::pack_gen() != expected_gen || Self::is_pack_saving() {
+            return;
+        }
+        if let Some(pending) = crate::pack::ThemePack::load_pending() {
+            let id = pending.id();
+            if piggy_core::discipline::is_free_theme(id) || owned.iter().any(|x| x == id) {
+                self.set_pack(pending);
+                return;
+            }
+            crate::pack::ThemePack::clear_pending();
+        }
         let active_id = profile
             .as_ref()
             .and_then(|p| p.discipline.active_theme.as_deref())
@@ -454,4 +514,6 @@ thread_local! {
     static DISCIPLINE_SAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DISCIPLINE_DIRTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DISCIPLINE_ROLLBACK: std::cell::RefCell<Option<(u64, Profile)>> = const { std::cell::RefCell::new(None) };
+    static PACK_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PACK_SAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

@@ -109,6 +109,7 @@ pub fn App() -> impl IntoView {
     let phase = Memo::new(move |_| st.phase.get());
 
     view! {
+        <PokeAppBg/>
         <div class="app">
             {move || match phase.get() {
                 Phase::Booting | Phase::Loading => view! { <Loading/> }.into_any(),
@@ -122,22 +123,75 @@ pub fn App() -> impl IntoView {
     }
 }
 
+/// พื้นหลังแอป 3 ฉากสีเทียนสำหรับธีม Pokémon — สุ่มเปลี่ยน 3 ช่วงเวลาต่อวัน (เช้า / บ่าย / ค่ำ)
+/// ใช้ layer fixed แยกจาก body เพื่อให้ทำงานลื่นบน iPhone Safari (ไม่ใช้ background-attachment: fixed)
+#[component]
+fn PokeAppBg() -> impl IntoView {
+    let st = use_app();
+    let wp = Memo::new(move |_| {
+        let c = st.clock.get();
+        crate::pack::poke_wallpaper_for(c.today, c.minute)
+    });
+    view! {
+        <Show when=move || st.pack.get().is_pokemon()>
+            {move || {
+                let (_, slot, key, url) = wp.get();
+                view! {
+                    <div class=format!("poke-app-bg scene-{key} slot-{slot}") aria-hidden="true">
+                        <img class="poke-app-bg-img" src=url alt="" decoding="async"/>
+                        <div class="poke-app-bg-scrim"></div>
+                    </div>
+                }
+            }}
+        </Show>
+    }
+}
+
 #[component]
 fn Loading() -> impl IntoView {
     let st = use_app();
     view! {
         <div class="center-screen">
             {move || if st.pack.get().is_pokemon() {
-                let src = match st.poke_style.get() {
-                    crate::pack::PokeStyle::Art => crate::pack::poke_art_url(crate::cast::Who::Pig),
-                    crate::pack::PokeStyle::Live3D | crate::pack::PokeStyle::ActionPmd => {
-                        crate::pack::poke_3d_url(crate::cast::Who::Pig, false)
+                let style = st.poke_style.get();
+                let visual = match style {
+                    crate::pack::PokeStyle::ActionPmd => {
+                        let pw = st.active_pmd_who(crate::cast::Who::Pig);
+                        let (frames, fw, fh, dur_ms) = crate::pack::poke_pmd_meta(pw, crate::pack::PokeAnim::Hop);
+                        let (bw, bh) = crate::pack::poke_pmd_box(fw, fh, 76);
+                        let src = crate::pack::poke_pmd_url(pw, crate::pack::PokeAnim::Hop);
+                        view! {
+                            <span class="poke-pmd poke-loader-pmd" style=format!("width:{bw}px;height:{bh}px")>
+                                <img
+                                    class=format!("poke-pmd-strip pf-{frames}")
+                                    style=format!("animation-duration:{dur_ms}ms")
+                                    src=src
+                                    alt=""
+                                />
+                            </span>
+                        }
+                        .into_any()
+                    }
+                    _ => {
+                        let id = st.active_poke_id(crate::cast::Who::Pig);
+                        let (src, _) = crate::pokedex::sprite_url(id, style, false);
+                        view! {
+                            <img
+                                class="poke-loader-img"
+                                src=src
+                                alt=""
+                                width="76"
+                                height="76"
+                                on:error=move |ev| crate::pokedex::handle_sprite_error(ev, id, crate::cast::Who::Pig, style, false)
+                            />
+                        }
+                        .into_any()
                     }
                 };
                 view! {
                     <span class="poke-loader">
                         <span class="poke-loader-ball" aria-hidden="true"></span>
-                        <img class="poke-loader-img" src=src alt="" width="76" height="76"/>
+                        {visual}
                     </span>
                     <p class="hand">{move || tr(st.lang.get(), "กำลังเปิด PokéWallet...", "Opening your PokéWallet...")}</p>
                 }
@@ -252,15 +306,9 @@ fn Main() -> impl IntoView {
     view! {
         <header class="top">
             {move || if st.pack.get().is_pokemon() {
-                let src = match st.poke_style.get() {
-                    crate::pack::PokeStyle::Art => crate::pack::poke_art_url(crate::cast::Who::Pig),
-                    crate::pack::PokeStyle::Live3D | crate::pack::PokeStyle::ActionPmd => {
-                        crate::pack::poke_3d_url(crate::cast::Who::Pig, false)
-                    }
-                };
                 view! {
                     <span class="mood-pig poke-head-mascot">
-                        <img class="poke-art" src=src alt="" width="40" height="40"/>
+                        {crate::cast::sticker(crate::cast::Who::Pig, st.lang.get(), 36)}
                     </span>
                 }
                 .into_any()

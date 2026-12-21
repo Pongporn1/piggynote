@@ -486,9 +486,13 @@ pub fn HomePig() -> impl IntoView {
                 let (tone, code, label) = crate::pack::poke_status_badge(skin, vital, l);
                 let is_tapped = tapped.get();
                 let anim = is_tapped.then_some(crate::pack::PokeAnim::Hop);
+                let mon_label = match st.poke_style.get() {
+                    crate::pack::PokeStyle::ActionPmd => crate::pack::poke_name(st.active_pmd_who(W::Pig), l),
+                    _ => crate::pokedex::display_name(st.active_poke_id(W::Pig), l),
+                };
                 view! {
                     <button type="button" class="home-pig poke-home-stage" class:poke-tapped=is_tapped
-                        aria-label=crate::pack::poke_name(W::Pig, l)
+                        aria-label=mon_label
                         on:click=on_tap>
                         <span class="poke-pedestal" aria-hidden="true"></span>
                         {crate::cast::sticker_anim(W::Pig, l, 114, anim)}

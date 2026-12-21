@@ -174,21 +174,29 @@ pub fn sticker(who: Who, l: Lang, size: u32) -> impl IntoView {
     sticker_anim(who, l, size, None)
 }
 
-/// ตัวละครพร้อมบังคับท่าอนิเมชั่น (ใช้ในแชต การ์ดเตือน และตอนแตะให้กระโดด)
+/// ตัวละครพร้อมบังคับท่าอนิเมชั่น (ใช้ในหน้าหลัก/หน้าย่อย — สุ่มเจอโปเกม่อนได้ทุกตัว #001–#1025)
 pub fn sticker_anim(who: Who, l: Lang, size: u32, anim: Option<crate::pack::PokeAnim>) -> impl IntoView {
     // try_get: ตอนออกจากระบบ หน้าหลักถูกรื้อก่อน ตัวละครที่ยังวาดค้างอยู่จะได้ไม่พังเพราะอ่านค่าที่ถูกลบไปแล้ว
     let skin = use_context::<crate::skin::Current>().and_then(|c| c.0.try_get());
     let vital = use_context::<crate::vital::Current>().and_then(|c| c.0.try_get());
-    dressed_with(who, l, size, skin, vital, anim)
+    dressed_with_mode(who, l, size, skin, vital, anim, true)
+}
+
+/// ตัวละครประจำบทบาทแบบไม่สุ่มเปลี่ยนตัว (ใช้ในห้องแชตให้รูปตรงกับชื่อ @พิคาชู / @เอสเปียน ที่กำลังพูด)
+pub fn sticker_anim_fixed(who: Who, l: Lang, size: u32, anim: Option<crate::pack::PokeAnim>) -> impl IntoView {
+    let skin = use_context::<crate::skin::Current>().and_then(|c| c.0.try_get());
+    let vital = use_context::<crate::vital::Current>().and_then(|c| c.0.try_get());
+    dressed_with_mode(who, l, size, skin, vital, anim, false)
 }
 
 /// ตัวละครใส่สกิน/อารมณ์ที่กำหนดเอง — คลาส vit-* บอก CSS ให้เล่นท่าทางทั้งตัวตามพลังชีวิต
 /// โหมดธีม Pokémon: รองรับ 3 สไตล์ทั้งแอป (`Live3D` + Shiny / `ActionPmd` 5 ท่า / `Art`)
 #[allow(dead_code)]
 pub fn dressed(who: Who, l: Lang, size: u32, skin: Option<crate::skin::Skin>, vital: Option<crate::vital::Vital>) -> impl IntoView {
-    dressed_with(who, l, size, skin, vital, None)
+    dressed_with_mode(who, l, size, skin, vital, None, true)
 }
 
+#[allow(dead_code)]
 pub fn dressed_with(
     who: Who,
     l: Lang,
@@ -197,53 +205,115 @@ pub fn dressed_with(
     vital: Option<crate::vital::Vital>,
     anim_override: Option<crate::pack::PokeAnim>,
 ) -> impl IntoView {
-    use crate::pack::{poke_3d_url, poke_art_url, poke_is_shiny, poke_pmd_meta, poke_pmd_url, poke_type, PokeAnim, PokeStyle};
+    dressed_with_mode(who, l, size, skin, vital, anim_override, true)
+}
+
+fn dressed_with_mode(
+    who: Who,
+    l: Lang,
+    size: u32,
+    skin: Option<crate::skin::Skin>,
+    vital: Option<crate::vital::Vital>,
+    anim_override: Option<crate::pack::PokeAnim>,
+    wild: bool,
+) -> impl IntoView {
+    use crate::pack::{
+        poke_3d_url, poke_art_url, poke_is_shiny, poke_pmd_box, poke_pmd_meta, poke_pmd_url, poke_type, PokeAnim,
+        PokeStyle,
+    };
+    use crate::pokedex;
     let app_st = use_context::<crate::state::AppState>();
     move || {
         let is_poke = app_st.and_then(|s| s.pack.try_get()).is_some_and(|p| p.is_pokemon());
         if is_poke {
             let style = app_st.and_then(|s| s.poke_style.try_get()).unwrap_or(PokeStyle::Live3D);
-            let (_, _, type_hex) = poke_type(who, l);
             let skin_id = skin.map(|s| s.id()).unwrap_or("none");
             let vit_id = vital.map(|v| v.id()).unwrap_or("fine");
-            let shiny = poke_is_shiny(skin);
             let anim = anim_override.unwrap_or_else(|| PokeAnim::from_state(skin, vital));
             match style {
-                PokeStyle::Live3D => {
-                    let cls = format!(
-                        "buddy-pic poke-buddy is-3d{} skin-{skin_id} vit-{vit_id} anim-{}",
-                        if shiny { " is-shiny" } else { "" },
-                        anim.key()
-                    );
-                    view! {
-                        <span class=cls style=format!("--bd:{size}px;--ptype:{type_hex}")>
-                            <img class="poke-sprite" src=poke_3d_url(who, shiny) alt="" decoding="async"/>
-                            {shiny.then(|| view! { <span class="poke-shiny-tag" aria-hidden="true">"✨"</span> })}
-                        </span>
-                    }
-                    .into_any()
-                }
                 PokeStyle::ActionPmd => {
-                    let (frames, fw, fh, dur_ms) = poke_pmd_meta(who, anim);
-                    let src = poke_pmd_url(who, anim);
+                    let pmd_who = if wild {
+                        app_st.map(|s| s.active_pmd_who(who)).unwrap_or(who)
+                    } else {
+                        who
+                    };
+                    let (_, _, type_hex) = poke_type(pmd_who, l);
+                    let (frames, fw, fh, dur_ms) = poke_pmd_meta(pmd_who, anim);
+                    let (bw, bh) = poke_pmd_box(fw, fh, size);
+                    let src = poke_pmd_url(pmd_who, anim);
                     let cls = format!("buddy-pic poke-buddy is-pmd skin-{skin_id} vit-{vit_id} anim-{}", anim.key());
                     view! {
                         <span class=cls style=format!("--bd:{size}px;--ptype:{type_hex}")>
-                            <span class="poke-pmd" style=format!("--pf:{frames};--pw:{fw};--ph:{fh};--pd:{dur_ms}ms")>
-                                <img class="poke-pmd-strip" src=src alt="" decoding="async"/>
+                            <span class="poke-pmd" style=format!("width:{bw}px;height:{bh}px")>
+                                <img
+                                    class=format!("poke-pmd-strip pf-{frames}")
+                                    style=format!("animation-duration:{dur_ms}ms")
+                                    src=src
+                                    alt=""
+                                    decoding="async"
+                                />
                             </span>
                         </span>
                     }
                     .into_any()
                 }
-                PokeStyle::Art => {
-                    let cls = format!("buddy-pic poke-buddy is-art skin-{skin_id} vit-{vit_id} anim-{}", anim.key());
-                    view! {
-                        <span class=cls style=format!("--bd:{size}px;--ptype:{type_hex}")>
-                            <img class="poke-sprite" src=poke_art_url(who) alt="" decoding="async"/>
-                        </span>
+                PokeStyle::Live3D | PokeStyle::Art => {
+                    if wild {
+                        let clk = app_st.and_then(|s| s.clock.try_get()).unwrap_or_else(crate::i18n::clock);
+                        let seed = app_st.and_then(|s| s.poke_seed.try_get()).unwrap_or(0);
+                        let id = pokedex::encounter_id(who, clk.today, clk.minute, seed);
+                        let sp = pokedex::species(id);
+                        let (_, _, type_hex) = pokedex::type_meta(sp.type_id, l);
+                        let shiny = poke_is_shiny(skin) || pokedex::encounter_is_wild_shiny(id, clk.today, clk.minute, seed);
+                        let (src, is_3d_anim) = pokedex::sprite_url(id, style, shiny);
+                        let mode_cls = if is_3d_anim { "is-3d" } else { "is-art" };
+                        let cls = format!(
+                            "buddy-pic poke-buddy {mode_cls}{} skin-{skin_id} vit-{vit_id} anim-{}",
+                            if shiny { " is-shiny" } else { "" },
+                            anim.key()
+                        );
+                        view! {
+                            <span class=cls style=format!("--bd:{size}px;--ptype:{type_hex}")>
+                                <img
+                                    class="poke-sprite"
+                                    src=src
+                                    alt=""
+                                    decoding="async"
+                                    on:error=move |ev| pokedex::handle_sprite_error(ev, id, who, style, shiny)
+                                />
+                                {shiny.then(|| view! { <span class="poke-shiny-tag" aria-hidden="true">"✨"</span> })}
+                            </span>
+                        }
+                        .into_any()
+                    } else {
+                        let (_, _, type_hex) = poke_type(who, l);
+                        let shiny = poke_is_shiny(skin);
+                        match style {
+                            PokeStyle::Live3D => {
+                                let cls = format!(
+                                    "buddy-pic poke-buddy is-3d{} skin-{skin_id} vit-{vit_id} anim-{}",
+                                    if shiny { " is-shiny" } else { "" },
+                                    anim.key()
+                                );
+                                view! {
+                                    <span class=cls style=format!("--bd:{size}px;--ptype:{type_hex}")>
+                                        <img class="poke-sprite" src=poke_3d_url(who, shiny) alt="" decoding="async"/>
+                                        {shiny.then(|| view! { <span class="poke-shiny-tag" aria-hidden="true">"✨"</span> })}
+                                    </span>
+                                }
+                                .into_any()
+                            }
+                            _ => {
+                                let cls = format!("buddy-pic poke-buddy is-art skin-{skin_id} vit-{vit_id} anim-{}", anim.key());
+                                view! {
+                                    <span class=cls style=format!("--bd:{size}px;--ptype:{type_hex}")>
+                                        <img class="poke-sprite" src=poke_art_url(who) alt="" decoding="async"/>
+                                    </span>
+                                }
+                                .into_any()
+                            }
+                        }
                     }
-                    .into_any()
                 }
             }
         } else {
@@ -260,10 +330,7 @@ pub fn Buddy(who: Who, #[prop(optional)] say: Option<(&'static str, &'static str
     let st = use_app();
     let tapped = RwSignal::new(false);
     let tap_gen = StoredValue::new(0u32);
-    let on_tap = move |_| {
-        if !st.pack.get_untracked().is_pokemon() {
-            return;
-        }
+    let trigger_hop = move || {
         let n = tap_gen.get_value().wrapping_add(1);
         tap_gen.set_value(n);
         tapped.set(true);
@@ -275,6 +342,16 @@ pub fn Buddy(who: Who, #[prop(optional)] say: Option<(&'static str, &'static str
             },
             std::time::Duration::from_millis(1350),
         );
+    };
+    let on_tap = move |_| {
+        if !st.pack.get_untracked().is_pokemon() {
+            return;
+        }
+        trigger_hop();
+    };
+    let on_reroll = move |_| {
+        st.reroll_wild_pokemon();
+        trigger_hop();
     };
     let line_text = move |is_poke: bool| {
         let l = st.lang.get();
@@ -290,14 +367,27 @@ pub fn Buddy(who: Who, #[prop(optional)] say: Option<(&'static str, &'static str
         {move || {
             let l = st.lang.get();
             if st.pack.get().is_pokemon() {
-                let (_, type_lbl, type_hex) = crate::pack::poke_type(who, l);
+                let style = st.poke_style.get();
+                let (dex, mon_name, type_lbl, type_hex) = match style {
+                    crate::pack::PokeStyle::ActionPmd => {
+                        let pw = st.active_pmd_who(who);
+                        let (_, tl, hx) = crate::pack::poke_type(pw, l);
+                        (crate::pack::poke_dex(pw).to_string(), crate::pack::poke_name(pw, l).to_string(), tl, hx)
+                    }
+                    _ => {
+                        let id = st.active_poke_id(who);
+                        let sp = crate::pokedex::species(id);
+                        let (_, tl, hx) = crate::pokedex::type_meta(sp.type_id, l);
+                        (crate::pokedex::dex_code(id), crate::pokedex::display_name(id, l).to_string(), tl, hx)
+                    }
+                };
                 let is_tapped = tapped.get();
                 let anim = is_tapped.then_some(crate::pack::PokeAnim::Hop);
                 view! {
                     <div class="buddy poke-dialogue">
                         <button type="button" class="poke-portrait" class:poke-tapped=is_tapped
                             style=format!("--ptype:{type_hex}")
-                            aria-label=who.display_name(st, l)
+                            aria-label=mon_name.clone()
                             on:click=on_tap>
                             {sticker_anim(who, l, 74, anim)}
                             <span class="poke-shadow" aria-hidden="true"></span>
@@ -305,10 +395,16 @@ pub fn Buddy(who: Who, #[prop(optional)] say: Option<(&'static str, &'static str
                         </button>
                         <div class="buddy-bubble poke-box">
                             <div class="poke-dlg-head">
-                                <span class="poke-dex-pill">{crate::pack::poke_dex(who)}</span>
-                                <b>{who.display_name(st, l)}</b>
+                                <span class="poke-dex-pill">{dex}</span>
+                                <b>{mon_name}</b>
                                 <span class="poke-type-tag" style=format!("--ptype:{type_hex}")>{type_lbl}</span>
                                 <small class="muted poke-dlg-role">{who.display_role(st, l)}</small>
+                                <button type="button" class="poke-reroll-mini"
+                                    title=tr(l, "สุ่มเจอโปเกม่อนตัวใหม่", "Encounter another wild Pokémon")
+                                    aria-label=tr(l, "สุ่มเจอโปเกม่อนตัวใหม่", "Encounter another wild Pokémon")
+                                    on:click=on_reroll>
+                                    "🎲"
+                                </button>
                             </div>
                             <p>{line_text(true)}</p>
                             <span class="poke-dlg-next" aria-hidden="true">"▾"</span>
@@ -437,7 +533,7 @@ pub fn AskBuddy() -> impl IntoView {
             aria-label=move || tr(st.lang.get(), "ถามกระปุก", "Ask Piggy")>
             <span class="ask-fab-tip">{move || tr(st.lang.get(), "ถาม?", "Ask?")}</span>
             {move || if st.pack.get().is_pokemon() {
-                view! { <span class="poke-fab-orb">{sticker(Who::Cat, st.lang.get(), 50)}</span> }.into_any()
+                view! { <span class="poke-fab-orb">{sticker(Who::Cat, st.lang.get(), 44)}</span> }.into_any()
             } else {
                 sticker(Who::Cat, st.lang.get(), 70).into_any()
             }}

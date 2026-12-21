@@ -9,6 +9,7 @@ use gloo_storage::{LocalStorage, Storage};
 use piggy_core::discipline::{THEME_CLASSIC, THEME_POKEMON};
 
 pub const PACK_KEY: &str = "piggynote.pack";
+pub const PACK_PENDING_KEY: &str = "piggynote.pack_pending";
 pub const POKE_ANIM_KEY: &str = "piggynote.poke_anim_mode";
 
 pub const SCENE_TOTODILE: &str = "/themes/pokemon/scene-totodile.webp";
@@ -166,8 +167,8 @@ impl ThemePack {
             ),
             ThemePack::Pokemon => tr(
                 l,
-                "Rotom Phone / Pokédex OS เต็มรูปแบบ: โมเดล 3D ขยับ + Shiny, สไปรต์ 5 ท่า (Idle/Hop/Charge/Sleep/Hurt), แตะตัวละครเด้งตอบโต้, หลอด HP/EXP และกล่องเข็มกลัดยิม",
-                "Full Rotom Phone / Pokédex OS: 3D animated + auto-Shiny, 5-action PMD sprites (Idle/Hop/Charge/Sleep/Hurt), tap reactions, HP/EXP bars & Gym Badge Case",
+                "Rotom Phone / Pokédex OS: พื้นหลัง 3 ฉากสีเทียนสุ่มเปลี่ยน 3 เวลาต่อวัน + สุ่มเจอโปเกม่อนครบทั้ง 1,025 ตัว (3D/Artwork/5 ท่า) + หลอด HP/EXP และกล่องเข็มกลัดยิม",
+                "Rotom Phone / Pokédex OS: 3 hand-painted app wallpapers rotating 3×/day + wild encounters across all 1,025 Pokémon (3D/Artwork/5-Act) + HP/EXP bars & Gym Badge Case",
             ),
         }
     }
@@ -198,6 +199,20 @@ impl ThemePack {
                 }
             }
         }
+    }
+
+    pub fn load_pending() -> Option<Self> {
+        LocalStorage::get::<String>(PACK_PENDING_KEY)
+            .ok()
+            .map(|s| Self::from_id(&s))
+    }
+
+    pub fn set_pending(self) {
+        let _ = LocalStorage::set(PACK_PENDING_KEY, self.id());
+    }
+
+    pub fn clear_pending() {
+        LocalStorage::delete(PACK_PENDING_KEY);
     }
 }
 
@@ -437,6 +452,72 @@ pub fn poke_pmd_meta(who: Who, anim: PokeAnim) -> (u16, u16, u16, u32) {
         (Who::Raccoon, PokeAnim::Sleep) => (2, 24, 40, 1167),
         (Who::Raccoon, PokeAnim::Hurt) => (2, 40, 56, 260),
     }
+}
+
+/// คำนวณขนาดกล่อง `(width_px, height_px)` แบบจำนวนเต็มสำหรับ PMD sprite strip
+/// (กัน Safari/WebKit คำนวณ aspect-ratio + calc(var()) คลาดเคลื่อนเป็นรอยต่อระหว่างเฟรม
+/// และรักษาระดับซูมของท่า Hop ที่เฟรมสูงกว่าปกติไม่ให้ตัวละครหดเล็กเกินไป)
+pub fn poke_pmd_box(fw: u16, fh: u16, box_px: u32) -> (u32, u32) {
+    let eff_dim = fw.max(fh.min(56)).max(1) as f32;
+    let target = (box_px as f32 * 0.90).max(18.0);
+    let mut scale = target / eff_dim;
+    let max_h = (box_px as f32 * if box_px >= 72 { 1.05 } else { 0.98 }).max(18.0);
+    let max_w = (box_px as f32 * 0.96).max(18.0);
+    if (fh as f32 * scale) > max_h {
+        scale = max_h / (fh.max(1) as f32);
+    }
+    if (fw as f32 * scale) > max_w {
+        scale = max_w / (fw.max(1) as f32);
+    }
+    let w = (fw as f32 * scale).round().max(14.0) as u32;
+    let h = (fh as f32 * scale).round().max(14.0) as u32;
+    (w, h)
+}
+
+/// ข้อมูล 3 ฉากสีเทียนสำหรับพื้นหลังแอปทั้งหน้า: `(key, url, emoji, name_th, name_en)`
+pub const WALLPAPER_SCENES: [(&str, &str, &str, &str, &str); 3] = [
+    ("totodile", SCENE_TOTODILE, "🐊", "ลำธารวานิโนโกะ", "Totodile River"),
+    ("snorlax", SCENE_SNORLAX, "🌿", "ทุ่งหิ่งห้อยคาบิกอน", "Snorlax Meadow"),
+    ("psyduck", SCENE_PSYDUCK, "🌠", "คืนดาวตกโกดัก", "Psyduck Starfall"),
+];
+
+const WALLPAPER_PERMS: [[usize; 3]; 6] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+];
+
+/// ตารางสุ่มพื้นหลัง 3 ช่วงเวลาของวัน `[เช้า, บ่าย, ค่ำ]` — ครบทั้ง 3 ฉากทุกวันไม่ซ้ำกัน
+/// สูตรเดียวกับ inline boot script ใน `index.html` เพื่อไม่ให้จอกระพริบสลับฉากตอนเปิดแอป
+pub fn poke_wallpaper_schedule(today: chrono::NaiveDate, minute: u32) -> ([usize; 3], usize) {
+    use chrono::Datelike;
+    let m = minute % 1440;
+    let (eff_date, slot) = if (300..720).contains(&m) {
+        (today, 0usize)
+    } else if (720..1080).contains(&m) {
+        (today, 1usize)
+    } else if m >= 1080 {
+        (today, 2usize)
+    } else {
+        (today.pred_opt().unwrap_or(today), 2usize)
+    };
+    let day_key = (eff_date.year() as u32)
+        .wrapping_mul(372)
+        .wrapping_add(eff_date.month().wrapping_mul(31))
+        .wrapping_add(eff_date.day());
+    let perm_idx = (day_key.wrapping_mul(2_654_435_761) % 6) as usize;
+    (WALLPAPER_PERMS[perm_idx], slot)
+}
+
+/// พื้นหลังแอปที่ใช้งานอยู่ตอนนี้: `(scene_index, slot_0_to_2, scene_key, scene_url)`
+pub fn poke_wallpaper_for(today: chrono::NaiveDate, minute: u32) -> (usize, usize, &'static str, &'static str) {
+    let (order, slot) = poke_wallpaper_schedule(today, minute);
+    let idx = order[slot];
+    let (key, url, ..) = WALLPAPER_SCENES[idx];
+    (idx, slot, key, url)
 }
 
 /// เลือกฉากหลังสีเทียน 3 ฉากตามสภาพเงิน + ช่วงเวลาของวัน
@@ -798,5 +879,47 @@ mod tests {
         assert_eq!(poke_status_badge(None, Some(crate::vital::Vital::Fainted), Lang::En).1, "FNT");
         assert_eq!(poke_status_badge(Some(crate::skin::Skin::Payday), Some(crate::vital::Vital::Fine), Lang::En).1, "PAY DAY");
         assert_eq!(poke_status_badge(None, Some(crate::vital::Vital::Thriving), Lang::En).1, "MAX HP");
+    }
+
+    #[test]
+    fn wallpaper_rotates_all_3_scenes_daily_and_assets_exist() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("public");
+        for (_, url, ..) in WALLPAPER_SCENES {
+            let full = base.join(url.trim_start_matches('/'));
+            assert!(std::fs::metadata(&full).map(|m| m.len() > 10_000).unwrap_or(false), "missing wallpaper {url}");
+        }
+        let d0 = chrono::NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let mut distinct_orders = std::collections::HashSet::new();
+        for offset in 0..30 {
+            let d = d0 + chrono::Duration::days(offset);
+            let (m_idx, m_slot, ..) = poke_wallpaper_for(d, 8 * 60);
+            let (a_idx, a_slot, ..) = poke_wallpaper_for(d, 14 * 60);
+            let (n_idx, n_slot, ..) = poke_wallpaper_for(d, 21 * 60);
+            assert_eq!((m_slot, a_slot, n_slot), (0, 1, 2));
+            let set: std::collections::HashSet<usize> = [m_idx, a_idx, n_idx].into_iter().collect();
+            assert_eq!(set.len(), 3, "day {d} must show all 3 scenes once");
+            distinct_orders.insert([m_idx, a_idx, n_idx]);
+        }
+        assert!(distinct_orders.len() >= 4, "daily schedule should vary across days");
+        // Post-midnight (02:30) keeps the previous evening's wallpaper without flickering at 00:00
+        let d1 = d0.succ_opt().unwrap();
+        assert_eq!(poke_wallpaper_for(d0, 22 * 60), poke_wallpaper_for(d1, 2 * 60 + 30));
+    }
+
+    #[test]
+    fn pmd_frames_match_static_safari_css_classes() {
+        let supported = [2u16, 3, 4, 6, 7, 10];
+        let css = include_str!("../style.css");
+        for &f in &supported {
+            assert!(css.contains(&format!(".poke-pmd-strip.pf-{f}")), "missing CSS .pf-{f}");
+        }
+        for who in TEAM {
+            for anim in PokeAnim::ALL {
+                let (frames, fw, fh, _) = poke_pmd_meta(who, anim);
+                assert!(supported.contains(&frames), "unsupported PMD frame count {frames} for {who:?} {anim:?}");
+                let (bw, bh) = poke_pmd_box(fw, fh, 74);
+                assert!(bw >= 12 && bh >= 12 && bw <= 74 && bh <= 78, "bad PMD box ({bw},{bh})");
+            }
+        }
     }
 }

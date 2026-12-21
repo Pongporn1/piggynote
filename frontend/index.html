@@ -163,7 +163,11 @@
       obs("event", function (e) { if (e.interactionId && e.duration > (d.inp || 0)) d.inp = e.duration; });
       obs("resource", function (e) { if (/_bg\.wasm$/.test(e.name)) { d.wasm_ms = e.duration; d.wasm_kb = Math.round((e.transferSize || 0) / 1024); d.v = (e.name.match(/-([0-9a-f]{8,})_bg\.wasm$/) || [])[1]; } });
       function err(m) { if (d.errors.length < 5 && m) d.errors.push(String(m).slice(0, 200)); }
-      addEventListener("error", function (e) { err(e.message || (e.target && e.target.src ? "load failed: " + String(e.target.src).split("/").pop() : "error")); }, true);
+      addEventListener("error", function (e) {
+        var src = e.target && e.target.src ? String(e.target.src) : "";
+        if (src.indexOf("raw.githubusercontent.com/PokeAPI/sprites") !== -1) return;
+        err(e.message || (src ? "load failed: " + src.split("/").pop() : "error"));
+      }, true);
       addEventListener("unhandledrejection", function (e) { err("promise: " + (e.reason && e.reason.message || e.reason)); });
       // Rust panic (console_error_panic_hook เขียนลง console.error)
       var ce = console.error;
@@ -271,12 +275,37 @@
       var poke = document.documentElement.getAttribute("data-pack") === "pokemon";
       var msg = document.getElementById("boot-msg");
       if (poke) {
+        var boot = document.getElementById("boot");
+        if (boot) {
+          var now = new Date();
+          var mins = now.getHours() * 60 + now.getMinutes();
+          var slot = mins >= 300 && mins < 720 ? 0 : mins >= 720 && mins < 1080 ? 1 : 2;
+          if (mins < 300) now.setDate(now.getDate() - 1);
+          var dayKey = now.getFullYear() * 372 + (now.getMonth() + 1) * 31 + now.getDate();
+          var perms = [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
+          var scenes = [
+            ["totodile", "/themes/pokemon/scene-totodile.webp"],
+            ["snorlax", "/themes/pokemon/scene-snorlax.webp"],
+            ["psyduck", "/themes/pokemon/scene-psyduck.webp"]
+          ];
+          var perm = perms[(Math.imul(dayKey, 2654435761) >>> 0) % 6];
+          var sc = scenes[perm[slot]];
+          var bg = document.createElement("div");
+          bg.className = "poke-app-bg scene-" + sc[0] + " slot-" + slot;
+          bg.setAttribute("aria-hidden", "true");
+          bg.innerHTML = '<img class="poke-app-bg-img" src="' + sc[1] + '" alt="" decoding="async"/><div class="poke-app-bg-scrim"></div>';
+          boot.insertBefore(bg, boot.firstChild);
+        }
         var mode = localStorage.getItem("piggynote.poke_anim_mode");
-        var isArt = mode === "\"art\"";
         var art = document.getElementById("boot-art");
         if (art) {
           art.className = "poke-loader";
-          art.innerHTML = '<span class="poke-loader-ball" aria-hidden="true"></span><img class="poke-loader-img" src="/themes/pokemon/' + (isArt ? 'art-pig.webp' : 'ani3d-pig.gif') + '" alt="" width="76" height="76"/>';
+          if (mode === "\"pmd\"") {
+            art.innerHTML = '<span class="poke-loader-ball" aria-hidden="true"></span><span class="poke-pmd poke-loader-pmd" style="width:30px;height:66px"><img class="poke-pmd-strip pf-10" style="animation-duration:400ms" src="/themes/pokemon/pmd/pig-hop.png" alt=""/></span>';
+          } else {
+            var src = mode === "\"art\"" ? "/themes/pokemon/art-pig.webp" : "/themes/pokemon/ani3d-pig.gif";
+            art.innerHTML = '<span class="poke-loader-ball" aria-hidden="true"></span><img class="poke-loader-img" src="' + src + '" onerror="this.onerror=null;this.src=\'/themes/pokemon/art-pig.webp\'" alt="" width="76" height="76"/>';
+          }
         }
         if (msg) msg.textContent = en ? "Opening your PokéWallet..." : "กำลังเปิด PokéWallet...";
       } else if (en && msg) {

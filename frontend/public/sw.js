@@ -2,7 +2,7 @@
 // 1) เก็บไฟล์ของแอปไว้ในเครื่อง → เปิดแอปได้แม้ไม่มีเน็ต
 // 2) รับแจ้งเตือน (push) แล้วแสดงบนจอ + กดแล้วเปิดแอปไปหน้าที่ถูกต้อง
 
-const CACHE = "piggynote-v4";
+const CACHE = "piggynote-v5";
 
 self.addEventListener("install", (e) => {
   self.skipWaiting();

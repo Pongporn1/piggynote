@@ -171,6 +171,8 @@ fn is_ui_pref_key(k: &str) -> bool {
             | "piggynote.sky"
             | "piggynote.chat_bg"
             | "piggynote.hide"
+            | "piggynote.poke_anim_mode"
+            | "piggynote.poke_seed"
     )
 }
 
@@ -1117,6 +1119,7 @@ struct BootstrapResponse {
 
 async fn reload_inner(st: AppState) {
     let gen = SESSION_GEN.with(std::cell::Cell::get);
+    let pack_gen = crate::state::AppState::pack_gen();
     let flushed = flush_queue(st).await;
     if SESSION_GEN.with(std::cell::Cell::get) != gen {
         return;
@@ -1146,7 +1149,7 @@ async fn reload_inner(st: AppState) {
             Err(e) => Err(e),
         };
     match loaded {
-        Ok(BootstrapResponse { profile: p, txs: mut t, recurring: r, loans: l, added, owned_themes }) => {
+        Ok(BootstrapResponse { profile: mut p, txs: mut t, recurring: r, loans: l, added, owned_themes }) => {
             // ระหว่างรอ ผู้ใช้กดออกจากระบบ/สลับบัญชีไปแล้ว → ทิ้งผล (ไม่งั้นข้อมูลเก่าจะกลับมาเต็มจอ)
             if SESSION_GEN.with(std::cell::Cell::get) != gen || st.session.get_untracked().is_none() {
                 return;
@@ -1158,6 +1161,16 @@ async fn reload_inner(st: AppState) {
                 t.extend(pending);
                 t.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
             }
+            // ถ้าผู้ใช้เพิ่งกดสลับธีมระหว่างรอ หรือเคยสลับตอนออฟไลน์ ให้คงธีมนั้นไว้ในโปรไฟล์ที่โหลดมาด้วย
+            let pending_pack = crate::pack::ThemePack::load_pending();
+            if let (Some(prof), Some(want)) = (p.as_mut(), pending_pack) {
+                prof.discipline.active_theme = (want != crate::pack::ThemePack::Classic).then(|| want.id().to_string());
+            } else if crate::state::AppState::pack_gen() != pack_gen || crate::state::AppState::is_pack_saving() {
+                if let Some(prof) = p.as_mut() {
+                    let cur = st.pack.get_untracked();
+                    prof.discipline.active_theme = (cur != crate::pack::ThemePack::Classic).then(|| cur.id().to_string());
+                }
+            }
             save_cache(&p, &t, &r, &l);
             if let Some(code) = p.as_ref().and_then(|p| p.lang.clone()) {
                 let server_lang = crate::i18n::Lang::from_code(&code);
@@ -1165,13 +1178,16 @@ async fn reload_inner(st: AppState) {
                     st.set_lang(server_lang);
                 }
             }
-            st.sync_pack_from_profile(&p, &owned_themes);
+            st.sync_pack_if_fresh(pack_gen, &p, &owned_themes);
             st.profile.set(p);
             st.txs.set(t);
             st.recurring.set(r);
             st.loans.set(l);
             st.offline.set(st.pending.get_untracked() > 0);
             st.phase.set(Phase::Ready);
+            if let Some(want) = pending_pack {
+                leptos::task::spawn_local(sync_pending_pack(st, want));
+            }
             leptos::task::spawn_local(sync_payees(st));
             // ข้อมูลตรงกับเซิร์ฟเวอร์แล้ว → จดของประจำที่ถึงเวลาได้ (ดู smart::run_autos)
             crate::smart::mark_synced();
@@ -1343,6 +1359,38 @@ pub async fn redeem_theme_code(st: AppState, code: &str) -> Result<RedeemResult,
     Err(parse_api_error(status, &text))
 }
 
+/// ซิงค์ธีมที่ผู้ใช้สลับไว้ตอนออฟไลน์/เน็ตหลุดขึ้นเซิร์ฟเวอร์เมื่อกลับมาออนไลน์
+pub async fn sync_pending_pack(st: AppState, want: crate::pack::ThemePack) {
+    if crate::state::AppState::is_pack_saving() {
+        return;
+    }
+    if st.profile.get_untracked().is_none() {
+        return;
+    }
+    let gen = SESSION_GEN.with(std::cell::Cell::get);
+    let pack_gen = crate::state::AppState::pack_gen();
+    crate::state::AppState::set_pack_saving(true);
+    struct PackSaveGuard;
+    impl Drop for PackSaveGuard {
+        fn drop(&mut self) {
+            crate::state::AppState::set_pack_saving(false);
+        }
+    }
+    let _guard = PackSaveGuard;
+    let target_id = (want != crate::pack::ThemePack::Classic).then(|| want.id().to_string());
+    if let Ok((_, saved)) = save_profile_merged(st, |p| {
+        p.discipline.active_theme = target_id.clone();
+    })
+    .await
+    {
+        if SESSION_GEN.with(std::cell::Cell::get) == gen && crate::state::AppState::pack_gen() == pack_gen {
+            crate::pack::ThemePack::clear_pending();
+            st.profile.set(Some(saved));
+            st.persist_cache();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1409,6 +1457,8 @@ mod tests {
         assert!(is_ui_pref_key("piggynote.theme"));
         assert!(is_ui_pref_key("piggynote.lang"));
         assert!(is_ui_pref_key("piggynote.config"));
+        assert!(is_ui_pref_key(crate::pack::POKE_ANIM_KEY));
+        assert!(is_ui_pref_key(crate::pokedex::POKE_SEED_KEY));
         for sensitive in [
             "piggynote.session",
             "piggynote.cache",
@@ -1424,6 +1474,7 @@ mod tests {
             "piggynote.stories",
             "piggynote.auto_done",
             crate::pack::PACK_KEY,
+            crate::pack::PACK_PENDING_KEY,
         ] {
             assert!(!is_ui_pref_key(sensitive), "must be cleared: {sensitive}");
         }
