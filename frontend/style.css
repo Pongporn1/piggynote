@@ -5127,6 +5127,356 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   :root:not([data-theme="light"]) .shop-pill.owned { background: #1f3c31; color: #c8f3dc; }
 }
 
+/* ---------- 9) หน้าสถิติแบบกดดูรายละเอียด (Interactive Chart & Category Drill-down) ---------- */
+.chart .cb {
+  paint-order: stroke;
+  stroke: var(--card);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.stats-card-head {
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.drill-hint {
+  font-size: .74rem;
+  white-space: nowrap;
+}
+.chart-wrap {
+  position: relative;
+  margin-top: 6px;
+}
+.chart-wrap .chart {
+  margin-top: 0;
+}
+.chart-hit {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--pad, 1.76%);
+  right: var(--pad, 1.76%);
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 7), minmax(0, 1fr));
+}
+.chart-col {
+  position: relative;
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background-color .15s, box-shadow .15s;
+}
+.chart-col:active {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+.chart-col:focus-visible {
+  outline: 2px solid var(--border);
+  outline-offset: -2px;
+}
+.chart-col.on {
+  background: color-mix(in srgb, var(--yellow) 24%, transparent);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--border) 62%, transparent);
+}
+.chart-col-dot {
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--red);
+  transform: translateX(-50%) scale(0);
+  transition: transform .18s var(--spring);
+}
+.chart-col.on .chart-col-dot {
+  transform: translateX(-50%) scale(1);
+}
+
+@keyframes drill-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.drill-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 2px solid var(--line);
+  background: var(--field);
+  animation: drill-in .18s ease-out;
+}
+.drill-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 2px dashed var(--line);
+}
+.drill-title {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.drill-title b {
+  font-size: .92rem;
+  line-height: 1.25;
+}
+.drill-title small {
+  font-size: .78rem;
+}
+.drill-nav-btn,
+.drill-close {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 1.5px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1;
+}
+.drill-close {
+  font-size: .78rem;
+}
+.drill-close.small {
+  width: 26px;
+  height: 26px;
+  font-size: .72rem;
+}
+.drill-nav-btn:disabled {
+  opacity: .35;
+}
+.drill-nav-btn:active:not(:disabled),
+.drill-close:active {
+  transform: scale(.92);
+}
+.drill-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 2px dashed var(--line);
+}
+.drill-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.drill-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line);
+  background: var(--card);
+  font-size: .76rem;
+}
+.drill-pill b {
+  font-weight: 700;
+}
+.drill-list {
+  margin-top: 2px;
+}
+.drill-list .tx {
+  padding: 8px 2px;
+}
+.drill-empty {
+  margin: 8px 0 2px;
+  text-align: center;
+}
+.drill-note {
+  margin: 8px 0 0;
+  padding-top: 6px;
+  border-top: 1.5px dashed var(--line);
+  font-size: .76rem;
+}
+.drill-more {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1.5px dashed var(--border);
+  background: var(--card);
+  color: var(--ink);
+  font-size: .82rem;
+  font-weight: 600;
+}
+.drill-chev {
+  display: inline-block;
+  font-style: normal;
+  font-size: 1.1rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ink-soft);
+  margin-left: 4px;
+  transition: transform .18s ease;
+}
+.open > .drill-chev,
+.open .cat-row-val .drill-chev,
+.fact-btn.on .drill-chev {
+  transform: rotate(90deg);
+  color: var(--ink);
+}
+
+/* แถว "วันที่ใช้เยอะสุด" กดเพื่อดูรายการของวันนั้นได้ */
+.fact-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border-radius: 12px;
+  border: 1.5px solid transparent;
+  background: none;
+  text-align: left;
+  font-size: .92rem;
+  transition: background-color .15s, border-color .15s;
+}
+.fact-btn .fact-txt {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.fact-btn:active,
+.fact-btn.on {
+  background: color-mix(in srgb, var(--yellow) 22%, var(--field));
+  border-color: var(--line);
+}
+
+/* แถวหมวดหมู่ "ใช้ไปกับอะไรบ้าง" กดขยายดูรายการได้ */
+.cat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+.cat-row.cat-row-btn {
+  width: 100%;
+  margin-top: 0;
+  padding: 7px 6px;
+  border-radius: 14px;
+  border: 1.5px solid transparent;
+  background: none;
+  text-align: left;
+  transition: background-color .15s, border-color .15s;
+}
+.cat-row.cat-row-btn:active,
+.cat-row.cat-row-btn.open {
+  background: color-mix(in srgb, var(--blue) 14%, var(--field));
+  border-color: var(--line);
+}
+.cat-row-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+.cat-drill {
+  margin: 4px 0 8px;
+}
+
+/* แถว "ซื้ออะไรบ่อย" กดขยายดูรายการได้ */
+.top-list li.top-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+}
+.top-row-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 4px;
+  border: none;
+  border-radius: 10px;
+  background: none;
+  text-align: left;
+  transition: background-color .15s;
+}
+.top-row-btn:active,
+.top-row-btn.open {
+  background: color-mix(in srgb, var(--blue) 12%, var(--field));
+}
+.top-drill {
+  margin: 0 0 8px;
+}
+
+/* แถว 3 หมวดใหญ่ใน "สรุปรายเดือน" กดดูรายการได้ */
+.recap-cat.recap-cat-btn {
+  grid-template-columns: 34px 1fr auto auto auto;
+  width: 100%;
+  padding: 6px 4px;
+  border: none;
+  border-radius: 10px;
+  background: none;
+  text-align: left;
+  transition: background-color .15s;
+}
+.recap-cat.recap-cat-btn:active,
+.recap-cat.recap-cat-btn.open {
+  background: color-mix(in srgb, var(--blue) 12%, var(--field));
+}
+.recap-drill {
+  margin: 4px 0 8px;
+}
+
+:root[data-theme="dark"] .chart-col.on {
+  background: rgba(255, 214, 102, .16);
+  box-shadow: inset 0 0 0 1.5px rgba(255, 214, 102, .72);
+}
+:root[data-theme="dark"] .chart-col.on .chart-col-dot {
+  background: #ffcb05;
+  box-shadow: 0 0 6px rgba(255, 203, 5, .75);
+}
+:root[data-theme="dark"] .cat-row.cat-row-btn:active,
+:root[data-theme="dark"] .cat-row.cat-row-btn.open,
+:root[data-theme="dark"] .fact-btn:active,
+:root[data-theme="dark"] .fact-btn.on,
+:root[data-theme="dark"] .top-row-btn:active,
+:root[data-theme="dark"] .top-row-btn.open,
+:root[data-theme="dark"] .recap-cat.recap-cat-btn:active,
+:root[data-theme="dark"] .recap-cat.recap-cat-btn.open {
+  background: var(--card2);
+  border-color: var(--line);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .chart-col.on {
+    background: rgba(255, 214, 102, .16);
+    box-shadow: inset 0 0 0 1.5px rgba(255, 214, 102, .72);
+  }
+  :root:not([data-theme="light"]) .chart-col.on .chart-col-dot {
+    background: #ffcb05;
+    box-shadow: 0 0 6px rgba(255, 203, 5, .75);
+  }
+  :root:not([data-theme="light"]) .cat-row.cat-row-btn:active,
+  :root:not([data-theme="light"]) .cat-row.cat-row-btn.open,
+  :root:not([data-theme="light"]) .fact-btn:active,
+  :root:not([data-theme="light"]) .fact-btn.on,
+  :root:not([data-theme="light"]) .top-row-btn:active,
+  :root:not([data-theme="light"]) .top-row-btn.open,
+  :root:not([data-theme="light"]) .recap-cat.recap-cat-btn:active,
+  :root:not([data-theme="light"]) .recap-cat.recap-cat-btn.open {
+    background: var(--card2);
+    border-color: var(--line);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .poke-loader-ball,
   .poke-loader-img,
@@ -5137,5 +5487,6 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   .poke-buddy.is-pmd.anim-sleep::after,
   .poke-tapped .poke-buddy,
   .poke-tapped .shop-mon-pic,
-  .poke-burst { animation: none !important; }
+  .poke-burst,
+  .drill-box { animation: none !important; }
 }
