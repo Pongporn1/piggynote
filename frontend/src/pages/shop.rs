@@ -30,6 +30,7 @@ pub fn ShopPage() -> impl IntoView {
     let preview_anim = RwSignal::new(pack::PokeAnim::Idle);
     let wild_tap = RwSignal::new(false);
     let wild_tap_gen = StoredValue::new(0u32);
+    let show_details = RwSignal::new(!st.owns_pack(ThemePack::Pokemon));
 
     // ดึงสิทธิ์คลังธีมล่าสุดจากเซิร์ฟเวอร์ — ใช้ pack_gen กันคำขอค้างกลับมาทับธีมที่ผู้ใช้เพิ่งกดสลับ
     spawn_local(async move {
@@ -327,6 +328,27 @@ pub fn ShopPage() -> impl IntoView {
                                     </button>
                                 </div>
                                 <small class="muted inv-desc">{ThemePack::Pokemon.tagline(l)}</small>
+                                <div class="inv-poke-controls">
+                                    <div class="seg shop-mode-seg">
+                                        <button type="button" class:on=move || st.poke_style.get() == pack::PokeStyle::Live3D
+                                            on:click=move |_| st.set_poke_style(pack::PokeStyle::Live3D)>
+                                            "3D Live ✨"
+                                        </button>
+                                        <button type="button" class:on=move || st.poke_style.get() == pack::PokeStyle::ActionPmd
+                                            on:click=move |_| st.set_poke_style(pack::PokeStyle::ActionPmd)>
+                                            {move || tr(st.lang.get(), "5 ท่า 🕹️", "5-Act 🕹️")}
+                                        </button>
+                                        <button type="button" class:on=move || st.poke_style.get() == pack::PokeStyle::Art
+                                            on:click=move |_| st.set_poke_style(pack::PokeStyle::Art)>
+                                            "Artwork"
+                                        </button>
+                                    </div>
+                                    <button type="button" class="btn small inv-roll-btn"
+                                        on:click=move |_| { st.reroll_wild_pokemon(); trigger_wild_hop(); }>
+                                        "🎲 "
+                                        {tr(l, "สุ่มตัวใหม่", "New")}
+                                    </button>
+                                </div>
                             </div>
                         }
                     }}
@@ -334,13 +356,15 @@ pub fn ShopPage() -> impl IntoView {
             </div>
         </div>
 
-        // ── 2) ร้านค้าธีม (Featured Pack) ──
-        <div class="card shop-card pop" style="--i:1">
-            <div class="shop-banner-head">
-                <span class="shop-ball" inner_html=pack::pokeball_svg(36)></span>
-                <div class="shop-banner-title">
-                    <div class="shop-banner-top">
-                        <h3 class="hand">"Pokémon Pokédex Edition"</h3>
+        // ── 2) ร้านค้าธีม (Featured Pack — พับเก็บไว้โดยค่าเริ่มต้นเมื่อมีธีมแล้ว กดเปิดดูรายละเอียดได้) ──
+        <div class="card shop-card pop" class:collapsed=move || !show_details.get() style="--i:1">
+            <button type="button" class="shop-details-toggle"
+                aria-expanded=move || show_details.get().to_string()
+                on:click=move |_| show_details.update(|v| *v = !*v)>
+                <span class="shop-ball" inner_html=pack::pokeball_svg(34)></span>
+                <span class="shop-banner-title">
+                    <span class="shop-banner-top">
+                        <b class="hand">"Pokémon Pokédex Edition"</b>
                         {move || {
                             let l = st.lang.get();
                             if piggy_core::discipline::POKEMON_FREE_ACCESS {
@@ -351,11 +375,24 @@ pub fn ShopPage() -> impl IntoView {
                                 view! { <span class="shop-pill locked">{tr(l, "🔒 ใช้โค้ดเท่านั้น", "🔒 Code only")}</span> }.into_any()
                             }
                         }}
-                    </div>
-                    <small class="muted">{move || tr(st.lang.get(), "พื้นหลัง 3 ฉากสีเทียนสุ่ม 3 เวลาต่อวัน + สุ่มเจอโปเกม่อนครบ 1,025 ตัว", "3 painted app wallpapers (3×/day) + wild encounters across all 1,025 Pokémon")}</small>
-                </div>
-            </div>
+                    </span>
+                    <small class="muted">{move || tr(st.lang.get(),
+                        "พรีวิว 3 ฉากพื้นหลัง · หญ้าสูงสุ่มตัว (#001–#1025) · 10 คู่หูในเครื่อง",
+                        "Preview 3 wallpapers · Wild encounters (#001–#1025) · 10 local buddies")}</small>
+                    <span class="shop-toggle-pill">
+                        {move || {
+                            let l = st.lang.get();
+                            if show_details.get() {
+                                tr(l, "ซ่อนรายละเอียด ▴", "Hide details ▴")
+                            } else {
+                                tr(l, "ดูรายละเอียดธีม ▾", "View theme details ▾")
+                            }
+                        }}
+                    </span>
+                </span>
+            </button>
 
+            <Show when=move || show_details.get()>
             // พรีวิวพื้นหลังแอป 3 ฉาก (สุ่มสลับ 3 เวลาต่อวัน: เช้า / บ่าย / ค่ำ)
             <div class="shop-showcase">
                 {move || {
@@ -657,6 +694,7 @@ pub fn ShopPage() -> impl IntoView {
                 <li>{move || tr(st.lang.get(), "🕹️ โหมด 5 ท่า (PMDCollab) แก้ให้ขยับลื่นบน iPhone Safari ครบทั้ง Idle · Hop · Charge · Sleep · Hurt", "🕹️ Safari-safe 5-Action PMD sprites (Idle · Hop · Charge · Sleep · Hurt) + offline 10-buddy fallback")}</li>
                 <li>{move || tr(st.lang.get(), "📱 Rotom Phone / Pokédex OS ครบทุกหน้า: หลอด HP/EXP, กราฟ Pokédex, กล่องเข็มกลัดยิม และ 3 ฉากแชต", "📱 Full Rotom Phone / Pokédex OS: HP/EXP bars, stat charts, Gym Badge Case & 3 chat scenes")}</li>
             </ul>
+            </Show>
         </div>
     }
 }

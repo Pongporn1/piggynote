@@ -5001,6 +5001,40 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   color: var(--on-pastel);
 }
 
+.inv-poke-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1.5px dashed var(--line);
+}
+.inv-poke-controls .inv-roll-btn {
+  width: auto;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 5px 11px;
+  font-size: .78rem;
+  white-space: nowrap;
+}
+.shop-card.collapsed {
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+.shop-details-toggle {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
 .shop-banner-head {
   display: flex;
   align-items: flex-start;
@@ -5026,12 +5060,24 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   gap: 8px;
   flex-wrap: wrap;
 }
-.shop-banner-top h3 {
-  font-size: 1.15rem;
+.shop-banner-top h3,
+.shop-banner-top b.hand {
+  font-size: 1.12rem;
   line-height: 1.2;
 }
 .shop-banner-title small {
   line-height: 1.4;
+}
+.shop-toggle-pill {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line);
+  background: var(--field);
+  color: var(--ink);
+  font-size: .76rem;
+  font-weight: 700;
 }
 .shop-pill {
   font-size: .74rem;
