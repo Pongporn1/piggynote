@@ -422,28 +422,28 @@ fn Dashboard() -> impl IntoView {
         let quick = view! {
             <div class="quick pop" style="--i:1">
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Scan)>
-                    <span inner_html=icons::for_pack(pack, "camera", 20, BLUE)></span><small>{tr(l, "สแกนใบเสร็จ", "Scan receipts")}</small>
+                    <span inner_html=icons::for_pack(pack, "camera", 28, BLUE)></span><small>{tr(l, "สแกนใบเสร็จ", "Scan receipts")}</small>
                 </button>
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Loans)>
-                    <span inner_html=icons::for_pack(pack, "loan", 20, PINK)></span><small>{tr(l, "ยืม / ให้ยืม", "Loans")}</small>
+                    <span inner_html=icons::for_pack(pack, "loan", 28, PINK)></span><small>{tr(l, "ยืม / ให้ยืม", "Loans")}</small>
                 </button>
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Recurring)>
-                    <span inner_html=icons::for_pack(pack, "repeat", 20, "#fff")></span><small>{tr(l, "ประจำ / ล่วงหน้า", "Recurring / planned")}</small>
+                    <span inner_html=icons::for_pack(pack, "repeat", 28, "#fff")></span><small>{tr(l, "ประจำ / ล่วงหน้า", "Recurring / planned")}</small>
                 </button>
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Savings)>
-                    <span inner_html=icons::for_pack(pack, "jar", 20, MINT)></span><small>{tr(l, "เป้าออม", "Savings")}</small>
+                    <span inner_html=icons::for_pack(pack, "jar", 28, MINT)></span><small>{tr(l, "เป้าออม", "Savings")}</small>
                 </button>
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Wishlist)>
-                    <span inner_html=icons::for_pack(pack, "hourglass", 20, PINK)></span><small>{tr(l, "พักก่อนซื้อ", "Wishlist")}</small>
+                    <span inner_html=icons::for_pack(pack, "hourglass", 28, PINK)></span><small>{tr(l, "พักก่อนซื้อ", "Wishlist")}</small>
                 </button>
                 <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Discipline)>
-                    <span inner_html=icons::for_pack(pack, "flame", 20, "#ffb27a")></span><small>{tr(l, "วินัย", "Habits")}</small>
+                    <span inner_html=icons::for_pack(pack, "flame", 28, "#ffb27a")></span><small>{tr(l, "วินัย", "Habits")}</small>
                 </button>
                 <button class="quick-btn quick-shop" on:click=move |_| st.tab.set(Tab::Shop)>
                     <span class="quick-shop-ic" inner_html=if is_poke {
-                        crate::pack::pokeball_svg(19)
+                        crate::pack::pokeball_svg(26)
                     } else {
-                        icons::svg("sparkle", 19, "#ffe59a")
+                        icons::svg("sparkle", 26, "#ffe59a")
                     }></span>
                     <span class="quick-shop-txt">
                         <b>{tr(l, "ร้านค้า & คลังธีม", "Theme Shop & Inventory")}</b>

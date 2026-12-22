@@ -61,7 +61,7 @@ pub fn TxRow(tx: Tx, #[prop(optional)] show_date: bool) -> impl IntoView {
     let tx2 = tx.clone();
     view! {
         <button class="tx" on:click=move |_| st.modal.set(Some(Modal::TxDetail(tx2.clone())))>
-            <span class="tx-ic" inner_html=icons::svg(c.icon, 28, c.color)></span>
+            <span class="tx-ic" inner_html=icons::svg(c.icon, 34, c.color)></span>
             <span class="tx-main">
                 <b>{ let tx = tx.clone(); move || tx_title(st.lang.get(), &tx) }</b>
                 <small>{ let d = tx.date; move || {

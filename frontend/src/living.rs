@@ -168,7 +168,7 @@ pub fn LivingFeed() -> impl IntoView {
                     <div class=format!("card living-card {mood_cls}")>
                         <div class="living-head">
                             <span class="living-avatar">
-                                {sticker_anim(who, l, if is_poke { 32 } else { 26 }, Some(anim_for_mood(&top.mood)))}
+                                {sticker_anim(who, l, if is_poke { 38 } else { 30 }, Some(anim_for_mood(&top.mood)))}
                             </span>
                             <div class="living-meta">
                                 <div class="living-status-row">
