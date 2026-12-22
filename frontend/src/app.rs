@@ -324,13 +324,13 @@ fn Main() -> impl IntoView {
             {move || if st.pack.get().is_pokemon() {
                 view! {
                     <span class="mood-pig poke-head-mascot">
-                        {crate::cast::sticker(crate::cast::Who::Pig, st.lang.get(), 30)}
+                        {crate::cast::sticker(crate::cast::Who::Pig, st.lang.get(), 22)}
                     </span>
                 }
                 .into_any()
             } else {
                 view! {
-                    <span class="mood-pig" inner_html=move || icons::svg(pages::snapshot(st).mood_icon(), 34, "#ffc2d1")></span>
+                    <span class="mood-pig" inner_html=move || icons::svg(pages::snapshot(st).mood_icon(), 26, "#ffc2d1")></span>
                 }
                 .into_any()
             }}
@@ -367,7 +367,7 @@ fn Main() -> impl IntoView {
             })}
             <button class="icon-btn eye-btn" aria-label=move || tr(st.lang.get(), "ซ่อน/แสดงยอดเงิน", "Hide/show amounts")
                 on:click=move |_| st.toggle_hide()
-                inner_html=move || icons::svg(if st.hide.get() { "eye-off" } else { "eye" }, 22, "#fff")></button>
+                inner_html=move || icons::svg(if st.hide.get() { "eye-off" } else { "eye" }, 17, "#fff")></button>
         </header>
         // ใส่ class ตามแท็บ เพื่อให้ CSS เล่นแอนิเมชันเลื่อนเข้าทุกครั้งที่เปลี่ยนหน้า
         <main class="view">
@@ -433,9 +433,9 @@ fn Nav() -> impl IntoView {
             <button class="nav-btn" class:active=move || st.tab.get() == tab class:plus=is_add
                 on:click=move |_| st.tab.set(tab)>
                 {move || if is_add && st.pack.get().is_pokemon() {
-                    view! { <span class="pokeball-plus" inner_html=crate::pack::pokeball_svg(34)></span> }.into_any()
+                    view! { <span class="pokeball-plus" inner_html=crate::pack::pokeball_svg(26)></span> }.into_any()
                 } else {
-                    view! { <span inner_html=icons::for_pack(st.pack.get(), icon, if is_add { 28 } else { 23 }, "#fff")></span> }.into_any()
+                    view! { <span inner_html=icons::for_pack(st.pack.get(), icon, if is_add { 20 } else { 18 }, "#fff")></span> }.into_any()
                 }}
                 <small>{move || tr(st.lang.get(), th, en)}</small>
             </button>

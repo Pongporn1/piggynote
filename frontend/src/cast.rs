@@ -533,9 +533,9 @@ pub fn AskBuddy() -> impl IntoView {
             aria-label=move || tr(st.lang.get(), "ถามกระปุก", "Ask Piggy")>
             <span class="ask-fab-tip">{move || tr(st.lang.get(), "ถาม?", "Ask?")}</span>
             {move || if st.pack.get().is_pokemon() {
-                view! { <span class="poke-fab-orb">{sticker(Who::Cat, st.lang.get(), 36)}</span> }.into_any()
+                view! { <span class="poke-fab-orb">{sticker(Who::Cat, st.lang.get(), 28)}</span> }.into_any()
             } else {
-                sticker(Who::Cat, st.lang.get(), 56).into_any()
+                sticker(Who::Cat, st.lang.get(), 44).into_any()
             }}
         </button>
         // หน้าแชต: มือถือ = เต็มจอ (เลื่อนขึ้นจากล่าง) · จอกว้าง = แผงด้านขวาเต็มความสูง

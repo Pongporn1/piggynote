@@ -893,7 +893,7 @@ fn WorkRow() -> impl IntoView {
             };
             view! {
                 <div class=move || format!("chat-row work-row who-{}", who.get().key()) aria-live="polite">
-                    <span class="chat-face work-face">{move || crate::cast::sticker_anim_fixed(who.get(), l, 34, Some(crate::pack::PokeAnim::Charge))}</span>
+                    <span class="chat-face work-face">{move || crate::cast::sticker_anim_fixed(who.get(), l, 26, Some(crate::pack::PokeAnim::Charge))}</span>
                     <div class="chat-bubble work-bubble">
                         <span class="chat-who work-who">{move || who.get().display_name(st, l)}<small>{move || who.get().display_role(st, l)}</small></span>
                         <div class="work-main">
@@ -1129,14 +1129,14 @@ fn Bubble(m: Msg) -> impl IntoView {
         <div class=row>
             {(!m.me).then(|| view! {
                 <span class="chat-face">
-                    {move || crate::cast::sticker_anim_fixed(who, st.lang.get(), if guest { 30 } else { 32 }, Some(crate::pack::PokeAnim::from_chat_mood(&m.mood)))}
+                    {move || crate::cast::sticker_anim_fixed(who, st.lang.get(), if guest { 22 } else { 24 }, Some(crate::pack::PokeAnim::from_chat_mood(&m.mood)))}
                     {(!badge.is_empty()).then(|| view! { <i class="mood-badge" aria-hidden="true">{badge}</i> })}
                 </span>
             })}
             <div class="chat-bubble">
                 {guest.then(|| view! { <span class="chat-who">{move || who.display_name(st, st.lang.get())}<small>{move || who.display_role(st, st.lang.get())}</small></span> })}
                 {reaction.map(|(w, e)| view! {
-                    <span class="chat-react" title=move || w.display_name(st, st.lang.get())>{move || crate::cast::sticker_anim_fixed(w, st.lang.get(), 22, None)}<i>{e.clone()}</i></span>
+                    <span class="chat-react" title=move || w.display_name(st, st.lang.get())>{move || crate::cast::sticker_anim_fixed(w, st.lang.get(), 17, None)}<i>{e.clone()}</i></span>
                 })}
                 {(n_photos > 0).then(|| view! {
                     <div class="chat-photos" class:many={n_photos > 1}>
@@ -2031,9 +2031,9 @@ pub fn AskPiggy() -> impl IntoView {
                 }>
                 <span class="chat-grip" aria-hidden="true"></span>
                 <button type="button" class="chat-back" on:click=move |_| close() aria-label=move || tr(st.lang.get(), "ปิดแชต", "Close chat")>
-                    <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
-                <span class="chat-ava">{move || sticker(Who::Cat, st.lang.get(), 32)}<i class="chat-online" aria-hidden="true"></i></span>
+                <span class="chat-ava">{move || sticker(Who::Cat, st.lang.get(), 24)}<i class="chat-online" aria-hidden="true"></i></span>
                 <div class="chat-title">
                     <b class="hand">{move || Who::Cat.display_name(st, st.lang.get())}</b>
                     {move || {
@@ -2046,7 +2046,7 @@ pub fn AskPiggy() -> impl IntoView {
                 <div class="chat-menu-wrap">
                     <button type="button" class="chat-menu-btn" aria-haspopup="menu" aria-expanded=move || menu.get().to_string()
                         aria-label=move || tr(st.lang.get(), "ตัวเลือกแชต", "Chat options") on:click=move |_| menu.update(|m| *m = !*m)>
-                        <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><circle cx="5" cy="12" r="2.1" fill="currentColor"/><circle cx="12" cy="12" r="2.1" fill="currentColor"/><circle cx="19" cy="12" r="2.1" fill="currentColor"/></svg>
+                        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="5" cy="12" r="2.1" fill="currentColor"/><circle cx="12" cy="12" r="2.1" fill="currentColor"/><circle cx="19" cy="12" r="2.1" fill="currentColor"/></svg>
                     </button>
                     <Show when=move || menu.get()>
                         <div class="chat-menu-scrim" on:click=move |_| menu.set(false)></div>
@@ -2088,7 +2088,7 @@ pub fn AskPiggy() -> impl IntoView {
                 // ยังไม่ได้คุย: แม่หมอโบกมือทักทาย + การ์ดคำถามแนะนำ
                 <Show when=move || chat.msgs.with(|m| m.is_empty())>
                     <div class="chat-hello">
-                        <span class="hello-cat">{move || crate::cast::sticker_anim_fixed(Who::Cat, st.lang.get(), 84, Some(crate::pack::PokeAnim::Hop))}</span>
+                        <span class="hello-cat">{move || crate::cast::sticker_anim_fixed(Who::Cat, st.lang.get(), 64, Some(crate::pack::PokeAnim::Hop))}</span>
                         <h4 class="hand">{move || {
                             let l = st.lang.get();
                             let is_poke = st.pack.get().is_pokemon();
@@ -2123,14 +2123,14 @@ pub fn AskPiggy() -> impl IntoView {
                 // ทีมทยอยพูด: ตัวถัดไปกำลังพิมพ์
                 {move || chat.typing.get().map(|w| view! {
                     <div class=format!("chat-row typing-row who-{}", w.key())>
-                        <span class="chat-face">{sticker(w, st.lang.get_untracked(), 30)}</span>
+                        <span class="chat-face">{sticker(w, st.lang.get_untracked(), 22)}</span>
                         <div class="chat-bubble typing" aria-label=move || tr(st.lang.get(), "กำลังพิมพ์", "typing")><i></i><i></i><i></i></div>
                     </div>
                 })}
             </div>
             <Show when=move || away.get()>
                 <button type="button" class="chat-jump" on:click=move |_| to_bottom(true) aria-label=move || tr(st.lang.get(), "ไปข้อความล่าสุด", "Jump to latest")>
-                    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v13M6 12l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 5v13M6 12l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
             </Show>
             </div>
@@ -2213,7 +2213,7 @@ pub fn AskPiggy() -> impl IntoView {
                                 });
                                 if let Some(field) = composer.get_untracked() { let _ = field.focus(); }
                             }>
-                                {sticker(w, l, 26)}
+                                {sticker(w, l, 20)}
                                 <span><b>{w.display_name(st, l)}</b><small>{w.display_role(st, l)}</small></span>
                             </button>
                         }).collect_view()}
@@ -2223,7 +2223,7 @@ pub fn AskPiggy() -> impl IntoView {
             <form class="chat-input" on:submit=move |ev| { ev.prevent_default(); submit(input.get_untracked()); }>
                 <label class="chat-cam" class:busy=move || shrinking.get() aria-label=move || tr(st.lang.get(), "แนบรูป", "Attach photo")>
                     <input type="file" accept="image/*" multiple hidden on:change=pick_photo/>
-                    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+                    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>
                 </label>
                 <textarea rows="1" maxlength="300" enterkeyhint="send" node_ref=composer
                     aria-label=move || tr(st.lang.get(), "พิมพ์คำถาม", "Type a question")
@@ -2234,7 +2234,7 @@ pub fn AskPiggy() -> impl IntoView {
                     placeholder=move || if photos.with(|p| !p.is_empty()) { tr(st.lang.get(), "ถามเรื่องรูปนี้ (หรือส่งเลย)…", "Ask about this photo…") } else { tr(st.lang.get(), "ถามหรือสั่งจด เช่น \"กาแฟ 60\"…", "Ask or log, e.g. \"coffee 60\"…") }></textarea>
                 <button class="chat-send" type="submit" disabled=move || chat.busy.get() || shrinking.get() || (input.get().trim().is_empty() && photos.with(|p| p.is_empty()))
                     aria-label=move || tr(st.lang.get(), "ส่ง", "Send")>
-                    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 19V6M6 11.5l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 19V6M6 11.5l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
             </form>
             </div>
