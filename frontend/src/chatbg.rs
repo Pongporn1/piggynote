@@ -144,35 +144,27 @@ fn scene(key: &str) -> String {
         "notebook" => svg(
             r#"<g class="doodle"><path d="M330 92 l6 14 l15 1 l-11 10 l4 15 l-14 -8 l-13 8 l3 -15 l-11 -10 l15 -1 Z"/><path d="M60 700 q10 -16 22 -4 q12 -12 22 4 q-4 16 -22 26 q-18 -10 -22 -26 Z"/><path d="M300 690 q30 -24 60 0" /><path d="M318 682 v-14 M342 682 v-14"/></g>"#.to_string(),
         ),
-        // ฉากสีเทียนโปเกม่อน: ประกายหิ่งห้อย/ดาวระยิบเบาๆ ทับบนภาพประกอบ (ภาพจริงอยู่ใน CSS)
-        "poke-totodile" | "poke-snorlax" | "poke-psyduck" => {
-            let glow: String = [(64.0, 140.0, 5.5), (332.0, 190.0, 6.5), (120.0, 390.0, 4.5), (308.0, 510.0, 5.0), (88.0, 630.0, 6.0)]
-                .iter().enumerate().map(|(i, (x, y, r))| spark(*x, *y, *r, i)).collect();
-            svg(format!(r#"<g class="poke-sparks">{glow}</g>"#))
-        }
+        // ฉากสีเทียนโปเกม่อน: ภาพนิ่งสบายตาไม่ลายตา (ภาพจริงอยู่ใน CSS)
+        "poke-totodile" | "poke-snorlax" | "poke-psyduck" => String::new(),
         _ => String::new(),
     }
 }
 
 /// ชั้นพื้นหลัง (ใช้ทั้งในหน้าแชตและรูปตัวอย่างในตัวเลือก)
+/// เมื่อเข้าแอปแล้ว พื้นหลังแชตจะเป็นภาพนิ่งไม่เล่นวิดีโอวน เพื่อไม่ให้ลายตาระหว่างอ่านแชต
 #[component]
 pub fn ChatBg(#[prop(into)] kind: Signal<&'static str>, #[prop(optional)] mini: bool) -> impl IntoView {
     view! {
         {move || {
             let k = kind.get();
-            if !mini && crate::pack::scene_video_for_key(k).is_some() {
-                let sk = Signal::derive(move || kind.get());
-                view! {
-                    <div class=format!("chat-bg bg-{k}") aria-hidden="true">
-                        <crate::pack::PokeSceneVideo class="chat-bg-vid" scene_key=sk/>
-                        <div class="chat-bg-ov" inner_html=scene(k)></div>
-                    </div>
-                }
-                .into_any()
-            } else {
-                view! { <div class=format!("chat-bg bg-{k}{}", if mini { " mini" } else { "" }) aria-hidden="true" inner_html=scene(k)></div> }
-                    .into_any()
-            }
+            let is_poke = crate::pack::scene_poster_for_key(k).is_some();
+            let cls = match (is_poke, mini) {
+                (true, true) => format!("chat-bg bg-{k} bg-poke-scene mini"),
+                (true, false) => format!("chat-bg bg-{k} bg-poke-scene"),
+                (false, true) => format!("chat-bg bg-{k} mini"),
+                (false, false) => format!("chat-bg bg-{k}"),
+            };
+            view! { <div class=cls aria-hidden="true" inner_html=scene(k)></div> }
         }}
     }
 }

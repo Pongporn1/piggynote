@@ -543,20 +543,16 @@ pub fn scene_poster_for_key(key: &str) -> Option<&'static str> {
     }
 }
 
-fn prefers_reduced_motion() -> bool {
-    web_sys::window()
-        .and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
-        .is_some_and(|m| m.matches())
-}
-
-fn safe_play_video(el: &web_sys::HtmlVideoElement) {
+/// ตั้งค่าและเริ่มเล่น `<video>` แบบ inline ที่ปลอดภัยบน iPhone Safari / PWA
+/// (muted + defaultMuted + playsinline + webkit-playsinline + ปิด PiP/RemotePlayback)
+pub fn play_inline_video(el: &web_sys::HtmlVideoElement, loop_video: bool) {
     let _ = el.set_attribute("playsinline", "");
     let _ = el.set_attribute("webkit-playsinline", "");
     let _ = el.set_attribute("disablepictureinpicture", "");
     let _ = el.set_attribute("disableremoteplayback", "");
     el.set_default_muted(true);
     el.set_muted(true);
-    el.set_loop(true);
+    el.set_loop(loop_video);
     el.set_autoplay(true);
     if el.paused() {
         if let Ok(promise) = el.play() {
@@ -565,117 +561,6 @@ fn safe_play_video(el: &web_sys::HtmlVideoElement) {
             });
         }
     }
-}
-
-/// ตัวเล่นวิดีโอพื้นหลัง 3D Parallax ที่ปลอดภัยบน iPhone Safari / PWA:
-/// - ใช้ภาพ `.webp` เป็น `poster` โชว์ทันทีไม่กะพริบดำ + fallback อัตโนมัติเมื่อเปิด "ลดการเคลื่อนไหว"
-/// - ตั้ง `muted` + `defaultMuted` + `playsinline` + `webkit-playsinline` + `on:loadeddata`/`on:canplay` ครบตามเงื่อนไข autoplay บน iOS
-/// - หยุดวิดีโออัตโนมัติเมื่อสลับแอปไปเบื้องหลังเพื่อประหยัดแบต และเล่นต่อทันทีเมื่อกลับมา
-#[leptos::component]
-pub fn PokeSceneVideo(
-    class: &'static str,
-    #[prop(into)] scene_key: leptos::prelude::Signal<&'static str>,
-) -> impl leptos::IntoView {
-    use leptos::prelude::*;
-    use wasm_bindgen::prelude::Closure;
-    use wasm_bindgen::JsCast;
-
-    if prefers_reduced_motion() {
-        return view! {
-            <img
-                class=class
-                src=move || scene_poster_for_key(scene_key.get()).unwrap_or(SCENE_TOTODILE)
-                alt=""
-                decoding="async"
-            />
-        }
-        .into_any();
-    }
-
-    let vid = NodeRef::<leptos::html::Video>::new();
-    let prev_src = StoredValue::new(Option::<&'static str>::None);
-
-    Effect::new(move |_| {
-        let k = scene_key.get();
-        let v_url = scene_video_for_key(k).unwrap_or(SCENE_TOTODILE_VIDEO);
-        if let Some(el) = vid.get() {
-            let changed = prev_src.get_value().is_some_and(|p| p != v_url);
-            prev_src.set_value(Some(v_url));
-            if changed {
-                el.load();
-            }
-            safe_play_video(&el);
-        }
-    });
-
-    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-        let vis_cb = Closure::<dyn Fn()>::new({
-            let doc = doc.clone();
-            move || {
-                if let Some(el) = vid.try_get_untracked().flatten() {
-                    if doc.hidden() {
-                        let _ = el.pause();
-                    } else {
-                        safe_play_video(&el);
-                    }
-                }
-            }
-        });
-        let tap_cb = Closure::<dyn Fn()>::new({
-            let doc = doc.clone();
-            move || {
-                if !doc.hidden() {
-                    if let Some(el) = vid.try_get_untracked().flatten() {
-                        if el.paused() {
-                            safe_play_video(&el);
-                        }
-                    }
-                }
-            }
-        });
-        let target: &web_sys::EventTarget = doc.as_ref();
-        let _ = target.add_event_listener_with_callback("visibilitychange", vis_cb.as_ref().unchecked_ref());
-        let _ = target.add_event_listener_with_callback("touchstart", tap_cb.as_ref().unchecked_ref());
-        let _ = target.add_event_listener_with_callback("click", tap_cb.as_ref().unchecked_ref());
-        let vis_store = StoredValue::new_local(vis_cb);
-        let tap_store = StoredValue::new_local(tap_cb);
-        on_cleanup(move || {
-            let t: &web_sys::EventTarget = doc.as_ref();
-            vis_store.try_with_value(|cb| {
-                let _ = t.remove_event_listener_with_callback("visibilitychange", cb.as_ref().unchecked_ref());
-            });
-            tap_store.try_with_value(|cb| {
-                let _ = t.remove_event_listener_with_callback("touchstart", cb.as_ref().unchecked_ref());
-                let _ = t.remove_event_listener_with_callback("click", cb.as_ref().unchecked_ref());
-            });
-        });
-    }
-
-    let try_play = move |_| {
-        if let Some(el) = vid.try_get_untracked().flatten() {
-            safe_play_video(&el);
-        }
-    };
-
-    view! {
-        <video
-            node_ref=vid
-            class=class
-            src=move || scene_video_for_key(scene_key.get()).unwrap_or(SCENE_TOTODILE_VIDEO)
-            poster=move || scene_poster_for_key(scene_key.get()).unwrap_or(SCENE_TOTODILE)
-            autoplay=true
-            r#loop=true
-            muted=true
-            prop:muted=true
-            playsinline=true
-            preload="auto"
-            aria-hidden="true"
-            tabindex="-1"
-            on:loadeddata=try_play
-            on:canplay=try_play
-        ></video>
-    }
-    .into_any()
 }
 
 /// เลือกฉากหลังสีเทียน 3 ฉากตามสภาพเงิน + ช่วงเวลาของวัน

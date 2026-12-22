@@ -393,28 +393,21 @@ pub fn ShopPage() -> impl IntoView {
             </button>
 
             <Show when=move || show_details.get()>
-            // พรีวิวพื้นหลังแอป 3 ฉาก 3D Parallax เคลื่อนไหว (สุ่มสลับ 3 เวลาต่อวัน: เช้า / บ่าย / ค่ำ)
+            // พรีวิวพื้นหลังแอป 3 ฉาก (วิดีโอ 3D Parallax เล่นตอนเปิดแอปครั้งแรก · เข้าแอปแล้วแสดงภาพนิ่งสบายตา)
             <div class="shop-showcase">
                 {move || {
-                    let scene_sig = Signal::derive(move || {
-                        let idx = preview_scene.get().min(scenes.len() - 1);
-                        scenes[idx].0
-                    });
+                    let idx = preview_scene.get().min(scenes.len() - 1);
+                    let (key, img_url, emoji, th, en) = scenes[idx];
                     view! {
-                        <div class=move || {
-                            let idx = preview_scene.get().min(scenes.len() - 1);
-                            format!("shop-stage scene-{}", scenes[idx].0)
-                        }>
-                            <pack::PokeSceneVideo class="shop-stage-img" scene_key=scene_sig/>
+                        <div class=format!("shop-stage scene-{key}")>
+                            <img class="shop-stage-img" src=img_url alt="" decoding="async"/>
                             <div class="shop-stage-scrim"></div>
                             {move || {
-                                let idx = preview_scene.get().min(scenes.len() - 1);
                                 let l = st.lang.get();
                                 let clk = st.clock.get();
                                 let (order, cur_slot) = pack::poke_wallpaper_schedule(clk.today, clk.minute);
                                 let active_idx = order[cur_slot];
                                 let assigned_slot = order.iter().position(|&x| x == idx).unwrap_or(0);
-                                let (_, _, emoji, th, en) = scenes[idx];
                                 let is_now = idx == active_idx;
                                 let desc = if is_now {
                                     match l {

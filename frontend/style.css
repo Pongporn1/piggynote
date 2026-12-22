@@ -4769,37 +4769,17 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   border-bottom: 2.5px solid #ef5350;
 }
 
-/* ---------- 6) พื้นหลังแชตพิเศษธีม Pokémon 3 ฉาก 3D Parallax (chatbg.rs) ---------- */
+/* ---------- 6) พื้นหลังแชตพิเศษธีม Pokémon 3 ฉาก (ภาพนิ่งสบายตา · chatbg.rs) ---------- */
 .chat-bg.bg-poke-totodile,
 .chat-bg.bg-poke-snorlax,
 .chat-bg.bg-poke-psyduck {
   background-size: cover;
-  background-position: center;
+  background-position: center 68%;
   background-repeat: no-repeat;
 }
-.chat-bg.bg-poke-totodile { background-image: url("/themes/pokemon/scene-totodile.webp"); }
-.chat-bg.bg-poke-snorlax { background-image: url("/themes/pokemon/scene-snorlax.webp"); }
-.chat-bg.bg-poke-psyduck { background-image: url("/themes/pokemon/scene-psyduck.webp"); }
-.chat-bg-vid {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 68%;
-  display: block;
-  pointer-events: none;
-  z-index: 0;
-}
-.chat-bg.bg-poke-totodile .chat-bg-vid { object-position: center 74%; }
-.chat-bg.bg-poke-snorlax .chat-bg-vid { object-position: center 58%; }
-.chat-bg.bg-poke-psyduck .chat-bg-vid { object-position: center 72%; }
-.chat-bg-ov {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  pointer-events: none;
-}
+.chat-bg.bg-poke-totodile { background-image: url("/themes/pokemon/scene-totodile.webp"); background-position: center 74%; }
+.chat-bg.bg-poke-snorlax { background-image: url("/themes/pokemon/scene-snorlax.webp"); background-position: center 58%; }
+.chat-bg.bg-poke-psyduck { background-image: url("/themes/pokemon/scene-psyduck.webp"); background-position: center 72%; }
 .chat-bg.bg-poke-totodile::after,
 .chat-bg.bg-poke-snorlax::after,
 .chat-bg.bg-poke-psyduck::after {
@@ -4818,24 +4798,24 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   fill: #fff7c7;
   filter: drop-shadow(0 0 3px rgba(255, 232, 130, .75));
 }
-/* ห้องแชตที่ใช้พื้นหลัง 3D Parallax โปเกม่อน: ทำหัวแชต ช่องพิมพ์ และฟองข้อความเป็นกระจกฝ้าโปร่งแสง ให้เห็นตัวละครเคลื่อนไหวชัดแต่ตัวอักษรยังคม */
-.chat-screen .chat:has(.chat-bg-vid) .chat-top,
-.chat-screen .chat:has(.chat-bg-vid) .chat-dock {
+/* ห้องแชตที่ใช้พื้นหลังโปเกม่อน: ทำหัวแชต ช่องพิมพ์ และฟองข้อความเป็นกระจกฝ้าโปร่งแสง ให้เห็นฉากหลังชัดสบายตาและตัวอักษรคม */
+.chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-top,
+.chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-dock {
   background: rgba(255, 255, 255, .48);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
 }
-.chat-screen .chat:has(.chat-bg-vid) .chat-bubble {
+.chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-bubble {
   background: rgba(255, 255, 255, .64);
   -webkit-backdrop-filter: blur(7px);
   backdrop-filter: blur(7px);
 }
-.chat-screen .chat:has(.chat-bg-vid) .chat-row.me .chat-bubble {
+.chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-row.me .chat-bubble {
   background: rgba(255, 204, 220, .72);
 }
-.chat-screen .chat:has(.chat-bg-vid) .chat-shortcuts button,
-.chat-screen .chat:has(.chat-bg-vid) .chat-chips button,
-.chat-screen .chat:has(.chat-bg-vid) .chat-input textarea {
+.chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-shortcuts button,
+.chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-chips button,
+.chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-input textarea {
   background: rgba(255, 255, 255, .58);
 }
 
@@ -4844,19 +4824,19 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
 :root[data-theme="dark"] .chat-bg.bg-poke-psyduck::after {
   background: linear-gradient(180deg, rgba(12, 18, 36, .16) 0%, rgba(12, 18, 36, .06) 55%, rgba(12, 18, 36, .22) 100%);
 }
-:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg-vid) .chat-top,
-:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg-vid) .chat-dock {
+:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-top,
+:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-dock {
   background: rgba(12, 20, 38, .44);
 }
-:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg-vid) .chat-bubble {
+:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-bubble {
   background: rgba(14, 22, 42, .52);
 }
-:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg-vid) .chat-row.me .chat-bubble {
+:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-row.me .chat-bubble {
   background: rgba(74, 60, 92, .58);
 }
-:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg-vid) .chat-shortcuts button,
-:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg-vid) .chat-chips button,
-:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg-vid) .chat-input textarea {
+:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-shortcuts button,
+:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-chips button,
+:root[data-theme="dark"] .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-input textarea {
   background: rgba(14, 22, 42, .48);
 }
 @media (prefers-color-scheme: dark) {
@@ -4865,21 +4845,112 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   :root:not([data-theme="light"]) .chat-bg.bg-poke-psyduck::after {
     background: linear-gradient(180deg, rgba(12, 18, 36, .16) 0%, rgba(12, 18, 36, .06) 55%, rgba(12, 18, 36, .22) 100%);
   }
-  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg-vid) .chat-top,
-  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg-vid) .chat-dock {
+  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-top,
+  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-dock {
     background: rgba(12, 20, 38, .44);
   }
-  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg-vid) .chat-bubble {
+  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-bubble {
     background: rgba(14, 22, 42, .52);
   }
-  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg-vid) .chat-row.me .chat-bubble {
+  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-row.me .chat-bubble {
     background: rgba(74, 60, 92, .58);
   }
-  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg-vid) .chat-shortcuts button,
-  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg-vid) .chat-chips button,
-  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg-vid) .chat-input textarea {
+  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-shortcuts button,
+  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-chips button,
+  :root:not([data-theme="light"]) .chat-screen .chat:has(.chat-bg.bg-poke-scene) .chat-input textarea {
     background: rgba(14, 22, 42, .48);
   }
+}
+
+/* ---------- 6.5) วิดีโอเปิดแอปธีม Pokémon เต็มจอ (เล่นรอบเดียวตอนเข้าแอปใหม่ + ปุ่มข้าม) ---------- */
+.poke-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: #0d1424;
+  overflow: hidden;
+  transition: opacity .42s ease-out;
+}
+.poke-intro.leave {
+  opacity: 0;
+  pointer-events: none;
+}
+.poke-intro-vid {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 68%;
+  display: block;
+}
+.poke-intro-vid.scene-totodile { object-position: center 74%; }
+.poke-intro-vid.scene-snorlax { object-position: center 58%; }
+.poke-intro-vid.scene-psyduck { object-position: center 72%; }
+.poke-intro-skip {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 12px);
+  right: calc(env(safe-area-inset-right) + 14px);
+  z-index: 2;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, .42);
+  background: rgba(12, 20, 38, .55);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: .02em;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, .28);
+  transition: transform .15s, background-color .15s;
+}
+.poke-intro-skip:active {
+  transform: scale(.94);
+  background: rgba(12, 20, 38, .78);
+}
+.poke-intro-foot {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 28px 16px calc(env(safe-area-inset-bottom) + 16px);
+  background: linear-gradient(180deg, rgba(9, 15, 30, 0) 0%, rgba(9, 15, 30, .62) 60%, rgba(9, 15, 30, .82) 100%);
+  pointer-events: none;
+}
+.poke-intro-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #ffffff;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, .55);
+}
+.poke-intro-meta b {
+  font-size: 1.35rem;
+  font-weight: 500;
+  line-height: 1.2;
+}
+.poke-intro-meta small {
+  font-size: .88rem;
+  color: rgba(255, 255, 255, .82);
+}
+.poke-intro-bar {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .24);
+  overflow: hidden;
+}
+.poke-intro-bar > i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #ffcb05, #ef5350);
+  border-radius: 999px;
+  transition: width .22s linear;
 }
 
 /* ---------- 7) ปุ่มลัดร้านค้าธีมบนหน้าแรก & การ์ดในหน้าตั้งค่า ---------- */

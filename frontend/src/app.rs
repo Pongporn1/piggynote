@@ -133,8 +133,8 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// พื้นหลังแอป 3 ฉาก 3D Parallax เคลื่อนไหวสำหรับธีม Pokémon — สุ่มเปลี่ยน 3 ช่วงเวลาต่อวัน (เช้า / บ่าย / ค่ำ)
-/// ใช้ layer fixed แยกจาก body เพื่อให้ทำงานลื่นบน iPhone Safari (ไม่ใช้ background-attachment: fixed)
+/// พื้นหลังแอป 3 ฉากธีม Pokémon แบบภาพนิ่งสบายตา — สุ่มเปลี่ยน 3 ช่วงเวลาต่อวัน (เช้า / บ่าย / ค่ำ)
+/// (วิดีโอ 3D Parallax เล่นเฉพาะตอนเปิดแอปครั้งแรกใน intro.rs เพื่อไม่ให้ลายตาระหว่างใช้งาน)
 #[component]
 fn PokeAppBg() -> impl IntoView {
     let st = use_app();
@@ -142,14 +142,13 @@ fn PokeAppBg() -> impl IntoView {
         let c = st.clock.get();
         crate::pack::poke_wallpaper_for(c.today, c.minute)
     });
-    let scene_key = Signal::derive(move || wp.get().2);
     view! {
         <Show when=move || st.pack.get().is_pokemon()>
             <div class=move || {
                 let (_, slot, key, _) = wp.get();
                 format!("poke-app-bg scene-{key} slot-{slot}")
             } aria-hidden="true">
-                <crate::pack::PokeSceneVideo class="poke-app-bg-img" scene_key=scene_key/>
+                <img class="poke-app-bg-img" src=move || wp.get().0 alt="" decoding="async"/>
                 <div class="poke-app-bg-scrim"></div>
             </div>
         </Show>
