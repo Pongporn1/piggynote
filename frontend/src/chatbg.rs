@@ -160,7 +160,19 @@ pub fn ChatBg(#[prop(into)] kind: Signal<&'static str>, #[prop(optional)] mini: 
     view! {
         {move || {
             let k = kind.get();
-            view! { <div class=format!("chat-bg bg-{k}{}", if mini { " mini" } else { "" }) aria-hidden="true" inner_html=scene(k)></div> }
+            if !mini && crate::pack::scene_video_for_key(k).is_some() {
+                let sk = Signal::derive(move || kind.get());
+                view! {
+                    <div class=format!("chat-bg bg-{k}") aria-hidden="true">
+                        <crate::pack::PokeSceneVideo class="chat-bg-vid" scene_key=sk/>
+                        <div class="chat-bg-ov" inner_html=scene(k)></div>
+                    </div>
+                }
+                .into_any()
+            } else {
+                view! { <div class=format!("chat-bg bg-{k}{}", if mini { " mini" } else { "" }) aria-hidden="true" inner_html=scene(k)></div> }
+                    .into_any()
+            }
         }}
     }
 }

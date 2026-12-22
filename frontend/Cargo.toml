@@ -13,7 +13,7 @@ wasm-bindgen-futures = "0.4"
 futures-util = { version = "0.3", default-features = false }
 js-sys = "0.3"
 rqrr = { version = "0.11", default-features = false }
-web-sys = { version = "0.3", features = ["Window", "Location", "History", "Document", "Element", "HtmlElement", "HtmlAnchorElement", "Navigator", "Clipboard", "DomTokenList", "MediaQueryList", "File", "FileList", "Blob", "Url", "HtmlInputElement", "HtmlImageElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "EventTarget", "Event", "HtmlSelectElement", "ScrollToOptions", "ScrollBehavior", "TouchEvent", "TouchList", "Touch", "AbortController", "AbortSignal"] }
+web-sys = { version = "0.3", features = ["Window", "Location", "History", "Document", "Element", "HtmlElement", "HtmlAnchorElement", "Navigator", "Clipboard", "DomTokenList", "MediaQueryList", "File", "FileList", "Blob", "Url", "HtmlInputElement", "HtmlImageElement", "HtmlVideoElement", "HtmlMediaElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "EventTarget", "Event", "HtmlSelectElement", "ScrollToOptions", "ScrollBehavior", "TouchEvent", "TouchList", "Touch", "AbortController", "AbortSignal"] }
 console_error_panic_hook = "0.1"
 serde = { workspace = true }
 serde_json = { workspace = true }

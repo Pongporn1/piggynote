@@ -15,6 +15,9 @@ pub const POKE_ANIM_KEY: &str = "piggynote.poke_anim_mode";
 pub const SCENE_TOTODILE: &str = "/themes/pokemon/scene-totodile.webp";
 pub const SCENE_SNORLAX: &str = "/themes/pokemon/scene-snorlax.webp";
 pub const SCENE_PSYDUCK: &str = "/themes/pokemon/scene-psyduck.webp";
+pub const SCENE_TOTODILE_VIDEO: &str = "/themes/pokemon/scene-totodile.mp4";
+pub const SCENE_SNORLAX_VIDEO: &str = "/themes/pokemon/scene-snorlax.mp4";
+pub const SCENE_PSYDUCK_VIDEO: &str = "/themes/pokemon/scene-psyduck.mp4";
 
 /// สไตล์ตัวละครโปเกม่อน 3 แบบทั้งแอป (ใช้เหมือนกันทุกหน้า ทุกขนาด)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -520,6 +523,149 @@ pub fn poke_wallpaper_for(today: chrono::NaiveDate, minute: u32) -> (usize, usiz
     (idx, slot, key, url)
 }
 
+/// พาธวิดีโอพื้นหลัง 3D Parallax 60fps (.mp4) ของแต่ละฉาก (รองรับทั้งคีย์แอปและคีย์แชต `poke-*`)
+pub fn scene_video_for_key(key: &str) -> Option<&'static str> {
+    match key {
+        "totodile" | "poke-totodile" => Some(SCENE_TOTODILE_VIDEO),
+        "snorlax" | "poke-snorlax" => Some(SCENE_SNORLAX_VIDEO),
+        "psyduck" | "poke-psyduck" => Some(SCENE_PSYDUCK_VIDEO),
+        _ => None,
+    }
+}
+
+/// พาธภาพนิ่ง (.webp) ใช้เป็น poster กันจอกะพริบและโหมดลดการเคลื่อนไหว
+pub fn scene_poster_for_key(key: &str) -> Option<&'static str> {
+    match key {
+        "totodile" | "poke-totodile" => Some(SCENE_TOTODILE),
+        "snorlax" | "poke-snorlax" => Some(SCENE_SNORLAX),
+        "psyduck" | "poke-psyduck" => Some(SCENE_PSYDUCK),
+        _ => None,
+    }
+}
+
+fn prefers_reduced_motion() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
+        .is_some_and(|m| m.matches())
+}
+
+fn safe_play_video(el: &web_sys::HtmlVideoElement) {
+    let _ = el.set_attribute("playsinline", "");
+    let _ = el.set_attribute("webkit-playsinline", "");
+    let _ = el.set_attribute("disablepictureinpicture", "");
+    let _ = el.set_attribute("disableremoteplayback", "");
+    el.set_default_muted(true);
+    el.set_muted(true);
+    el.set_loop(true);
+    el.set_autoplay(true);
+    if let Ok(promise) = el.play() {
+        leptos::task::spawn_local(async move {
+            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+        });
+    }
+}
+
+/// ตัวเล่นวิดีโอพื้นหลัง 3D Parallax ที่ปลอดภัยบน iPhone Safari / PWA:
+/// - ใช้ภาพ `.webp` เป็น `poster` โชว์ทันทีไม่กะพริบดำ + fallback อัตโนมัติเมื่อเปิด "ลดการเคลื่อนไหว"
+/// - ตั้ง `muted` + `defaultMuted` + `playsinline` + `webkit-playsinline` ครบตามเงื่อนไข autoplay บน iOS
+/// - หยุดวิดีโออัตโนมัติเมื่อสลับแอปไปเบื้องหลังเพื่อประหยัดแบต และเล่นต่อทันทีเมื่อกลับมา
+#[leptos::component]
+pub fn PokeSceneVideo(
+    class: &'static str,
+    #[prop(into)] scene_key: leptos::prelude::Signal<&'static str>,
+) -> impl leptos::IntoView {
+    use leptos::prelude::*;
+    use wasm_bindgen::prelude::Closure;
+    use wasm_bindgen::JsCast;
+
+    if prefers_reduced_motion() {
+        return view! {
+            <img
+                class=class
+                src=move || scene_poster_for_key(scene_key.get()).unwrap_or(SCENE_TOTODILE)
+                alt=""
+                decoding="async"
+            />
+        }
+        .into_any();
+    }
+
+    let vid = NodeRef::<leptos::html::Video>::new();
+    let prev_src = StoredValue::new(Option::<&'static str>::None);
+
+    Effect::new(move |_| {
+        let k = scene_key.get();
+        let v_url = scene_video_for_key(k).unwrap_or(SCENE_TOTODILE_VIDEO);
+        if let Some(el) = vid.get() {
+            let changed = prev_src.get_value().is_some_and(|p| p != v_url);
+            prev_src.set_value(Some(v_url));
+            if changed {
+                el.load();
+            }
+            safe_play_video(&el);
+        }
+    });
+
+    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+        let vis_cb = Closure::<dyn Fn()>::new({
+            let doc = doc.clone();
+            move || {
+                if let Some(el) = vid.try_get_untracked().flatten() {
+                    if doc.hidden() {
+                        let _ = el.pause();
+                    } else {
+                        safe_play_video(&el);
+                    }
+                }
+            }
+        });
+        let tap_cb = Closure::<dyn Fn()>::new({
+            let doc = doc.clone();
+            move || {
+                if !doc.hidden() {
+                    if let Some(el) = vid.try_get_untracked().flatten() {
+                        if el.paused() {
+                            safe_play_video(&el);
+                        }
+                    }
+                }
+            }
+        });
+        let target: &web_sys::EventTarget = doc.as_ref();
+        let _ = target.add_event_listener_with_callback("visibilitychange", vis_cb.as_ref().unchecked_ref());
+        let _ = target.add_event_listener_with_callback("touchstart", tap_cb.as_ref().unchecked_ref());
+        let vis_store = StoredValue::new_local(vis_cb);
+        let tap_store = StoredValue::new_local(tap_cb);
+        on_cleanup(move || {
+            let t: &web_sys::EventTarget = doc.as_ref();
+            vis_store.try_with_value(|cb| {
+                let _ = t.remove_event_listener_with_callback("visibilitychange", cb.as_ref().unchecked_ref());
+            });
+            tap_store.try_with_value(|cb| {
+                let _ = t.remove_event_listener_with_callback("touchstart", cb.as_ref().unchecked_ref());
+            });
+        });
+    }
+
+    view! {
+        <video
+            node_ref=vid
+            class=class
+            src=move || scene_video_for_key(scene_key.get()).unwrap_or(SCENE_TOTODILE_VIDEO)
+            poster=move || scene_poster_for_key(scene_key.get()).unwrap_or(SCENE_TOTODILE)
+            autoplay=true
+            r#loop=true
+            muted=true
+            prop:muted=true
+            playsinline=true
+            preload="auto"
+            aria-hidden="true"
+            tabindex="-1"
+        ></video>
+    }
+    .into_any()
+}
+
 /// เลือกฉากหลังสีเทียน 3 ฉากตามสภาพเงิน + ช่วงเวลาของวัน
 /// - ฝนตก/การเงินตึง (`rain`) → โกดักกลางพายุดาวตก
 /// - มีเมฆ/เย็น/กลางคืน (`cloudy`, `dusk`, `night`) → คาบิกอนกลางทุ่งดอกไม้หิ่งห้อย
@@ -884,9 +1030,17 @@ mod tests {
     #[test]
     fn wallpaper_rotates_all_3_scenes_daily_and_assets_exist() {
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("public");
-        for (_, url, ..) in WALLPAPER_SCENES {
+        for (key, url, ..) in WALLPAPER_SCENES {
             let full = base.join(url.trim_start_matches('/'));
             assert!(std::fs::metadata(&full).map(|m| m.len() > 10_000).unwrap_or(false), "missing wallpaper {url}");
+            let v_url = scene_video_for_key(key).expect("missing scene video mapping");
+            assert_eq!(scene_video_for_key(&format!("poke-{key}")), Some(v_url));
+            assert_eq!(scene_poster_for_key(&format!("poke-{key}")), Some(url));
+            let v_full = base.join(v_url.trim_start_matches('/'));
+            assert!(
+                std::fs::metadata(&v_full).map(|m| m.len() > 100_000).unwrap_or(false),
+                "missing video wallpaper {v_url}"
+            );
         }
         let d0 = chrono::NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
         let mut distinct_orders = std::collections::HashSet::new();

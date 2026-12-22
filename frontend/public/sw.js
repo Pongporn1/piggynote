@@ -2,7 +2,7 @@
 // 1) เก็บไฟล์ของแอปไว้ในเครื่อง → เปิดแอปได้แม้ไม่มีเน็ต
 // 2) รับแจ้งเตือน (push) แล้วแสดงบนจอ + กดแล้วเปิดแอปไปหน้าที่ถูกต้อง
 
-const CACHE = "piggynote-v5";
+const CACHE = "piggynote-v6";
 
 self.addEventListener("install", (e) => {
   self.skipWaiting();
@@ -24,6 +24,8 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(req.url);
   // ข้อมูลเงิน (/api) ต้องสดเสมอ ไม่แคช
   if (url.origin === location.origin && url.pathname.startsWith("/api/")) return;
+  // วิดีโอพื้นหลัง (.mp4) และคำขอ Range (iOS Safari ใช้ 206 Partial Content ซึ่ง Cache API เก็บไม่ได้) → ให้เบราว์เซอร์โหลดตรงจาก CDN
+  if (req.headers.has("range") || url.pathname.endsWith(".mp4")) return;
 
   // หน้าเว็บหลัก: เอาของใหม่จากเน็ตก่อน ถ้าไม่มีเน็ตค่อยใช้ของที่เก็บไว้
   // (เก็บสำเนาเฉพาะหน้าแอป "/" — หน้าอื่นเช่น privacy.html ไม่ต้องเก็บ ไม่งั้นจะไปทับหน้าแอป)

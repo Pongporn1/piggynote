@@ -4760,7 +4760,7 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   border-bottom: 2.5px solid #ef5350;
 }
 
-/* ---------- 6) พื้นหลังแชตพิเศษธีม Pokémon 3 ฉาก (chatbg.rs) ---------- */
+/* ---------- 6) พื้นหลังแชตพิเศษธีม Pokémon 3 ฉาก 3D Parallax (chatbg.rs) ---------- */
 .chat-bg.bg-poke-totodile,
 .chat-bg.bg-poke-snorlax,
 .chat-bg.bg-poke-psyduck {
@@ -4771,12 +4771,33 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
 .chat-bg.bg-poke-totodile { background-image: url("/themes/pokemon/scene-totodile.webp"); }
 .chat-bg.bg-poke-snorlax { background-image: url("/themes/pokemon/scene-snorlax.webp"); }
 .chat-bg.bg-poke-psyduck { background-image: url("/themes/pokemon/scene-psyduck.webp"); }
+.chat-bg-vid {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 68%;
+  display: block;
+  pointer-events: none;
+  z-index: 0;
+}
+.chat-bg.bg-poke-totodile .chat-bg-vid { object-position: center 74%; }
+.chat-bg.bg-poke-snorlax .chat-bg-vid { object-position: center 58%; }
+.chat-bg.bg-poke-psyduck .chat-bg-vid { object-position: center 72%; }
+.chat-bg-ov {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
 .chat-bg.bg-poke-totodile::after,
 .chat-bg.bg-poke-snorlax::after,
 .chat-bg.bg-poke-psyduck::after {
   content: "";
   position: absolute;
   inset: 0;
+  z-index: 1;
   background: linear-gradient(180deg, rgba(255, 252, 242, .42) 0%, rgba(255, 252, 242, .22) 55%, rgba(255, 252, 242, .46) 100%);
 }
 .chat-bg.mini.bg-poke-totodile::after,

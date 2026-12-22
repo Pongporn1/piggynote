@@ -393,39 +393,50 @@ pub fn ShopPage() -> impl IntoView {
             </button>
 
             <Show when=move || show_details.get()>
-            // พรีวิวพื้นหลังแอป 3 ฉาก (สุ่มสลับ 3 เวลาต่อวัน: เช้า / บ่าย / ค่ำ)
+            // พรีวิวพื้นหลังแอป 3 ฉาก 3D Parallax เคลื่อนไหว (สุ่มสลับ 3 เวลาต่อวัน: เช้า / บ่าย / ค่ำ)
             <div class="shop-showcase">
                 {move || {
-                    let idx = preview_scene.get().min(scenes.len() - 1);
-                    let l = st.lang.get();
-                    let clk = st.clock.get();
-                    let (order, cur_slot) = pack::poke_wallpaper_schedule(clk.today, clk.minute);
-                    let active_idx = order[cur_slot];
-                    let assigned_slot = order.iter().position(|&x| x == idx).unwrap_or(0);
-                    let (scene_key, src, emoji, th, en) = scenes[idx];
-                    let is_now = idx == active_idx;
-                    let desc = if is_now {
-                        match l {
-                            Lang::Th => format!("✨ กำลังเป็นพื้นหลังแอปตอนนี้ · รอบ{}", crate::pokedex::slot_label(cur_slot, l)),
-                            Lang::En => format!("✨ Active app wallpaper now · {}", crate::pokedex::slot_label(cur_slot, l)),
-                        }
-                    } else {
-                        match l {
-                            Lang::Th => format!("คิวพื้นหลังวันนี้: รอบ{} (สุ่มเรียงใหม่ทุกวัน 3 เวลา)", crate::pokedex::slot_label(assigned_slot, l)),
-                            Lang::En => format!("Scheduled today: {} (shuffled 3× daily)", crate::pokedex::slot_label(assigned_slot, l)),
-                        }
-                    };
+                    let scene_sig = Signal::derive(move || {
+                        let idx = preview_scene.get().min(scenes.len() - 1);
+                        scenes[idx].0
+                    });
                     view! {
-                        <div class=format!("shop-stage scene-{scene_key}")>
-                            <img class="shop-stage-img" src=src alt="" decoding="async"/>
+                        <div class=move || {
+                            let idx = preview_scene.get().min(scenes.len() - 1);
+                            format!("shop-stage scene-{}", scenes[idx].0)
+                        }>
+                            <pack::PokeSceneVideo class="shop-stage-img" scene_key=scene_sig/>
                             <div class="shop-stage-scrim"></div>
-                            {is_now.then(|| view! {
-                                <span class="shop-live-badge">{tr(l, "● ใช้อยู่ตอนนี้", "● Active now")}</span>
-                            })}
-                            <div class="shop-stage-cap">
-                                <b>{format!("{emoji} {}", tr(l, th, en))}</b>
-                                <small>{desc}</small>
-                            </div>
+                            {move || {
+                                let idx = preview_scene.get().min(scenes.len() - 1);
+                                let l = st.lang.get();
+                                let clk = st.clock.get();
+                                let (order, cur_slot) = pack::poke_wallpaper_schedule(clk.today, clk.minute);
+                                let active_idx = order[cur_slot];
+                                let assigned_slot = order.iter().position(|&x| x == idx).unwrap_or(0);
+                                let (_, _, emoji, th, en) = scenes[idx];
+                                let is_now = idx == active_idx;
+                                let desc = if is_now {
+                                    match l {
+                                        Lang::Th => format!("✨ กำลังเป็นพื้นหลังแอปตอนนี้ · รอบ{}", crate::pokedex::slot_label(cur_slot, l)),
+                                        Lang::En => format!("✨ Active app wallpaper now · {}", crate::pokedex::slot_label(cur_slot, l)),
+                                    }
+                                } else {
+                                    match l {
+                                        Lang::Th => format!("คิวพื้นหลังวันนี้: รอบ{} (สุ่มเรียงใหม่ทุกวัน 3 เวลา)", crate::pokedex::slot_label(assigned_slot, l)),
+                                        Lang::En => format!("Scheduled today: {} (shuffled 3× daily)", crate::pokedex::slot_label(assigned_slot, l)),
+                                    }
+                                };
+                                view! {
+                                    {is_now.then(|| view! {
+                                        <span class="shop-live-badge">{tr(l, "● ใช้อยู่ตอนนี้", "● Active now")}</span>
+                                    })}
+                                    <div class="shop-stage-cap">
+                                        <b>{format!("{emoji} {}", tr(l, th, en))}</b>
+                                        <small>{desc}</small>
+                                    </div>
+                                }
+                            }}
                         </div>
                     }
                 }}
