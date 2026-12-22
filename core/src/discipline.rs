@@ -391,6 +391,19 @@ pub enum AutonomyTier {
     AutoSafe,
 }
 
+/// ระดับความมีชีวิตชีวาของทีม AI เบื้องหลัง (Living AI)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LivingLevel {
+    /// เงียบ — แสดงเฉพาะเรื่องสำคัญ (บิล/นัดคืน/เงินขาดมือ) ไม่ทักอัตโนมัติ
+    Quiet,
+    /// พอดี (ค่าเริ่มต้น) — ทักเช้า/ค่ำ + ทักทันทีหลังจดเมื่อมีจังหวะสำคัญ + เรียนรู้ความจำอัตโนมัติ
+    #[default]
+    Balanced,
+    /// เพื่อนซี้ — ทักเช้า/บ่าย/ค่ำ + ขัดเกลาคำพูดด้วย AI ให้มีชีวิตชีวา + แจ้งเตือนทันทีหลังจดรายการสำคัญ
+    Bestie,
+}
+
 fn default_auto_max_baht() -> f64 {
     DEFAULT_AUTO_MAX_BAHT
 }
@@ -408,11 +421,19 @@ pub struct AgentPrefs {
     /// แสดงการ์ดเตือนเชิงรุก (Cash-Cliff / Payday Autopilot / Watchdog) บนหน้าแรก
     #[serde(default = "default_true")]
     pub proactive: bool,
+    /// ความมีชีวิตชีวาของทีม AI เบื้องหลัง (Quiet / Balanced / Bestie)
+    #[serde(default)]
+    pub living: LivingLevel,
 }
 
 impl Default for AgentPrefs {
     fn default() -> Self {
-        Self { tier: AutonomyTier::ConfirmAll, auto_max_baht: DEFAULT_AUTO_MAX_BAHT, proactive: true }
+        Self {
+            tier: AutonomyTier::ConfirmAll,
+            auto_max_baht: DEFAULT_AUTO_MAX_BAHT,
+            proactive: true,
+            living: LivingLevel::Balanced,
+        }
     }
 }
 
@@ -421,6 +442,7 @@ impl AgentPrefs {
         self.tier == AutonomyTier::ConfirmAll
             && (self.auto_max_baht - DEFAULT_AUTO_MAX_BAHT).abs() < 1e-9
             && self.proactive
+            && self.living == LivingLevel::Balanced
     }
 }
 
@@ -1032,6 +1054,7 @@ mod tests {
         assert_eq!(legacy.agent.tier, AutonomyTier::ConfirmAll);
         assert_eq!(legacy.agent.auto_max_baht, DEFAULT_AUTO_MAX_BAHT);
         assert!(legacy.agent.proactive);
+        assert_eq!(legacy.agent.living, LivingLevel::Balanced);
         assert!(validate(&legacy).is_ok());
 
         let mut ok = Discipline::default();
@@ -1041,11 +1064,17 @@ mod tests {
             kind: MemoryKind::Constraint,
             created: Some(d("2026-11-15")),
         });
-        ok.agent = AgentPrefs { tier: AutonomyTier::AutoSafe, auto_max_baht: 250.0, proactive: true };
+        ok.agent = AgentPrefs {
+            tier: AutonomyTier::AutoSafe,
+            auto_max_baht: 250.0,
+            proactive: true,
+            living: LivingLevel::Bestie,
+        };
         assert!(validate(&ok).is_ok());
         let rt: Discipline = serde_json::from_str(&serde_json::to_string(&ok).unwrap()).unwrap();
         assert_eq!(rt.memories.len(), 1);
         assert_eq!(rt.agent.tier, AutonomyTier::AutoSafe);
+        assert_eq!(rt.agent.living, LivingLevel::Bestie);
 
         // Bounds checks
         let bad_cap = Discipline { agent: AgentPrefs { auto_max_baht: 9999.0, ..Default::default() }, ..Default::default() };

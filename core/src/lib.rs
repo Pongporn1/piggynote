@@ -15,6 +15,7 @@ pub mod agent;
 pub mod agent_sim;
 pub mod alerts;
 pub mod guess;
+pub mod living;
 pub mod lookup;
 pub mod model;
 pub mod payday;

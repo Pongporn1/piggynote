@@ -25,6 +25,9 @@ const QUEUE_KEY: &str = "piggynote.queue";
 const PAYEE_QUEUE_KEY: &str = "piggynote.payee_queue";
 const BRAIN_KEY: &str = "piggynote.brain";
 const AVATAR_KEY: &str = "piggynote.avatar";
+/// ฟีด Living AI ในเครื่อง (แสดงทันทีตอนเปิดแอป + ใช้ตอนออฟไลน์)
+const FEED_KEY: &str = "piggynote.feed";
+const FEED_PULSE_SLOT_KEY: &str = "piggynote.feed_slot";
 /// สัปดาห์ที่ขอให้เซิร์ฟเวอร์สรุปล่าสุด + เวลาที่ขอ (กันขอซ้ำทุกครั้งที่เปิดแอปตอน AI ล่ม)
 const BRAIN_ASKED_KEY: &str = "piggynote.brain_asked";
 /// PKCE verifier ชั่วคราวสำหรับรอบล็อกอินปัจจุบัน (เก็บใน sessionStorage, ใช้ครั้งเดียวแล้วลบ, หมดอายุใน 10 นาที)
@@ -108,6 +111,7 @@ fn timeout_for_path(path: &str) -> i32 {
         || path.starts_with("/api/receipts/")
         || path.starts_with("/api/ai/")
         || path.starts_with("/api/brain/refresh")
+        || path.starts_with("/api/agent/pulse")
     {
         45_000
     } else {
@@ -120,7 +124,7 @@ fn set_critical_storage<T: Serialize + ?Sized>(key: &str, value: &T) {
     if LocalStorage::set(key, value).is_ok() {
         return;
     }
-    for expendable in [BRAIN_KEY, AVATAR_KEY, "piggynote.lines", "piggynote.stories", BRAIN_ASKED_KEY] {
+    for expendable in [BRAIN_KEY, AVATAR_KEY, FEED_KEY, FEED_PULSE_SLOT_KEY, "piggynote.lines", "piggynote.stories", BRAIN_ASKED_KEY] {
         LocalStorage::delete(expendable);
     }
     let _ = LocalStorage::set(key, value);
@@ -404,6 +408,8 @@ pub async fn logout(st: AppState) {
     st.session.set(None);
     st.avatar.set(None);
     st.weeks.set(Vec::new());
+    st.feed.set(Vec::new());
+    st.ask_prefill.set(None);
     st.pending.set(0);
     st.profile.set(None);
     st.txs.set(Vec::new());
@@ -733,6 +739,7 @@ pub async fn add_tx_with_slip(st: AppState, tx: &NewTx, slip: Option<SlipMeta>) 
         match result {
             Ok(t) => {
                 stage_payee(slip_payee.as_deref(), slip_account.as_deref(), &t.id);
+                record_local_tx_reaction(st, &t);
                 return Ok((t, false));
             }
             Err(e) if e != "offline" => return Err(e),
@@ -754,6 +761,7 @@ pub async fn add_tx_with_slip(st: AppState, tx: &NewTx, slip: Option<SlipMeta>) 
     save_queue(&q);
     st.pending.set(q.len());
     st.offline.set(true);
+    record_local_tx_reaction(st, &local);
     Ok((local, true))
 }
 
@@ -1234,6 +1242,8 @@ async fn reload_inner(st: AppState) {
             leptos::task::spawn_local(sync_brain(st));
             // คำพูดประจำวันของทีม (AI วันละครั้ง)
             leptos::task::spawn_local(crate::lines::refresh(st));
+            // ฟีด Living AI เบื้องหลัง (ทักเช้า/บ่าย/ค่ำ + รับบันทึกใหม่จากเซิร์ฟเวอร์)
+            leptos::task::spawn_local(sync_living_pulse(st));
             leptos::task::spawn_local(sync_avatar(st));
             let lang = st.lang.get_untracked();
             if added > 0 {
@@ -1433,6 +1443,214 @@ pub async fn sync_pending_pack(st: AppState, want: crate::pack::ThemePack) {
     }
 }
 
+// ───────────────────────── Living AI Feed & Pulse ─────────────────────────
+
+#[derive(Deserialize)]
+struct PulseResponse {
+    #[serde(default)]
+    items: Vec<piggy_core::living::FeedItem>,
+}
+
+thread_local! {
+    static LIVING_SYNCING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LIVING_LAST_FETCH: std::cell::Cell<Option<(u64, f64)>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn load_feed() -> Vec<piggy_core::living::FeedItem> {
+    LocalStorage::get(FEED_KEY).unwrap_or_default()
+}
+
+pub fn save_feed(items: &[piggy_core::living::FeedItem]) {
+    let trimmed: Vec<_> = items.iter().take(12).cloned().collect();
+    if trimmed.is_empty() {
+        LocalStorage::delete(FEED_KEY);
+    } else {
+        let _ = LocalStorage::set(FEED_KEY, &trimmed);
+    }
+}
+
+fn merge_feed_items(
+    mut server: Vec<piggy_core::living::FeedItem>,
+    local: Vec<piggy_core::living::FeedItem>,
+) -> Vec<piggy_core::living::FeedItem> {
+    // ถ้า local เคยทำเครื่องหมาย read ไว้ (กรณีช่วงก่อนรัน SQL 010) ให้คงสถานะอ่านแล้วไว้ด้วย
+    for s in &mut server {
+        if !s.read {
+            if let Some(dk) = s.dedup_key.as_deref() {
+                if local
+                    .iter()
+                    .any(|l| l.read && l.dedup_key.as_deref() == Some(dk))
+                {
+                    s.read = true;
+                }
+            }
+        }
+    }
+    let mut seen_dedup: std::collections::HashSet<String> = server
+        .iter()
+        .filter_map(|i| i.dedup_key.clone())
+        .collect();
+    let mut seen_id: std::collections::HashSet<String> =
+        server.iter().map(|i| i.id.clone()).collect();
+    for item in local {
+        let dup_key = item
+            .dedup_key
+            .as_ref()
+            .is_some_and(|k| seen_dedup.contains(k));
+        if dup_key || seen_id.contains(&item.id) {
+            continue;
+        }
+        if let Some(ref k) = item.dedup_key {
+            seen_dedup.insert(k.clone());
+        }
+        seen_id.insert(item.id.clone());
+        server.push(item);
+    }
+    server.truncate(12);
+    server
+}
+
+/// ทักทายทันทีบนเครื่องเมื่อผู้ใช้เพิ่งจดรายการสำคัญ (<1ms, 0 tokens, ใช้ได้แม้ตอนออฟไลน์)
+pub fn record_local_tx_reaction(st: AppState, saved_tx: &Tx) {
+    let Some(profile) = st.profile.get_untracked() else { return };
+    if profile.discipline.agent.living == piggy_core::discipline::LivingLevel::Quiet {
+        return;
+    }
+    let today = st.clock.get_untracked().today;
+    let th = st.lang.get_untracked() == crate::i18n::Lang::Th;
+    let pokemon = st.pack.get_untracked().is_pokemon();
+    let recs = st.recurring.get_untracked();
+    let loans = st.loans.get_untracked();
+    let maybe = st.txs.with_untracked(|txs| {
+        piggy_core::living::detect_tx_reaction(&profile, txs, saved_tx, &recs, &loans, today, th, pokemon)
+    });
+    let Some(mut item) = maybe else { return };
+    item.created_at = js_sys::Date::new_0().to_iso_string().as_string();
+    st.feed.update(|list| {
+        if let Some(dk) = item.dedup_key.as_deref() {
+            if list.iter().any(|x| x.dedup_key.as_deref() == Some(dk)) {
+                return;
+            }
+        }
+        list.insert(0, item.clone());
+        list.truncate(12);
+        save_feed(list);
+    });
+}
+
+/// ซิงค์ฟีด Living AI เบื้องหลัง: ปลุก /api/agent/pulse ช่วงเวลาละ 1 ครั้ง (เช้า/บ่าย/ค่ำ)
+/// และทำงานได้ทันทีแม้ออฟไลน์หรือก่อนรัน SQL 010 ด้วย fallback บนเครื่อง
+pub async fn sync_living_pulse(st: AppState) {
+    if LIVING_SYNCING.with(|f| f.replace(true)) {
+        return;
+    }
+    let _guard = FlagGuard(&LIVING_SYNCING);
+    let gen = SESSION_GEN.with(std::cell::Cell::get);
+    let Some(profile) = st.profile.get_untracked() else { return };
+    let living = profile.discipline.agent.living;
+    if living == piggy_core::discipline::LivingLevel::Quiet {
+        return;
+    }
+
+    let clk = st.clock.get_untracked();
+    let hour = clk.minute / 60;
+    let slot = piggy_core::living::slot_for_hour(hour, living);
+    let want_slot = slot.map(|s| format!("{}:{s}", clk.today));
+    let last_slot: Option<String> = LocalStorage::get(FEED_PULSE_SLOT_KEY).ok();
+    let cur_feed = st.feed.get_untracked();
+    let need_pulse = want_slot
+        .as_ref()
+        .is_some_and(|ws| last_slot.as_deref() != Some(ws.as_str()) || cur_feed.is_empty());
+
+    if !need_pulse {
+        // ดึงรายการใหม่จาก cron / background tx watch ไม่เกินนาทีละครั้ง (0 tokens)
+        let now = now_ms();
+        let recent = LIVING_LAST_FETCH
+            .with(std::cell::Cell::get)
+            .is_some_and(|(g, at)| g == gen && now - at < 60_000.0);
+        if recent {
+            return;
+        }
+        LIVING_LAST_FETCH.with(|c| c.set(Some((gen, now))));
+        if let Ok(items) = call::<Vec<piggy_core::living::FeedItem>>(st, M::Get, "/api/agent/feed", None).await {
+            if SESSION_GEN.with(std::cell::Cell::get) != gen || st.session.get_untracked().is_none() {
+                return;
+            }
+            if !items.is_empty() {
+                let merged = merge_feed_items(items, st.feed.get_untracked());
+                save_feed(&merged);
+                st.feed.set(merged);
+            }
+        }
+        return;
+    }
+
+    LIVING_LAST_FETCH.with(|c| c.set(Some((gen, now_ms()))));
+    match call::<PulseResponse>(st, M::Post, "/api/agent/pulse", Some("{}".into())).await {
+        Ok(resp) => {
+            if SESSION_GEN.with(std::cell::Cell::get) != gen || st.session.get_untracked().is_none() {
+                return;
+            }
+            if let Some(ws) = want_slot {
+                let _ = LocalStorage::set(FEED_PULSE_SLOT_KEY, &ws);
+            }
+            let merged = merge_feed_items(resp.items, st.feed.get_untracked());
+            save_feed(&merged);
+            st.feed.set(merged);
+        }
+        Err(_) => {
+            if SESSION_GEN.with(std::cell::Cell::get) != gen || st.session.get_untracked().is_none() {
+                return;
+            }
+            // ออฟไลน์หรือเซิร์ฟเวอร์ยังไม่พร้อม → สร้างการ์ดทักทายจากคณิตศาสตร์ในเครื่องแทน
+            let Some(slot_name) = slot else { return };
+            let dedup = format!("brief:{}:{slot_name}", clk.today);
+            if st
+                .feed
+                .with_untracked(|list| list.iter().any(|x| x.dedup_key.as_deref() == Some(dedup.as_str())))
+            {
+                return;
+            }
+            let th = st.lang.get_untracked() == crate::i18n::Lang::Th;
+            let pokemon = st.pack.get_untracked().is_pokemon();
+            let recs = st.recurring.get_untracked();
+            let loans = st.loans.get_untracked();
+            let mut item = st.txs.with_untracked(|txs| {
+                let ctx = piggy_core::living::build_pulse_context(&profile, txs, &recs, &loans, clk.today);
+                piggy_core::living::fallback_briefing(
+                    &ctx,
+                    slot_name,
+                    profile.nickname.as_deref().unwrap_or(""),
+                    th,
+                    pokemon,
+                )
+            });
+            item.created_at = js_sys::Date::new_0().to_iso_string().as_string();
+            st.feed.update(|list| {
+                list.insert(0, item);
+                list.truncate(12);
+                save_feed(list);
+            });
+        }
+    }
+}
+
+/// กด "✓ รับทราบ" หรือซ่อนการ์ดในฟีด Living AI (อัปเดตหน้าจอทันที แล้วซิงค์ขึ้นเซิร์ฟเวอร์เบื้องหลัง)
+pub async fn mark_feed_read(st: AppState, id: String, dismiss: bool) {
+    st.feed.update(|list| {
+        if dismiss {
+            list.retain(|x| x.id != id);
+        } else if let Some(it) = list.iter_mut().find(|x| x.id == id) {
+            it.read = true;
+        }
+        save_feed(list);
+    });
+    if piggy_core::is_uuid(&id) {
+        let body = serde_json::json!({ "id": id, "dismiss": dismiss }).to_string();
+        let _ = authed_raw(st, M::Post, "/api/agent/feed/read", Some(body), &[]).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1495,6 +1713,34 @@ mod tests {
     }
 
     #[test]
+    fn merge_feed_items_dedups_and_preserves_local_read_state() {
+        let mk = |id: &str, dk: &str, read: bool| piggy_core::living::FeedItem {
+            id: id.into(),
+            kind: "briefing".into(),
+            who: "pig".into(),
+            mood: "happy".into(),
+            title: "hi".into(),
+            body: "body".into(),
+            ask_prompt: None,
+            target_tab: None,
+            dedup_key: Some(dk.into()),
+            read,
+            created_at: None,
+        };
+        let merged = merge_feed_items(
+            vec![mk("srv-1", "brief:2026-12-22:morning", false)],
+            vec![
+                mk("local:1", "brief:2026-12-22:morning", true),
+                mk("local:2", "react:payday:2026-12-22:100000", false),
+            ],
+        );
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].id, "srv-1");
+        assert!(merged[0].read);
+        assert_eq!(merged[1].id, "local:2");
+    }
+
+    #[test]
     fn ui_pref_allowlist_protects_user_data_keys() {
         assert!(is_ui_pref_key("piggynote.theme"));
         assert!(is_ui_pref_key("piggynote.lang"));
@@ -1509,6 +1755,8 @@ mod tests {
             "piggynote.avatar",
             "piggynote.brain",
             "piggynote.brain_asked",
+            FEED_KEY,
+            FEED_PULSE_SLOT_KEY,
             "piggynote.chat.user-1",
             "piggynote.lines",
             "piggynote.fclog",

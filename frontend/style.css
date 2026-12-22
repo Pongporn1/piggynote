@@ -5865,6 +5865,125 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   }
 }
 
+/* ── Living AI Feed Card (หน้าแรก) ── */
+.living-wrap { display: flex; flex-direction: column; gap: 6px; }
+.living-card {
+  display: flex; flex-direction: column; gap: 8px;
+  border-left: 5px solid var(--border);
+  background: color-mix(in srgb, var(--blue) 14%, var(--card));
+}
+.living-card.mood-happy {
+  border-left-color: #2f9e66;
+  background: color-mix(in srgb, var(--mint) 18%, var(--card));
+}
+.living-card.mood-proud {
+  border-left-color: #d4941f;
+  background: color-mix(in srgb, var(--yellow) 18%, var(--card));
+}
+.living-card.mood-alert {
+  border-left-color: var(--alert-ink);
+  background: color-mix(in srgb, var(--pink) 18%, var(--card));
+}
+.living-card.mood-sleepy {
+  border-left-color: var(--ink-soft);
+  background: color-mix(in srgb, var(--lav) 18%, var(--card));
+}
+.living-head { display: flex; align-items: flex-start; gap: 9px; }
+.living-avatar { flex: 0 0 auto; }
+.living-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.living-status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.living-live {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: .74rem; font-weight: 700;
+  padding: 2px 8px; border-radius: 999px;
+  border: 1.5px solid var(--line);
+  background: var(--paper); color: var(--ink);
+}
+.living-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto;
+  background: #22c55e;
+  will-change: transform, opacity;
+  animation: living-pulse 2.2s ease-in-out infinite;
+}
+.living-card.mood-alert .living-dot { background: #ef4444; }
+@keyframes living-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.38); opacity: .55; }
+}
+.living-who { font-size: .76rem; }
+.living-title { font-size: .95rem; line-height: 1.3; }
+.living-close { flex: 0 0 auto; padding: 2px 6px; margin-left: auto; }
+.living-body { margin: 0; line-height: 1.45; color: var(--ink); }
+.living-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.living-chat-btn { background: var(--paper); }
+.living-ack { margin-left: auto; }
+.living-more-wrap {
+  border-top: 1.5px dashed var(--line);
+  padding-top: 6px; margin-top: 2px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.living-more-btn { align-self: flex-start; padding: 0; font-size: .78rem; }
+.living-idle {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 8px 12px; border-radius: 14px;
+  border: 1.5px solid var(--line);
+  background: var(--card); color: var(--ink-soft);
+  font-size: .82rem; font-weight: 600; text-align: left;
+  cursor: pointer;
+}
+.living-idle-txt { flex: 1 1 auto; min-width: 0; }
+.living-chev { flex: 0 0 auto; opacity: .7; }
+.living-diary {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px; border-radius: 12px;
+  border: 1.5px solid var(--line);
+  background: var(--paper);
+}
+.living-diary-row {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 6px 4px;
+  border-bottom: 1px dashed var(--line);
+}
+.living-diary-row:last-child { border-bottom: none; padding-bottom: 2px; }
+.living-diary-ic { flex: 0 0 auto; }
+.living-diary-txt { flex: 1 1 auto; min-width: 0; }
+.living-diary-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: .82rem; }
+.living-diary-txt p { margin: 2px 0 0; line-height: 1.35; }
+
+:root[data-theme="dark"] .living-card { background: #1e2d3b; }
+:root[data-theme="dark"] .living-card.mood-happy { background: #1d332a; border-left-color: #55d697; }
+:root[data-theme="dark"] .living-card.mood-proud { background: #332c1b; border-left-color: #f3c85c; }
+:root[data-theme="dark"] .living-card.mood-alert { background: #36202c; border-left-color: #e68aa0; }
+:root[data-theme="dark"] .living-card.mood-sleepy { background: #27243a; }
+:root[data-theme="dark"] .living-idle { background: var(--card); border-color: var(--line); color: var(--ink-soft); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .living-card { background: #1e2d3b; }
+  :root:not([data-theme="light"]) .living-card.mood-happy { background: #1d332a; border-left-color: #55d697; }
+  :root:not([data-theme="light"]) .living-card.mood-proud { background: #332c1b; border-left-color: #f3c85c; }
+  :root:not([data-theme="light"]) .living-card.mood-alert { background: #36202c; border-left-color: #e68aa0; }
+  :root:not([data-theme="light"]) .living-card.mood-sleepy { background: #27243a; }
+  :root:not([data-theme="light"]) .living-idle { background: var(--card); border-color: var(--line); color: var(--ink-soft); }
+}
+
+:root[data-pack="pokemon"] .living-card {
+  border-left-width: 5px;
+  border-left-color: var(--poke-blue, #3b4cca);
+}
+:root[data-pack="pokemon"] .living-card.mood-alert {
+  border-left-color: var(--poke-red, #e3350d);
+}
+:root[data-pack="pokemon"] .living-live {
+  background: #fff8d6; border-color: #d4a62a; color: #272642;
+}
+:root[data-pack="pokemon"][data-theme="dark"] .living-live {
+  background: #3a3119; border-color: #cbb674; color: #ffe59a;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-pack="pokemon"]:not([data-theme="light"]) .living-live {
+    background: #3a3119; border-color: #cbb674; color: #ffe59a;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .poke-loader-ball,
   .poke-loader-img,
@@ -5876,5 +5995,6 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   .poke-tapped .poke-buddy,
   .poke-tapped .shop-mon-pic,
   .poke-burst,
+  .living-dot,
   .drill-box { animation: none !important; }
 }

@@ -1562,6 +1562,14 @@ pub fn AskPiggy() -> impl IntoView {
     let input = RwSignal::new(String::new());
     let thread = NodeRef::<leptos::html::Div>::new();
 
+    // เติมข้อความตั้งต้นเมื่อผู้ใช้กด "💬 คุยต่อ" จากการ์ด Living AI หรือปุ่มบนแจ้งเตือน
+    Effect::new(move |_| {
+        if let Some(prefill) = st.ask_prefill.get() {
+            input.set(prefill);
+            st.ask_prefill.set(None);
+        }
+    });
+
     // มีข้อความใหม่ / มีคนกำลังพิมพ์ → เลื่อนลงล่างสุด (ยกเว้นกำลังเลื่อนขึ้นไปอ่านของเก่า แต่ถ้าเราเพิ่งส่งเองก็เลื่อนลง)
     let first_paint = StoredValue::new(true);
     Effect::new(move |_| {

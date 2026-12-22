@@ -1070,6 +1070,46 @@ fn AgentSettingsCard() -> impl IntoView {
                 {move || tr(st.lang.get(), "การ์ดเตือนเชิงรุกบนหน้าแรก (บิลใกล้ขาดมือ / วันเงินออก / รายการซ้ำ)", "Proactive Home cards (Cash-Cliff / Payday / Watchdog)")}
             </label>
 
+            // 1b) Living AI — ความมีชีวิตชีวาของทีม AI เบื้องหลัง
+            <label>{move || tr(st.lang.get(), "ความมีชีวิตชีวาของทีม AI เบื้องหลัง", "Background AI liveliness")}</label>
+            <div class="seg">
+                {[
+                    (discipline::LivingLevel::Quiet, "เงียบ", "Quiet"),
+                    (discipline::LivingLevel::Balanced, "พอดี (แนะนำ)", "Balanced"),
+                    (discipline::LivingLevel::Bestie, "เพื่อนซี้ ✨", "Bestie ✨"),
+                ].into_iter().map(|(lvl, th, en)| {
+                    view! {
+                        <button type="button"
+                            class:on=move || st.profile.with(|p| p.as_ref().map(|x| x.discipline.agent.living).unwrap_or_default()) == lvl
+                            on:click=move |_| {
+                                st.update_discipline(move |d| d.agent.living = lvl);
+                                if lvl != discipline::LivingLevel::Quiet {
+                                    spawn_local(api::sync_living_pulse(st));
+                                }
+                            }>
+                            {move || tr(st.lang.get(), th, en)}
+                        </button>
+                    }
+                }).collect_view()}
+            </div>
+            <p class="muted small">{move || {
+                let l = st.lang.get();
+                match st.profile.with(|p| p.as_ref().map(|x| x.discipline.agent.living).unwrap_or_default()) {
+                    discipline::LivingLevel::Quiet => tr(l,
+                        "เงียบ: ซ่อนการ์ดทักทายประจำวันและทักหลังจด เหลือไว้เฉพาะเตือนเรื่องด่วน (บิล/นัดคืน/เงินขาดมือ)",
+                        "Quiet: hides daily check-ins & reactions; keeps only urgent bill/loan/cash-cliff alerts"
+                    ),
+                    discipline::LivingLevel::Balanced => tr(l,
+                        "พอดี: ทักเช้า-ค่ำ + ทักทันทีหลังจดเมื่อมีจังหวะสำคัญ + เรียนรู้ความจำอัตโนมัติ (หยุดรบกวน 00:00–06:00)",
+                        "Balanced: morning & evening check-ins, instant reactions on key entries, weekly auto-memory (quiet 00:00–06:00)"
+                    ),
+                    discipline::LivingLevel::Bestie => tr(l,
+                        "เพื่อนซี้: ทักเช้า-บ่าย-ค่ำ + ขัดเกลาคำพูดด้วย AI ให้มีชีวิตชีวา + ส่งแจ้งเตือนทันทีเมื่อเกินงบหรือเงินก้อนใหญ่เข้า",
+                        "Bestie: morning/afternoon/evening check-ins, AI-polished voice, and instant push on budget crosses or paydays"
+                    ),
+                }
+            }}</p>
+
             // 2) Autonomy Tier (opt-in)
             <label>{move || tr(st.lang.get(), "ระดับความอัตโนมัติ", "Autonomy level")}</label>
             <div class="seg">

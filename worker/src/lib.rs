@@ -13,6 +13,7 @@ mod write;
 mod avatar;
 mod brain;
 mod cron;
+mod living;
 mod push;
 mod receipt;
 mod rum;
@@ -434,7 +435,7 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
                 return error(400, e);
             }
             let mut v = serde_json::to_value(&tx)?;
-            v["user_id"] = uid.into();
+            v["user_id"] = uid.clone().into();
             if let Some(skey) = idem_key {
                 v["source_key"] = skey.clone().into();
                 let (st, b) = s
@@ -451,6 +452,9 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
                 }
                 let row = first_row(&b)?;
                 if row != "null" {
+                    if let Ok(saved) = serde_json::from_str::<piggy_core::Tx>(&row) {
+                        living::queue_tx_watch(token.clone(), uid.clone(), saved);
+                    }
                     return json_response(201, row);
                 }
                 // ซ้ำกับคีย์เดิมที่บันทึกไปแล้ว → คืนรายการเดิม (idempotent) ไม่สร้างซ้ำ
@@ -478,7 +482,11 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             if !(200..300).contains(&st) {
                 return forward(st, b);
             }
-            json_response(201, first_row(&b)?)
+            let row = first_row(&b)?;
+            if let Ok(saved) = serde_json::from_str::<piggy_core::Tx>(&row) {
+                living::queue_tx_watch(token, uid, saved);
+            }
+            json_response(201, row)
         })
         // แก้ไขรายการ (จำนวนเงิน / หมวด / โน้ต / วันที่ / รับ-จ่าย) — RLS ให้แก้ได้แค่ของตัวเอง
         .patch_async("/api/transactions/:id", |mut req, ctx| async move {
@@ -720,6 +728,10 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
         // ───── สมองหมู: สรุปนิสัยการใช้เงินรายสัปดาห์ ─────
         .get_async("/api/brain", brain::list)
         .post_async("/api/brain/refresh", brain::refresh)
+        // ───── Living AI: ฟีดชีวิตชีวาและการปลุกทีมเบื้องหลัง ─────
+        .get_async("/api/agent/feed", living::list_feed)
+        .post_async("/api/agent/pulse", living::pulse)
+        .post_async("/api/agent/feed/read", living::mark_read)
         // ───── แจ้งเตือนบนมือถือ ─────
         // public key ของแอป (หน้าเว็บใช้ตอนลงทะเบียน) — ต้องล็อกอินและแคชใน isolate
         .get_async("/api/push/key", |req, ctx| async move {
@@ -812,9 +824,12 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             let uid = match user_id(&token) { Ok(u) => u, Err(r) => return r };
             let (rpc_st, rpc_b) = s.rest(Method::Post, "rpc/delete_my_data", &token, Some("{}".into()), None).await?;
             if rpc_st == 404 {
-                for table in ["transactions", "recurring_incomes", "loans", "push_subscriptions", "brain_weeks", "profiles"] {
+                for table in ["transactions", "recurring_incomes", "loans", "push_subscriptions", "brain_weeks", "agent_feed", "profiles"] {
                     // PostgREST บังคับให้ DELETE มีเงื่อนไขเสมอ
                     let (st, b) = s.rest(Method::Delete, &format!("{table}?user_id=eq.{uid}"), &token, None, None).await?;
+                    if st == 404 && table == "agent_feed" {
+                        continue;
+                    }
                     if !(200..300).contains(&st) {
                         return forward(st, b);
                     }
@@ -831,9 +846,10 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
         .or_else_any_method("/api/*path", |_, _| error(404, "not found"))
         .run(req, env)
         .await;
-    // บันทึกยอด AI ที่ใช้ไปในคำขอนี้แบบไม่บล็อกการส่งคำตอบกลับให้ผู้ใช้
-    if usage::has_pending() {
+    // รันงานเบื้องหลัง (Living AI tx watch + บันทึกยอด AI) แบบไม่บล็อกการส่งคำตอบกลับให้ผู้ใช้
+    if living::has_pending_watch() || usage::has_pending() {
         ctx.wait_until(async move {
+            living::flush_tx_watch(&usage_env).await;
             usage::flush(&usage_env).await;
         });
     }
@@ -842,7 +858,7 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
 
 /// ทำงานตาม [triggers] ใน wrangler.toml
 ///   "0 1 * * *" = 08:00 น. เวลาไทย → อีเมลเตือนนัดคืนเงิน + คัมภีร์ประจำสัปดาห์ (วันเสาร์)
-///   "0 * * * *" = ทุกชั่วโมง → แจ้งเตือนให้จด ตามเวลาที่แต่ละคนมักจด (cron::smart_push)
+///   "0 * * * *" = ทุกชั่วโมง → แจ้งเตือนให้จด ตามเวลาที่แต่ละคนมักจด (cron::smart_push) + เรียนรู้ความจำตี 2 (living::nightly_reflect_all)
 #[event(scheduled)]
 async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     crate::usage::init(&env);
@@ -856,6 +872,8 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         if let Err(e) = brain::weekly_all(&env).await {
             console_error!("brain weekly failed: {e}");
         }
+    } else if let Err(e) = living::nightly_reflect_all(&env).await {
+        console_error!("living nightly reflect failed: {e}");
     }
     usage::flush(&env).await;
 }

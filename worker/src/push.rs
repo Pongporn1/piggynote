@@ -329,8 +329,29 @@ pub struct CashCliffAlert {
     pub body: String,
 }
 
+/// แนบปุ่มกดลัดบนการแจ้งเตือน ("เปิดดู" และ "คุยต่อ") สำหรับ Service Worker
+pub fn with_actions(mut msg: serde_json::Value, ask_url: Option<&str>, th: bool) -> serde_json::Value {
+    if let Some(obj) = msg.as_object_mut() {
+        let mut actions = vec![serde_json::json!({
+            "action": "open",
+            "title": if th { "เปิดดู" } else { "Open" }
+        })];
+        if let Some(ask) = ask_url.filter(|s| s.starts_with('/')) {
+            obj.insert("ask_url".into(), serde_json::Value::String(ask.to_string()));
+            actions.push(serde_json::json!({
+                "action": "ask",
+                "title": if th { "💬 คุยต่อ" } else { "💬 Chat" }
+            }));
+        }
+        obj.insert("actions".into(), serde_json::Value::Array(actions));
+    }
+    msg
+}
+
 pub struct PushContext<'a> {
     pub th: bool,
+    pub pokemon: bool,
+    pub living: piggy_core::discipline::LivingLevel,
     pub name: &'a str,
     pub hour: u32,
     pub logged_today: bool,
@@ -349,60 +370,85 @@ pub struct PushContext<'a> {
 /// สร้างแจ้งเตือนแบบรู้สถานการณ์ (เตือนเงินขาดมือล่วงหน้า · ลุงเต่าบิลใกล้ถึง · คุณจิ้งจอกนัดคืน · น้องต่ายลืมจด · โค้ชชิบะ/น้องหมูสรุปวัน)
 pub fn compose_smart_push(ctx: &PushContext<'_>) -> Option<serde_json::Value> {
     let th = ctx.th;
+    let icon = if ctx.pokemon { "⚡" } else { "🐷" };
     // 0) เตือนเงินขาดมือล่วงหน้า (Cash-Cliff) จาก Proactive Engine — สำคัญสุดเพื่อให้ผู้ใช้ปรับงบก่อนบิลตัด
     if let Some(cc) = &ctx.cash_cliff {
-        return Some(serde_json::json!({
-            "title": format!("⚡ {} 🐷", cc.title),
-            "body": cc.body,
-            "url": "/?tab=home"
-        }));
+        let ask = if th {
+            "/?ask=%E0%B8%8A%E0%B9%88%E0%B8%A7%E0%B8%A2%E0%B8%A7%E0%B8%B2%E0%B8%87%E0%B9%81%E0%B8%9C%E0%B8%99%E0%B8%9B%E0%B8%A3%E0%B8%B1%E0%B8%9A%E0%B8%87%E0%B8%9A%E0%B8%81%E0%B9%88%E0%B8%AD%E0%B8%99%E0%B8%9A%E0%B8%B4%E0%B8%A5%E0%B8%95%E0%B8%B1%E0%B8%94%E0%B8%AB%E0%B8%99%E0%B9%88%E0%B8%AD%E0%B8%A2"
+        } else {
+            "/?ask=Help+me+adjust+my+budget+before+upcoming+bills"
+        };
+        return Some(with_actions(
+            serde_json::json!({
+                "title": format!("⚡ {} {icon}", cc.title),
+                "body": cc.body,
+                "url": "/?tab=home"
+            }),
+            Some(ask),
+            th,
+        ));
     }
     // 1) ลุงเต่าเตือนบิล/รายจ่ายที่วางไว้ (พรุ่งนี้ทั้งวัน หรือเช้าวันนี้ก่อนเที่ยง)
     if let Some(b) = ctx.upcoming_bill.as_ref().filter(|b| b.days_away == 1 || (b.days_away == 0 && ctx.hour <= 12)) {
         let amt = b.amount.round().max(0.0) as i64;
+        let em = if ctx.pokemon { "⚡" } else { "🐢" };
         let title = if th {
             if b.days_away == 0 {
-                format!("วันนี้มีบิล {} ฿{amt} 🐢", b.name)
+                format!("วันนี้มีบิล {} ฿{amt} {em}", b.name)
             } else {
-                format!("พรุ่งนี้มีบิล {} ฿{amt} 🐢", b.name)
+                format!("พรุ่งนี้มีบิล {} ฿{amt} {em}", b.name)
             }
         } else if b.days_away == 0 {
-            format!("Bill due today: {} ฿{amt} 🐢", b.name)
+            format!("Bill due today: {} ฿{amt} {em}", b.name)
         } else {
-            format!("Bill tomorrow: {} ฿{amt} 🐢", b.name)
+            format!("Bill tomorrow: {} ฿{amt} {em}", b.name)
         };
         let body = match ctx.daily_budget.filter(|d| d.is_finite() && *d > 0.0) {
             Some(bud) => {
                 let rem = (bud - ctx.spent_today).max(0.0).round() as i64;
                 if th {
-                    format!("ลุงเต่ากันยอดไว้แล้ว วันนี้เหลืองบใช้ได้ ฿{rem} นะ")
+                    if ctx.pokemon {
+                        format!("กันยอดบิลไว้แล้ว วันนี้เหลืองบใช้ได้ ฿{rem} นะ")
+                    } else {
+                        format!("ลุงเต่ากันยอดไว้แล้ว วันนี้เหลืองบใช้ได้ ฿{rem} นะ")
+                    }
                 } else {
-                    format!("Turtle already reserved it — ฿{rem} left in today's budget.")
+                    format!("Already reserved — ฿{rem} left in today's budget.")
                 }
             }
             None => {
                 if th {
-                    "ลุงเต่ากันยอดไว้ในคำทำนายแล้ว อย่าลืมเช็กยอดก่อนจ่ายนะ".to_string()
+                    "กันยอดไว้ในคำทำนายแล้ว อย่าลืมเช็กยอดก่อนจ่ายนะ".to_string()
                 } else {
-                    "Turtle already accounted for it — double-check before it comes due.".to_string()
+                    "Already accounted for — double-check before it comes due.".to_string()
                 }
             }
         };
-        return Some(serde_json::json!({ "title": title, "body": body, "url": "/?tab=recurring" }));
+        let ask = if th {
+            "/?ask=%E0%B8%9A%E0%B8%B4%E0%B8%A5%E0%B8%97%E0%B8%B5%E0%B9%88%E0%B9%83%E0%B8%81%E0%B8%A5%E0%B9%89%E0%B8%96%E0%B8%B6%E0%B8%87%E0%B9%80%E0%B8%87%E0%B8%B4%E0%B8%99%E0%B9%83%E0%B8%99%E0%B8%A1%E0%B8%B7%E0%B8%AD%E0%B8%9E%E0%B8%AD%E0%B8%AA%E0%B8%9A%E0%B8%B2%E0%B8%A2%E0%B9%84%E0%B8%AB%E0%B8%A1"
+        } else {
+            "/?ask=Will+my+balance+comfortably+cover+my+upcoming+bill"
+        };
+        return Some(with_actions(
+            serde_json::json!({ "title": title, "body": body, "url": "/?tab=recurring" }),
+            Some(ask),
+            th,
+        ));
     }
 
     // 2) คุณจิ้งจอกเตือนนัดคืนเงินวันนี้/พรุ่งนี้
     if let Some(l) = ctx.due_loan.as_ref().filter(|l| l.days_away == 0 || l.days_away == 1) {
         let amt = l.amount.round().max(0.0) as i64;
+        let em = if ctx.pokemon { "⚡" } else { "🦊" };
         let title = match (th, l.borrow, l.days_away == 0) {
-            (true, true, true) => format!("วันนี้ครบกำหนดคืน {} ฿{amt} 🦊", l.person),
-            (true, true, false) => format!("พรุ่งนี้ครบกำหนดคืน {} ฿{amt} 🦊", l.person),
-            (true, false, true) => format!("วันนี้ {} นัดคืนเงิน ฿{amt} 🦊", l.person),
-            (true, false, false) => format!("พรุ่งนี้ {} นัดคืนเงิน ฿{amt} 🦊", l.person),
-            (false, true, true) => format!("Today: pay back {} ฿{amt} 🦊", l.person),
-            (false, true, false) => format!("Tomorrow: pay back {} ฿{amt} 🦊", l.person),
-            (false, false, true) => format!("Today: {} owes ฿{amt} 🦊", l.person),
-            (false, false, false) => format!("Tomorrow: {} owes ฿{amt} 🦊", l.person),
+            (true, true, true) => format!("วันนี้ครบกำหนดคืน {} ฿{amt} {em}", l.person),
+            (true, true, false) => format!("พรุ่งนี้ครบกำหนดคืน {} ฿{amt} {em}", l.person),
+            (true, false, true) => format!("วันนี้ {} นัดคืนเงิน ฿{amt} {em}", l.person),
+            (true, false, false) => format!("พรุ่งนี้ {} นัดคืนเงิน ฿{amt} {em}", l.person),
+            (false, true, true) => format!("Today: pay back {} ฿{amt} {em}", l.person),
+            (false, true, false) => format!("Tomorrow: pay back {} ฿{amt} {em}", l.person),
+            (false, false, true) => format!("Today: {} owes ฿{amt} {em}", l.person),
+            (false, false, false) => format!("Tomorrow: {} owes ฿{amt} {em}", l.person),
         };
         let body = if th {
             if l.borrow {
@@ -415,7 +461,16 @@ pub fn compose_smart_push(ctx: &PushContext<'_>) -> Option<serde_json::Value> {
         } else {
             "Tap to record it when they pay you back.".to_string()
         };
-        return Some(serde_json::json!({ "title": title, "body": body, "url": "/?tab=loans" }));
+        return Some(with_actions(
+            serde_json::json!({ "title": title, "body": body, "url": "/?tab=loans" }),
+            None,
+            th,
+        ));
+    }
+
+    // โหมดเงียบ (Quiet): ส่งเฉพาะเรื่องด่วน (Cash-Cliff / บิล / หนี้) หรือเวลาที่ผู้ใช้ตั้งเองเท่านั้น
+    if ctx.living == piggy_core::discipline::LivingLevel::Quiet && !ctx.chosen_hour {
+        return None;
     }
 
     // 3) ยืนยันว่าวันนี้ไม่ได้ใช้เงิน → ไม่รบกวนเรื่องการจด
@@ -435,12 +490,17 @@ pub fn compose_smart_push(ctx: &PushContext<'_>) -> Option<serde_json::Value> {
                 }
             }
         }
-        return Some(v);
+        return Some(with_actions(v, None, th));
     }
 
     // 5) วันนี้ยังไม่ได้จดเลย (น้องหมู)
     if !ctx.logged_today {
         let mut v = reminder(th, ctx.name, ctx.missing);
+        if ctx.pokemon {
+            if let Some(t) = v.get("title").and_then(|s| s.as_str()).map(|s| s.replace('🐷', "⚡")) {
+                v["title"] = serde_json::Value::String(t);
+            }
+        }
         if ctx.missing.is_empty() {
             let bud_opt = ctx.daily_budget.filter(|d| d.is_finite() && *d > 0.0).map(|d| d.round() as i64);
             let body = match (th, ctx.streak_days >= 3, bud_opt) {
@@ -454,10 +514,15 @@ pub fn compose_smart_push(ctx: &PushContext<'_>) -> Option<serde_json::Value> {
             };
             v["body"] = serde_json::Value::String(body);
         }
-        return Some(v);
+        return Some(with_actions(v, None, th));
     }
 
     // 6) วันนี้จดครบแล้ว
+    let ask_wrap = if th {
+        "/?ask=%E0%B8%AA%E0%B8%A3%E0%B8%B8%E0%B8%9B%E0%B8%81%E0%B8%B2%E0%B8%A3%E0%B9%83%E0%B8%8A%E0%B9%89%E0%B9%80%E0%B8%87%E0%B8%B4%E0%B8%99%E0%B8%A7%E0%B8%B1%E0%B8%99%E0%B8%99%E0%B8%B5%E0%B9%89%E0%B9%83%E0%B8%AB%E0%B9%89%E0%B8%AB%E0%B8%99%E0%B9%88%E0%B8%AD%E0%B8%A2"
+    } else {
+        "/?ask=Summarize+my+spending+today"
+    };
     if let Some(bud) = ctx.daily_budget.filter(|d| d.is_finite() && *d > 0.0) {
         let spent = ctx.spent_today.max(0.0);
         if spent <= bud + 0.005 && (ctx.chosen_hour || ctx.streak_days >= 3) {
@@ -477,36 +542,48 @@ pub fn compose_smart_push(ctx: &PushContext<'_>) -> Option<serde_json::Value> {
             };
             let body = if th {
                 if saved > 0 {
-                    format!("วันนี้ใช้ไป ฿{s} / ฿{b} (เหลืองบ ฿{saved}) โค้ชชิบะปรบมือให้!")
+                    if ctx.pokemon {
+                        format!("วันนี้ใช้ไป ฿{s} / ฿{b} (เหลืองบ ฿{saved}) คู่หูปรบมือให้เลย! ⚡")
+                    } else {
+                        format!("วันนี้ใช้ไป ฿{s} / ฿{b} (เหลืองบ ฿{saved}) โค้ชชิบะปรบมือให้!")
+                    }
                 } else {
                     format!("วันนี้ใช้ไป ฿{s} พอดีงบ ฿{b} เป๊ะ เก่งมาก!")
                 }
             } else if saved > 0 {
-                format!("Spent ฿{s} / ฿{b} (฿{saved} saved today) — Coach Shiba approves!")
+                format!("Spent ฿{s} / ฿{b} (฿{saved} saved today) — great discipline!")
             } else {
                 format!("Spent ฿{s} right on your ฿{b} daily budget!")
             };
-            return Some(serde_json::json!({ "title": title, "body": body, "url": "/?tab=discipline" }));
+            return Some(with_actions(
+                serde_json::json!({ "title": title, "body": body, "url": "/?tab=discipline" }),
+                Some(ask_wrap),
+                th,
+            ));
         }
         if ctx.chosen_hour && spent > bud + 0.005 {
             let s = spent.round() as i64;
             let (title, body) = if th {
                 (
-                    format!("สรุปวันนี้ ({} รายการ) 🐷", ctx.entries_today),
+                    format!("สรุปวันนี้ ({} รายการ) {icon}", ctx.entries_today),
                     format!("วันนี้ใช้ไป ฿{s} เกินงบนิดหน่อย พรุ่งนี้ค่อยเริ่มงบใหม่กันนะ"),
                 )
             } else {
                 (
-                    format!("Today's wrap-up ({} entries) 🐷", ctx.entries_today),
+                    format!("Today's wrap-up ({} entries) {icon}", ctx.entries_today),
                     format!("Spent ฿{s} today — fresh budget starts tomorrow!"),
                 )
             };
-            return Some(serde_json::json!({ "title": title, "body": body, "url": "/?tab=home" }));
+            return Some(with_actions(
+                serde_json::json!({ "title": title, "body": body, "url": "/?tab=home" }),
+                Some(ask_wrap),
+                th,
+            ));
         }
     }
 
     if ctx.chosen_hour {
-        Some(summary(th, ctx.entries_today, ctx.spent_today))
+        Some(with_actions(summary(th, ctx.entries_today, ctx.spent_today), Some(ask_wrap), th))
     } else {
         None
     }
@@ -589,6 +666,8 @@ mod tests {
     fn base_ctx<'a>() -> PushContext<'a> {
         PushContext {
             th: true,
+            pokemon: false,
+            living: piggy_core::discipline::LivingLevel::Balanced,
             name: "บอล",
             hour: 20,
             logged_today: false,
@@ -607,7 +686,7 @@ mod tests {
 
     #[test]
     fn compose_smart_push_covers_all_contexts() {
-        // 0) เตือนเงินขาดมือล่วงหน้า (Cash-Cliff) สำคัญสุด
+        // 0) เตือนเงินขาดมือล่วงหน้า (Cash-Cliff) สำคัญสุด + มีปุ่ม คุยต่อ
         let mut ctx = base_ctx();
         ctx.cash_cliff = Some(CashCliffAlert {
             title: "ระวังเงินขาดมืออีก 3 วัน".into(),
@@ -616,6 +695,8 @@ mod tests {
         let v = compose_smart_push(&ctx).unwrap();
         assert!(v["title"].as_str().unwrap().contains("ขาดมือ"));
         assert_eq!(v["url"], "/?tab=home");
+        assert!(v["ask_url"].as_str().unwrap().starts_with("/?ask="));
+        assert_eq!(v["actions"].as_array().unwrap().len(), 2);
 
         // 1) บิลพรุ่งนี้ (ลุงเต่า) แม้กดไม่ใช้เงินก็ยังเตือนสำคัญ
         let mut ctx = base_ctx();
@@ -640,9 +721,17 @@ mod tests {
         ctx.no_spend_today = true;
         assert!(compose_smart_push(&ctx).is_none());
 
-        // 4) ยังไม่จด + สตรีค + งบวันนี้
-        let ctx = base_ctx();
+        // 3b) โหมดเงียบ (Quiet) เมื่อไม่ได้ตั้งชั่วโมงเอง → ข้ามการทักทั่วไป แต่ยังเตือนบิลได้
+        let mut ctx = base_ctx();
+        ctx.living = piggy_core::discipline::LivingLevel::Quiet;
+        ctx.chosen_hour = false;
+        assert!(compose_smart_push(&ctx).is_none());
+
+        // 4) ยังไม่จด + สตรีค + งบวันนี้ (รองรับธีม Pokémon)
+        let mut ctx = base_ctx();
+        ctx.pokemon = true;
         let v = compose_smart_push(&ctx).unwrap();
+        assert!(v["title"].as_str().unwrap().contains("⚡"));
         assert!(v["body"].as_str().unwrap().contains("4 วัน"));
         assert!(v["body"].as_str().unwrap().contains("300"));
 

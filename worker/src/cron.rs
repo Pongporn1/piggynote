@@ -397,8 +397,14 @@ pub async fn smart_push(env: &Env) -> Result<()> {
         }
     }
 
-    // ตัดสินใจทีละคน: ส่งอะไร (ไม่ส่ง = None)
+    // ตัดสินใจทีละคน: ส่งอะไร (ไม่ส่ง = None) + เขียนโน้ตเช้า/ค่ำลง agent_feed แบบ batch เดียว
     let mut message: HashMap<String, serde_json::Value> = HashMap::new();
+    let mut feed_briefings: Vec<(String, piggy_core::living::FeedItem)> = Vec::new();
+    let cron_brief_slot = match hour {
+        8 => Some("morning"),
+        21 => Some("evening"),
+        _ => None,
+    };
     let empty = vec![];
     let empty_recs = vec![];
     let empty_loans = vec![];
@@ -407,6 +413,38 @@ pub async fn smart_push(env: &Env) -> Result<()> {
         let user_recs = recs_by_user.get(uid).unwrap_or(&empty_recs);
         let user_loans = loans_by_user.get(uid).unwrap_or(&empty_loans);
         let p = profiles.get(uid);
+        let disc_parsed: Option<piggy_core::discipline::Discipline> =
+            p.and_then(|pr| serde_json::from_value(pr.discipline.clone()).ok());
+        let living = disc_parsed
+            .as_ref()
+            .map(|d| d.agent.living)
+            .unwrap_or_default();
+        let pokemon = disc_parsed
+            .as_ref()
+            .is_some_and(|d| d.active_theme_id() == piggy_core::discipline::THEME_POKEMON);
+        let th = p.and_then(|p| p.lang.as_deref()) != Some("en");
+        let name = p.and_then(|p| p.nickname.as_deref()).unwrap_or("");
+
+        // ตอน 08:00 / 21:00 เตรียมการ์ดทักทายประจำวันใน agent_feed ล่วงหน้า (1 batch POST, 0 tokens)
+        if let (Some(slot), Some(pr)) = (cron_brief_slot, p) {
+            if living != piggy_core::discipline::LivingLevel::Quiet && net_before_rpc_ok && feed_briefings.len() < 40 {
+                let net_before = net_before_by_user.get(uid).copied().unwrap_or(0.0);
+                let full = piggy_core::Profile {
+                    start_balance: effective_start_balance(pr.start_balance, net_before),
+                    goal_date: pr.goal_date,
+                    daily_budget: pr.daily_budget,
+                    nickname: pr.nickname.clone(),
+                    lang: pr.lang.clone(),
+                    email_reminders: None,
+                    discipline: disc_parsed.clone().unwrap_or_default(),
+                    updated_at: None,
+                };
+                let pctx = piggy_core::living::build_pulse_context(&full, t, user_recs, user_loans, today);
+                let item = piggy_core::living::fallback_briefing(&pctx, slot, name, th, pokemon);
+                feed_briefings.push((uid.clone(), item));
+            }
+        }
+
         let no_spend: Vec<chrono::NaiveDate> = p
             .and_then(|p| p.discipline.get("no_spend").cloned())
             .and_then(|v| serde_json::from_value(v).ok())
@@ -421,11 +459,7 @@ pub async fn smart_push(env: &Env) -> Result<()> {
         if hour != want {
             continue;
         }
-        let th = p.and_then(|p| p.lang.as_deref()) != Some("en");
-        let name = p.and_then(|p| p.nickname.as_deref()).unwrap_or("");
         let daily_budget = p.and_then(|p| p.daily_budget).filter(|b| b.is_finite() && *b > 0.0);
-        let disc_parsed: Option<piggy_core::discipline::Discipline> =
-            p.and_then(|pr| serde_json::from_value(pr.discipline.clone()).ok());
         let scope = match (daily_budget.is_some(), &disc_parsed) {
             (true, Some(d)) => d.daily_budget_scope.clone(),
             (true, None) => piggy_core::discipline::DailyBudgetScope::default(),
@@ -477,8 +511,7 @@ pub async fn smart_push(env: &Env) -> Result<()> {
         // ถ้า RPC ยังไม่ได้ติดตั้ง (008_backend_hardening.sql) จะข้ามเพื่อไม่ให้ส่งแจ้งเตือน Cash-Cliff ผิดพลาด
         let cash_cliff = if net_before_rpc_ok {
             p.and_then(|pr| {
-                let disc: piggy_core::discipline::Discipline =
-                    serde_json::from_value(pr.discipline.clone()).unwrap_or_default();
+                let disc = disc_parsed.clone().unwrap_or_default();
                 if !disc.agent.proactive {
                     return None;
                 }
@@ -507,6 +540,8 @@ pub async fn smart_push(env: &Env) -> Result<()> {
 
         let push_ctx = crate::push::PushContext {
             th,
+            pokemon,
+            living,
             name,
             hour,
             logged_today,
@@ -554,6 +589,10 @@ pub async fn smart_push(env: &Env) -> Result<()> {
             }
         }
     }
+    let briefed = feed_briefings.len();
+    if !feed_briefings.is_empty() {
+        crate::living::cron_save_briefings(&supa, &service, feed_briefings).await;
+    }
     log_event(
         "cron_smart_push",
         serde_json::json!({
@@ -564,6 +603,7 @@ pub async fn smart_push(env: &Env) -> Result<()> {
             "gone": gone,
             "failed": failed,
             "capped": capped,
+            "briefed": briefed,
             "batches_capped": batch_capped,
             "net_before_rpc": net_before_rpc_ok,
         }),

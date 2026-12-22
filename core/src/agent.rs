@@ -896,7 +896,7 @@ mod tests {
         let small = Action::AddTx { kind: Kind::Expense, amount: 65.0, category: "drink".into(), note: Some("กาแฟ".into()), date: Some(today) };
         let big = Action::AddTx { kind: Kind::Expense, amount: 500.0, category: "shopping".into(), note: None, date: Some(today) };
         assert!(!can_auto_apply(&AgentPrefs::default(), &small, true));
-        let auto = AgentPrefs { tier: AutonomyTier::AutoSafe, auto_max_baht: 100.0, proactive: true };
+        let auto = AgentPrefs { tier: AutonomyTier::AutoSafe, auto_max_baht: 100.0, proactive: true, ..Default::default() };
         assert!(can_auto_apply(&auto, &small, true));
         assert!(!can_auto_apply(&auto, &small, false));
         assert!(!can_auto_apply(&auto, &big, true));

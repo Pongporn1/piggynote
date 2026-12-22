@@ -15,6 +15,7 @@ mod img;
 mod icons;
 mod intro;
 mod lines;
+mod living;
 mod mascot;
 mod orb;
 mod pack;

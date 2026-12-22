@@ -44,6 +44,9 @@ pub fn App() -> impl IntoView {
                 let new_sub = piggy_core::jwt::claims(&s.access_token).map(|c| c.sub);
                 if prev_sub != new_sub {
                     api::clear_local();
+                    st.feed.set(Vec::new());
+                    st.weeks.set(Vec::new());
+                    st.avatar.set(None);
                     st.set_pack(crate::pack::ThemePack::Classic);
                 }
                 api::save_session(&s);
@@ -69,13 +72,20 @@ pub fn App() -> impl IntoView {
         } else {
             st.phase.set(Phase::Loading);
         }
-        // ลิงก์ด่วน เช่น /?add=food&amt=50 → เปิดหน้าจดพร้อมเติมค่าให้กดยืนยัน (ไม่บันทึกอัตโนมัติจาก GET เพื่อกัน CSRF)
+        // ลิงก์ด่วน เช่น /?add=food&amt=50 หรือ /?ask=... (จากปุ่ม "คุยต่อ" บนแจ้งเตือน)
         let quick = quick_link();
-        if let Some(QuickLink::Open(p)) = &quick {
-            st.prefill.set(p.clone());
-            st.tab.set(Tab::Add);
-        } else if let Some(QuickLink::Tab(t)) = quick {
-            st.tab.set(t);
+        match quick {
+            Some(QuickLink::Open(p)) => {
+                st.prefill.set(p);
+                st.tab.set(Tab::Add);
+            }
+            Some(QuickLink::Tab(t)) => {
+                st.tab.set(t);
+            }
+            Some(QuickLink::Ask(prompt)) => {
+                st.ask_prefill.set(Some(prompt));
+            }
+            None => {}
         }
         api::reload(st).await;
     });
@@ -280,8 +290,15 @@ fn Main() -> impl IntoView {
     // แท็บก่อนหน้า (ไว้รู้ว่าหน้าใหม่ควรเลื่อนเข้ามาจากทางไหน)
     let prev_tab = StoredValue::new(None::<Tab>);
     let enter_gen = StoredValue::new(0u32);
-    provide_context(crate::cast::AskOpen(RwSignal::new(false)));
+    let ask_open = RwSignal::new(false);
+    provide_context(crate::cast::AskOpen(ask_open));
     provide_context(crate::pages::ask::Chat::new());
+    // เปิดหน้าต่างแชตอัตโนมัติเมื่อกด "💬 คุยต่อ" จากการ์ด Living AI หรือลิงก์ /?ask=... บนแจ้งเตือน
+    Effect::new(move |_| {
+        if st.ask_prefill.with(|p| p.is_some()) {
+            ask_open.set(true);
+        }
+    });
     // พลังชีวิตของทีม: ทุกตัวอยู่ได้ด้วยเงินในกระปุก (ดู vital.rs)
     provide_context(crate::vital::Current(Memo::new(move |_| crate::vital::Vital::pick(&pages::snapshot(st)))));
     // สกินของทีม: คิดจากสภาพเงินตอนนี้ แล้วทุกตัวละครหยิบไปใส่ (ดู skin.rs)
@@ -478,6 +495,7 @@ fn ModalHost() -> impl IntoView {
                                         api::clear_user_data_keep_session();
                                         st.avatar.set(None);
                                         st.weeks.set(Vec::new());
+                                        st.feed.set(Vec::new());
                                         st.pending.set(0);
                                         st.profile.set(None);
                                         st.txs.set(Vec::new());
@@ -513,11 +531,13 @@ fn ModalHost() -> impl IntoView {
 //   /?add=drink&amt=45&note=ชาไข่มุก → เปิดหน้าจดพร้อมเติมค่าให้ กดบันทึกทีเดียว (ไม่บันทึกอัตโนมัติจาก GET เพื่อกัน CSRF)
 //   /?add=food                       → เปิดหน้าจด เลือกหมวดอาหารไว้ให้
 //   /?tab=add | stats | history      → เปิดหน้านั้น
+//   /?ask=สรุปวันนี้ให้หน่อย          → เปิดหน้าต่างแชตพร้อมเติมคำถาม (จากปุ่ม "💬 คุยต่อ" บนแจ้งเตือน)
 //   &kind=income                     → เป็นรายรับ (ค่าปกติคือรายจ่าย)
 
 enum QuickLink {
     Open(Option<crate::state::Prefill>),
     Tab(Tab),
+    Ask(String),
 }
 
 fn quick_link() -> Option<QuickLink> {
@@ -533,6 +553,14 @@ fn quick_link() -> Option<QuickLink> {
     // ลบ ?... ออก จะได้ไม่เปิดซ้ำตอนกดรีเฟรช
     if let Ok(h) = win.history() {
         let _ = h.replace_state_with_url(&JsValue::NULL, "", Some("/"));
+    }
+    if let Some(prompt) = get
+        .get("ask")
+        .map(|s| s.chars().filter(|c| !c.is_control()).collect::<String>())
+        .map(|s| s.trim().chars().take(200).collect::<String>())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(QuickLink::Ask(prompt));
     }
     let kind = if get.get("kind").map(String::as_str) == Some("income") { Kind::Income } else { Kind::Expense };
     if let Some(cat) = get.get("add") {

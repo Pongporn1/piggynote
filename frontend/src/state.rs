@@ -99,6 +99,10 @@ pub struct AppState {
     pub prefill: RwSignal<Option<Prefill>>,
     /// เดือนที่หน้าสถิติจะเปิดสรุปให้ (ปี, เดือน)
     pub stats_month: RwSignal<Option<(i32, u32)>>,
+    /// บันทึกจากทีม Living AI เบื้องหลัง (ใหม่สุดก่อน — ซิงค์จาก /api/agent/pulse & แคชในเครื่อง)
+    pub feed: RwSignal<Vec<piggy_core::living::FeedItem>>,
+    /// ข้อความตั้งต้นสำหรับเปิดหน้าต่างแชตถามทีม AI ทันที (จากการ์ด Living AI หรือปุ่ม "คุยต่อ" บนแจ้งเตือน)
+    pub ask_prefill: RwSignal<Option<String>>,
 }
 
 /// ค่าเริ่มต้นของหน้าจด เช่น เปิดจากลิงก์ /?add=drink&amt=45
@@ -198,6 +202,8 @@ impl AppState {
             pending: RwSignal::new(crate::api::load_queue().len()),
             prefill: RwSignal::new(None),
             stats_month: RwSignal::new(None),
+            feed: RwSignal::new(crate::api::load_feed()),
+            ask_prefill: RwSignal::new(None),
             theme: RwSignal::new(match LocalStorage::get::<String>(THEME_KEY).as_deref() {
                 Ok("dark") => Theme::Dark,
                 Ok("light") => Theme::Light,

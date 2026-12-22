@@ -383,6 +383,15 @@ pub async fn warm_used_today() {
     }
 }
 
+/// เหลือโควตา Neurons พอสำหรับงานพื้นหลัง (เช่น Living AI) ไหม — กันไม่ให้แย่งโควตาแชต/สแกนสลิป
+pub async fn has_headroom(ratio: f64) -> bool {
+    let cap = SOFT_CAP * ratio.clamp(0.1, 1.0);
+    if used_today().await.is_some_and(|n| n >= cap) {
+        return false;
+    }
+    !cf_known_empty() || has_backup()
+}
+
 /// มียอดค้าง ธงเต็มโควตา หรือ cooldown ที่รอ flush ลงฐานข้อมูลไหม
 pub fn has_pending() -> bool {
     pending_for(&today_utc()) > 0.0

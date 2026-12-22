@@ -95,20 +95,31 @@ self.addEventListener("push", (e) => {
   try {
     d = e.data ? e.data.json() : {};
   } catch (_) {}
-  e.waitUntil(
-    self.registration.showNotification(d.title || "กระปุกจด", {
-      body: d.body || "",
-      icon: "/icons/icon-192.png",
-      badge: "/icons/icon-192.png",
-      tag: "piggynote",
-      data: { url: safeUrl(d.url) },
-    })
-  );
+  const actions = Array.isArray(d.actions)
+    ? d.actions
+        .filter((a) => a && (a.action === "open" || a.action === "ask") && typeof a.title === "string")
+        .slice(0, 2)
+        .map((a) => ({ action: a.action, title: a.title.slice(0, 32) }))
+    : [];
+  const opts = {
+    body: d.body || "",
+    icon: "/icons/icon-192.png",
+    badge: "/icons/icon-192.png",
+    tag: typeof d.tag === "string" && d.tag.length <= 48 ? d.tag : "piggynote",
+    data: {
+      url: safeUrl(d.url),
+      ask_url: typeof d.ask_url === "string" ? safeUrl(d.ask_url) : null,
+    },
+  };
+  if (actions.length > 0) opts.actions = actions;
+  e.waitUntil(self.registration.showNotification(d.title || "กระปุกจด", opts));
 });
 
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
-  const url = safeUrl(e.notification.data && e.notification.data.url);
+  const data = e.notification.data || {};
+  const target = e.action === "ask" && data.ask_url ? data.ask_url : data.url;
+  const url = safeUrl(target);
   e.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
       for (const w of wins) {
