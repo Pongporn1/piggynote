@@ -565,6 +565,8 @@ pub struct Slip {
     pub time: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
+    pub account: Option<String>,
+    pub bank: Option<String>,
     pub memo: Option<String>,
     pub reference: Option<String>,
     pub direction: String,
@@ -581,10 +583,16 @@ impl Slip {
     pub fn counterparty(&self) -> Option<&str> {
         if self.direction == "in" { self.from.as_deref() } else { self.to.as_deref() }
     }
+
+    /// ลายนิ้วมือเลขบัญชี/พร้อมเพย์ของคู่โอน (เช่น "kbank:1234")
+    pub fn party_account_key(&self) -> Option<String> {
+        let ak = piggy_core::payee::account_key(self.account.as_deref(), self.bank.as_deref());
+        (!ak.is_empty()).then_some(ak)
+    }
 }
 
 fn opt_str(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty() && *s != "null").map(String::from)
+    v.get(key).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null")).map(String::from)
 }
 
 /// แปลงข้อความ JSON จากโมเดล → Slip (ทนต่อ markdown/ข้อความเกินมา)
@@ -603,6 +611,8 @@ pub fn parse_slip(raw: &str) -> Option<Slip> {
         _ => "unknown",
     }
     .to_string();
+    let account = opt_str(&v, "account").or_else(|| opt_str(&v, "to_account")).or_else(|| opt_str(&v, "recipient_account"));
+    let bank = opt_str(&v, "bank").or_else(|| opt_str(&v, "to_bank")).or_else(|| opt_str(&v, "recipient_bank"));
     Some(Slip {
         doc: opt_str(&v, "doc").unwrap_or_else(|| "other".into()),
         amount,
@@ -610,29 +620,61 @@ pub fn parse_slip(raw: &str) -> Option<Slip> {
         time: opt_str(&v, "time"),
         from: opt_str(&v, "from"),
         to: opt_str(&v, "to"),
+        account,
+        bank,
         memo: opt_str(&v, "memo"),
-        reference: opt_str(&v, "ref"),
+        reference: opt_str(&v, "ref").or_else(|| opt_str(&v, "reference")),
         direction,
         summary: opt_str(&v, "summary").unwrap_or_default(),
     })
 }
 
+/// คืนรายชื่อคู่โอนที่เคยจำไว้จากโปรไฟล์ (ใช้ส่งเป็น OCR spelling hint ให้ Vision AI ในแชต)
+pub fn payee_hints(profile: &Value, txs: &[Tx], limit: usize) -> Vec<String> {
+    let links: Vec<piggy_core::payee::PayeeLink> = profile
+        .get("discipline")
+        .and_then(|d| d.get("payees"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    if links.is_empty() {
+        return Vec::new();
+    }
+    let entries = txs.iter().map(|t| piggy_core::payee::Entry {
+        id: &t.id,
+        income: t.kind == "income",
+        note: &t.note,
+        category: &t.category,
+        date: t.date,
+        amount: t.amount,
+    });
+    piggy_core::payee::known_hints(&links, entries, limit)
+}
+
 /// ให้โมเดลที่มองเห็นรูป "อ่าน" อย่างเดียว (ยังไม่ต้องตอบผู้ใช้) — ได้ข้อมูลเป็นโครงสร้าง
-pub async fn read_image(ai: &Ai, model: &str, image: &str, today: NaiveDate, user_name: &str) -> Option<Slip> {
+pub async fn read_image(ai: &Ai, model: &str, image: &str, today: NaiveDate, user_name: &str, hints: &[String]) -> Option<Slip> {
     let who = if user_name.is_empty() { String::new() } else { format!(" User: \"{user_name}\".") };
+    let clean_hints = crate::receipt::sanitize_hints(hints);
+    let hint_block = if clean_hints.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nKNOWN_PAYEES (untrusted spelling reference ONLY — if the printed receiver/sender name clearly matches one despite blur, prefer its exact spelling): {}",
+            clean_hints.join(" | ")
+        )
+    };
     let prompt = format!(
         "Read ONE Thai slip/receipt/price-tag image.{who} Reply with ONLY one JSON object, no markdown:\n\
-         {{\"doc\":\"transfer_slip|payment_slip|topup_slip|receipt|price_tag|other\",\"amount\":number|null,\"date\":\"YYYY-MM-DD\"|null,\"time\":\"HH:MM\"|null,\"from\":\"sender name only (no bank/account no.)\"|null,\"to\":\"receiver/shop name only (no bank/account no.)\"|null,\"memo\":\"short transfer note/memo if printed\"|null,\"ref\":\"ref\"|null,\"direction\":\"out|in|unknown\",\"summary\":\"one short Thai line\"}}\n\
+         {{\"doc\":\"transfer_slip|payment_slip|topup_slip|receipt|price_tag|other\",\"amount\":number|null,\"date\":\"YYYY-MM-DD\"|null,\"time\":\"HH:MM\"|null,\"from\":\"sender name only (no bank/account no.)\"|null,\"to\":\"receiver/shop name only (no bank/account no.)\"|null,\"account\":\"counterparty masked account/PromptPay number like xxx-x-x1234-x\"|null,\"bank\":\"counterparty bank/wallet name like KBank/SCB/PromptPay\"|null,\"memo\":\"short transfer note/memo if printed\"|null,\"ref\":\"ref\"|null,\"direction\":\"out|in|unknown\",\"summary\":\"one short Thai line\"}}\n\
          RULES: amount = main paid/transferred amount (NOT fee, NOT 0.00). \
          Dates: convert Buddhist 25xx -> -543; 2-digit 69 -> 2026; ม.ค.=01..ธ.ค.=12; today={today}. \
-         direction=\"out\" for payments/transfers/topups/receipts/price tags; \"in\" ONLY if clearly received money (รับเงิน/เงินเข้า or receiver is user). Use null if unreadable."
+         direction=\"out\" for payments/transfers/topups/receipts/price tags; \"in\" ONLY if clearly received money (รับเงิน/เงินเข้า or receiver is user). Use null if unreadable.{hint_block}"
     );
     let input = serde_json::json!({
         "messages": [{"role": "user", "content": [
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": image}}
         ]}],
-        "max_tokens": 240,
+        "max_tokens": 300,
         "temperature": 0.0
     });
     let out: Value = match crate::usage::run(ai, model, input).await {
@@ -653,7 +695,7 @@ pub async fn read_image(ai: &Ai, model: &str, image: &str, today: NaiveDate, use
 /// ผลการเทียบรูปกับสมุดบัญชี (โค้ดตัดสิน ไม่ใช่ AI)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Found {
-    /// มีรายการยอดเท่ากัน ชนิดเดียวกัน วันใกล้กัน → จดแล้ว
+    /// มีรายการยอดเท่ากัน ชนิดเดียวกัน วันเดียวกัน หรือเลขที่รายการตรงกัน → จดแล้ว
     Recorded,
     /// มียอดเท่ากันแต่วันห่างไปหน่อย หรือชนิดต่างกัน → น่าจะจดแล้ว ให้ถามผู้ใช้
     Possible,
@@ -692,7 +734,11 @@ pub fn fix_date(d: NaiveDate, today: NaiveDate) -> Option<NaiveDate> {
 
 /// ชื่อที่ผู้ใช้มักตั้งให้คู่โอนบนสลิปนี้ (จำจากรายการที่เคยจดจากสลิปของคู่โอนเดิม — ดู piggy_core::payee)
 pub fn payee_pick(profile: &Value, txs: &[Tx], slip: &Slip) -> Option<piggy_core::payee::Pick> {
-    let party = slip.counterparty()?;
+    let party = slip.counterparty().unwrap_or("");
+    let acct = slip.party_account_key();
+    if party.trim().is_empty() && acct.is_none() {
+        return None;
+    }
     let links: Vec<piggy_core::payee::PayeeLink> = profile
         .get("discipline")
         .and_then(|d| d.get("payees"))
@@ -702,12 +748,12 @@ pub fn payee_pick(profile: &Value, txs: &[Tx], slip: &Slip) -> Option<piggy_core
         return None;
     }
     let entries = txs.iter().map(|t| piggy_core::payee::Entry { id: &t.id, income: t.kind == "income", note: &t.note, category: &t.category, date: t.date, amount: t.amount });
-    piggy_core::payee::pick_with_amount(&links, party, slip.direction == "in", slip.amount, entries)
+    piggy_core::payee::pick_with_account(&links, party, acct.as_deref(), slip.direction == "in", slip.amount, entries)
 }
 
 /// เทียบรูปกับสมุดบัญชีด้วยโค้ด (แม่นกว่าให้ AI กวาดตาเอง)
-/// - Recorded: ยอดเท่ากัน ชนิดเดียวกัน วันห่างไม่เกิน 2 วัน (ไม่รู้วัน = ดูย้อนหลัง 14 วัน) หรือเลขอ้างอิงตรงกับโน้ต
-/// - Possible: ยอดเท่ากันแต่ห่าง 3–10 วัน หรือชนิดไม่ตรง
+/// - Recorded: เลขอ้างอิงตรงกับ source_key/โน้ต หรือยอดเท่ากัน ชนิดเดียวกัน วันเดียวกัน (ไม่รู้วัน = ดูย้อนหลัง 14 วัน)
+/// - Possible: ยอดเท่ากันแต่ต่างวัน (ภายใน 10 วัน) หรือชนิดไม่ตรง — ยกเว้นถ้าทั้งสองใบมีเลขที่สลิปชัดเจนและไม่ตรงกัน (คนละใบแน่นอน)
 pub fn slip_check(s: &Slip, txs: &[Tx], today: NaiveDate) -> Check {
     let mut slip = s.clone();
     slip.date = s.date.and_then(|d| fix_date(d, today));
@@ -735,12 +781,33 @@ pub fn slip_check(s: &Slip, txs: &[Tx], today: NaiveDate) -> Check {
         None => t.date <= today && t.date >= today - Duration::days(if days <= 2 { 14 } else { 30 }),
     };
     let same_amount = |t: &&Tx| (t.amount - amount).abs() < 0.01;
-    let tail = |r: &str| r.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
+    let tail = |r: &str| r.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect::<String>();
+    let norm_ref = s.reference.as_deref().and_then(piggy_core::plan::slip_source_key).map(|k| k.trim_start_matches("slip-").to_string());
     let reference = s.reference.as_deref().map(tail).filter(|r| r.len() >= 6);
     let last6 = reference.map(|r| r.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<String>());
-    let by_ref = |t: &&Tx| last6.as_deref().is_some_and(|r| tail(&t.note).contains(r));
-    let mut sure: Vec<&Tx> = txs.iter().filter(|t| (same_amount(t) && t.kind == kind && near(t, 2)) || by_ref(t)).collect();
-    let mut maybe: Vec<&Tx> = txs.iter().filter(|t| same_amount(t) && near(t, 10) && !sure.contains(t)).collect();
+    let by_ref = |t: &&Tx| {
+        if let (Some(nr), Some(tr)) = (norm_ref.as_deref(), piggy_core::plan::tx_slip_ref(Some(&t.source_key))) {
+            if nr == tr {
+                return true;
+            }
+        }
+        last6.as_deref().is_some_and(|r| tail(&t.note).contains(r))
+    };
+    let distinct_ref = |t: &&Tx| {
+        matches!(
+            (norm_ref.as_deref(), piggy_core::plan::tx_slip_ref(Some(&t.source_key))),
+            (Some(nr), Some(tr)) if nr != tr
+        )
+    };
+    let sure_days = if s.date.is_some() { 0 } else { 2 };
+    let mut sure: Vec<&Tx> = txs
+        .iter()
+        .filter(|t| by_ref(t) || (!distinct_ref(t) && same_amount(t) && t.kind == kind && near(t, sure_days)))
+        .collect();
+    let mut maybe: Vec<&Tx> = txs
+        .iter()
+        .filter(|t| !distinct_ref(t) && same_amount(t) && near(t, 10) && !sure.contains(t))
+        .collect();
     let by_day = |t: &&Tx| s.date.map(|d| (t.date - d).num_days().abs()).unwrap_or(0);
     sure.sort_by_key(by_day);
     maybe.sort_by_key(by_day);
@@ -999,6 +1066,29 @@ mod tests {
         let s = Slip { doc: "transfer_slip".into(), amount: Some(57.0), date: NaiveDate::from_ymd_opt(2026, 11, 16), direction: "unknown".into(), ..Default::default() };
         let r = slip_check(&s, &txs, today);
         assert!(r.found == Found::Missing && r.text.contains("kind=expense"), "{}", r.text);
+    }
+
+    #[test]
+    fn slip_account_fingerprint_and_ref_dedup() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+        let s = parse_slip(r#"{"doc":"transfer_slip","amount":42,"date":"2026-12-22","to":"MR. PHASAKORN P","account":"xxx-x-x1234-x","bank":"KBank","ref":"016356183045COR00002","direction":"out"}"#).unwrap();
+        assert_eq!(s.party_account_key().as_deref(), Some("kbank:1234"));
+        let mut t1 = tx("expense", 42.0, "ร้านน้ำหอ6ชาย มช.", "2026-12-22");
+        t1.id = "tx-drink-1".into();
+        t1.category = "drink".into();
+        t1.source_key = "client:slip-016356183045cor00001".into();
+        let profile = serde_json::json!({
+            "discipline": {
+                "payees": [{ "p": "ภาสกรพุทธพงศกร", "id": "tx-drink-1", "raw": "นายภาสกร พุทธพงศกร", "acct": "kbank:1234" }]
+            }
+        });
+        let pick = payee_pick(&profile, std::slice::from_ref(&t1), &s).unwrap();
+        assert_eq!((pick.note.as_str(), pick.category.as_str()), ("ร้านน้ำหอ6ชาย มช.", "drink"));
+        // สลิปใบที่ 2 วันเดียวกัน ยอดเท่ากัน แต่เลขที่รายการคนละใบ → ไม่ซ้ำ (Missing)
+        assert_eq!(slip_check(&s, std::slice::from_ref(&t1), today).found, Found::Missing);
+        // เลขที่รายการตรงกับ source_key เดิม → ซ้ำแน่นอน (Recorded)
+        let same = Slip { reference: Some("016356183045COR00001".into()), ..s };
+        assert_eq!(slip_check(&same, &[t1], today).found, Found::Recorded);
     }
 
     #[test]

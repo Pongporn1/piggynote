@@ -1247,10 +1247,17 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>, 
         Some(a)
     };
 
-    let prepare = move |i: usize| -> Option<(Action, Option<String>)> {
+    let prepare = move |i: usize| -> Option<(Action, Option<api::SlipMeta>)> {
         let a = effective_action(i, false)?;
         let payee = payees.try_with_value(|v| v.get(i).cloned().flatten()).flatten();
-        Some((a, payee.map(|s| s.payee)))
+        Some((
+            a,
+            payee.map(|s| api::SlipMeta {
+                payee: Some(s.payee),
+                account: s.account,
+                reference: s.reference,
+            }),
+        ))
     };
 
     let run = move |i: usize| {
@@ -1278,7 +1285,7 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>, 
             return;
         }
         let uid = crate::agent_log::account_id(st);
-        let candidates: Vec<(usize, Action, String)> = actions.with_value(|v| {
+        let candidates: Vec<(usize, Action, api::SlipMeta)> = actions.with_value(|v| {
             v.iter()
                 .enumerate()
                 .filter_map(|(i, a)| {
@@ -1300,16 +1307,24 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>, 
                     if !piggy_core::agent::can_auto_apply(&prefs, a, true) {
                         return None;
                     }
-                    Some((i, a.clone(), p.payee))
+                    Some((
+                        i,
+                        a.clone(),
+                        api::SlipMeta {
+                            payee: Some(p.payee),
+                            account: p.account,
+                            reference: p.reference,
+                        },
+                    ))
                 })
                 .collect()
         });
-        for (i, a, payee) in candidates {
+        for (i, a, slip) in candidates {
             chat.set_card(key(i), Card::Working);
             let ak = act_key(i);
             spawn_local(async move {
                 let l = st.lang.get_untracked();
-                let r = crate::agent::run_tracked(st, &ak, crate::agent_log::AgentSource::Autopilot, a, ask_open, Some(payee)).await;
+                let r = crate::agent::run_tracked(st, &ak, crate::agent_log::AgentSource::Autopilot, a, ask_open, Some(slip)).await;
                 chat.set_card(key(i), match r {
                     Ok((msg, _)) => Card::Done(format!("⚡ {} · {msg}", tr(l, "จดอัตโนมัติ", "Auto-logged"))),
                     Err(e) => Card::Failed(e),
@@ -1351,6 +1366,7 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>, 
                     let show_cat_pick = matches!(s, Card::Pending | Card::Failed(_)) && cat_sig.is_some() && tx_kind.is_some();
                     let remembered = show_edit && payee.as_ref().is_some_and(|s| s.remembered);
                     let raw_payee_str = payee.as_ref().map(|p| p.payee.clone());
+                    let raw_acct_str = payee.as_ref().and_then(|p| p.account.clone());
                     let show_impact = matches!(s, Card::Pending | Card::Failed(_)) && a.changes_data();
                     view! {
                         <div class=cls>
@@ -1378,6 +1394,7 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>, 
                                     tr(l, "ตั้งชื่อเรียกไว้ได้เลย ครั้งหน้าสลิปนี้จะเติมให้อัตโนมัติ", "Rename here — remembered for this payee next time")
                                 };
                                 let raw_for_chips = raw_payee_str.clone();
+                                let acct_for_chips = raw_acct_str.clone();
                                 view! {
                                     <div class="agent-note-wrap">
                                         <input class="agent-note" type="text" maxlength="80"
@@ -1396,11 +1413,15 @@ fn ActionCards(msg_id: usize, actions: Vec<Action>, slips: Vec<api::SlipPayee>, 
                                             }/>
                                         // ชิปเลือกเร็วจากประวัติผู้รับคนนี้ (ถ้าเคยใช้หลายอย่าง)
                                         {move || {
-                                            let raw = raw_for_chips.as_deref()?;
+                                            let raw = raw_for_chips.as_deref().unwrap_or("");
+                                            let acct = acct_for_chips.as_deref();
+                                            if raw.is_empty() && acct.is_none() {
+                                                return None;
+                                            }
                                             let k = tx_kind?;
                                             let csig = cat_sig?;
                                             let psig = picked_sig?;
-                                            let picks = crate::smart::suggest_payees(st, raw, k == Kind::Income, tx_amount, 3);
+                                            let picks = crate::smart::suggest_payees(st, raw, acct, k == Kind::Income, tx_amount, 3);
                                             let cur_note = sig.get();
                                             let cur_cat = csig.get();
                                             let useful = picks.len() > 1 || picks.iter().any(|p| p.note != cur_note || p.category != cur_cat);
@@ -1631,9 +1652,9 @@ pub fn AskPiggy() -> impl IntoView {
         }
         shrinking.set(true);
         spawn_local(async move {
-            // ทีละรูป: ด้านยาวสุด 896 px คุณภาพ 0.74 → ขนาดเล็กลง อ่านสลิปไทยคมชัดและส่งไวขึ้น
+            // ทีละรูป: ด้านยาวสุด 1360 px คุณภาพ 0.86 → ตัวอักษรไทยบนสลิปคมชัดขึ้น (ย่ออัตโนมัติถ้าเกิน 1.6MB)
             for file in files {
-                match crate::img::fit_jpeg(&file, 896.0, 0.74).await {
+                match crate::img::fit_jpeg(&file, 1360.0, 0.86).await {
                     Ok(url) if url.len() <= 2_000_000 => {
                         photos.try_update(|p| if p.len() < MAX_PHOTOS { p.push(url) });
                     }

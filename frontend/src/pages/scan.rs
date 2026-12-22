@@ -1,8 +1,8 @@
 //! สแกนใบเสร็จทีละหลายใบ
 //!
-//! ขั้นตอน: เลือก/ถ่ายรูป → ย่อรูปในเครื่อง → ส่งให้ AI อ่านทีละใบ → ผู้ใช้ตรวจ/แก้ → บันทึก
+//! ขั้นตอน: เลือก/ถ่ายรูป → ถอด MiniQR + ย่อรูปคมชัดในเครื่อง → ส่งให้ AI อ่านพร้อมรายชื่อผู้รับที่เคยจำ → ผู้ใช้ตรวจ/แก้ → บันทึก
 //! รูปไม่ถูกเก็บที่ไหนเลย: ส่งไปอ่านแล้วทิ้ง ส่วนรูปย่อที่โชว์ในหน้าจอจะถูกล้างทันทีหลังบันทึกหรือยกเลิก
-//! ชื่อผู้รับเงินที่ผู้ใช้พิมพ์ทับเอง ("ป้าแดง") ถูกจำไว้เติมให้อัตโนมัติเมื่อสแกนสลิปของคนเดิมครั้งต่อไป
+//! ชื่อผู้รับเงิน + ลายนิ้วมือเลขบัญชีที่ผู้ใช้ตั้งไว้ ("ร้านน้ำหอ6ชาย มช.") ถูกจำไว้เติมให้อัตโนมัติเมื่อสแกนสลิปเดิมครั้งต่อไป
 //! (ดู piggy_core::payee / smart.rs — เก็บในโปรไฟล์ของบัญชี ข้ามเครื่องได้)
 
 use super::{cat_name, fmt_money_input, parse_money, SubHeader};
@@ -12,7 +12,6 @@ use crate::i18n::{self, money, tr, Lang};
 use crate::icons;
 use crate::state::{use_app, Modal, Tab};
 use chrono::NaiveDate;
-use js_sys::Promise;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use piggy_core::category::{self, BLUE};
@@ -20,8 +19,7 @@ use piggy_core::{plan, Kind, LoanDir, NewLoan, NewTx};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
-use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::JsFuture;
+use wasm_bindgen::JsCast;
 
 #[derive(Clone, PartialEq)]
 enum Status {
@@ -48,6 +46,12 @@ struct Item {
     merchant: RwSignal<String>,
     /// ชื่อผู้รับ/ร้านต้นฉบับที่อ่านได้จากสลิป (ไว้ผูกความจำ แม้ผู้ใช้จะแก้ชื่อในช่องด้านบน)
     raw_payee: RwSignal<Option<String>>,
+    /// ลายนิ้วมือเลขบัญชี/พร้อมเพย์ผู้รับ เช่น "kbank:1234" (ไว้จำร้านเดิมแม้ OCR ชื่อไทยเพี้ยน)
+    raw_account: RwSignal<Option<String>>,
+    /// เลขที่รายการสลิป (MiniQR transRef หรือ OCR ref) ไว้กันจดซ้ำแม่นยำ 100%
+    slip_ref: RwSignal<Option<String>>,
+    /// ถอดรหัส MiniQR ในเครื่องสำเร็จ (ยืนยันเลขที่รายการระดับบิต)
+    qr_verified: RwSignal<bool>,
     /// เติมชื่ออัตโนมัติจากสลิปเดิม (เก็บชื่อเดิมบนสลิปไว้แสดงเป็นป้ายบอก)
     remembered: RwSignal<Option<String>>,
     person: RwSignal<String>,
@@ -56,45 +60,34 @@ struct Item {
     /// ผู้ใช้แตะเลือกหมวด/ไอคอนเองแล้ว (ไม่ให้ระบบเดาทับเมื่อพิมพ์แก้ชื่อต่อ)
     user_picked_cat: RwSignal<bool>,
     date: RwSignal<String>,
+    /// อ่านวันที่ได้จริงจากสลิปหรือผู้ใช้แก้เอง (false = อ่านวันที่ไม่ได้ ใช้ fallback วันนี้)
+    explicit_date: RwSignal<bool>,
     slip_kind: RwSignal<Option<String>>,
     memo: RwSignal<Option<String>>,
     include: RwSignal<bool>,
 }
 
-/// โหลดและถอดรหัสรูปครั้งเดียว แล้วคืน `(รูปส่ง AI, รูปย่อแสดงบนการ์ด)` เป็น data URL แบบ JPEG
-async fn shrink_pair(file: &web_sys::File, full_side: f64, full_q: f64, thumb_side: f64, thumb_q: f64) -> Result<(String, String), JsValue> {
-    let url = web_sys::Url::create_object_url_with_blob(file)?;
-    let img = web_sys::HtmlImageElement::new()?;
-    let loaded = Promise::new(&mut |resolve, reject| {
-        img.set_onload(Some(&resolve));
-        img.set_onerror(Some(&reject));
-    });
-    img.set_src(&url);
-    let result = JsFuture::from(loaded).await;
-    web_sys::Url::revoke_object_url(&url)?;
-    result?;
-    let (w, h) = (img.natural_width() as f64, img.natural_height() as f64);
-    if w < 1.0 || h < 1.0 {
-        return Err("empty image".into());
+fn acct_badge(acct: &str) -> String {
+    let digits = acct.rsplit(':').next().unwrap_or(acct);
+    if digits.len() >= 4 {
+        format!("••{}", &digits[digits.len() - 4..])
+    } else {
+        digits.to_string()
     }
-    let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
-    let canvas: web_sys::HtmlCanvasElement = doc.create_element("canvas")?.dyn_into()?;
-    let encode = |side: f64, quality: f64| -> Result<String, JsValue> {
-        let scale = (side / w.max(h)).min(1.0);
-        let (cw, ch) = ((w * scale).round().max(1.0), (h * scale).round().max(1.0));
-        canvas.set_width(cw as u32);
-        canvas.set_height(ch as u32);
-        let ctx: web_sys::CanvasRenderingContext2d = canvas.get_context("2d")?.ok_or("no 2d")?.dyn_into()?;
-        // เติมพื้นขาวก่อนวาด (กันรูป PNG สลิปพื้นโปร่งใสกลายเป็นสีดำตอนแปลงเป็น JPEG)
-        ctx.set_fill_style_str("#ffffff");
-        ctx.fill_rect(0.0, 0.0, cw, ch);
-        ctx.draw_image_with_html_image_element_and_dw_and_dh(&img, 0.0, 0.0, cw, ch)?;
-        canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &JsValue::from_f64(quality))
-    };
-    let pair = (encode(full_side, full_q)?, encode(thumb_side, thumb_q)?);
-    canvas.set_width(0);
-    canvas.set_height(0);
-    Ok(pair)
+}
+
+fn distinct_slip_refs(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a.and_then(plan::slip_source_key), b.and_then(plan::slip_source_key)) {
+        (Some(ka), Some(kb)) => ka != kb,
+        _ => false,
+    }
+}
+
+fn same_slip_refs(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a.and_then(plan::slip_source_key), b.and_then(plan::slip_source_key)) {
+        (Some(ka), Some(kb)) => ka == kb,
+        _ => false,
+    }
 }
 
 #[component]
@@ -107,7 +100,7 @@ pub fn ScanPage() -> impl IntoView {
     let next_key = StoredValue::new(0u32);
     let busy = move || pending.get() > 0;
 
-    // เลือกไฟล์แล้ว: ย่อรูปครั้งเดียว สร้างรายการ แล้วให้ worker สูงสุด 3 ตัวสแกนพร้อมกัน
+    // เลือกไฟล์แล้ว: ถอด MiniQR + ย่อรูปคมชัดครั้งเดียว แล้วให้ worker สูงสุด 3 ตัวสแกนพร้อมกัน
     let on_files = move |ev: leptos::ev::Event| {
         let Some(input) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
         let Some(list) = input.files() else { return };
@@ -119,13 +112,15 @@ pub fn ScanPage() -> impl IntoView {
         let my_gen = gen.get_untracked();
         pending.update(|n| *n += files.len());
         spawn_local(async move {
-            let today = i18n::today().format("%Y-%m-%d").to_string();
+            let today_date = i18n::today();
+            let today = today_date.format("%Y-%m-%d").to_string();
+            let hints = crate::smart::payee_hints(st, 30);
             let mut queue = VecDeque::new();
             for f in files {
                 if gen.try_get_untracked() != Some(my_gen) {
                     return;
                 }
-                let Ok((full, thumb)) = shrink_pair(&f, 896.0, 0.72, 160.0, 0.6).await else {
+                let Ok(prep) = crate::img::prepare_scan(&f, 1440.0, 0.88, 160.0, 0.6).await else {
                     if gen.try_get_untracked() == Some(my_gen) {
                         pending.try_update(|n| *n = n.saturating_sub(1));
                         st.notify(tr(st.lang.get_untracked(), "เปิดรูปนี้ไม่ได้", "Couldn't open an image"));
@@ -137,62 +132,80 @@ pub fn ScanPage() -> impl IntoView {
                 }
                 let Some(key) = next_key.try_get_value() else { return };
                 next_key.try_set_value(key + 1);
+                let qr_ref = prep.qr.as_ref().map(|q| q.trans_ref.clone());
                 let it = Item {
                     key,
-                    thumb,
+                    thumb: prep.thumb,
                     status: RwSignal::new(Status::Waiting),
                     mode: RwSignal::new(SaveMode::Expense),
                     merchant: RwSignal::new(String::new()),
                     raw_payee: RwSignal::new(None),
+                    raw_account: RwSignal::new(None),
+                    slip_ref: RwSignal::new(qr_ref.clone()),
+                    qr_verified: RwSignal::new(qr_ref.is_some()),
                     remembered: RwSignal::new(None),
                     person: RwSignal::new(String::new()),
                     amount: RwSignal::new(String::new()),
                     category: RwSignal::new("other".into()),
                     user_picked_cat: RwSignal::new(false),
                     date: RwSignal::new(today.clone()),
+                    explicit_date: RwSignal::new(false),
                     slip_kind: RwSignal::new(None),
                     memo: RwSignal::new(None),
                     include: RwSignal::new(true),
                 };
                 items.try_update(|v| v.push(it.clone()));
-                queue.push_back((it, full));
+                queue.push_back((it, prep.full, qr_ref));
             }
             let workers = queue.len().min(3);
             let queue = Rc::new(RefCell::new(queue));
+            let hints = Rc::new(hints);
             for _ in 0..workers {
                 let queue = queue.clone();
+                let hints = hints.clone();
                 spawn_local(async move {
                     loop {
                         if gen.try_get_untracked() != Some(my_gen) {
                             break;
                         }
                         let next = queue.borrow_mut().pop_front();
-                        let Some((it, full)) = next else { break };
+                        let Some((it, full, qr_ref)) = next else { break };
                         it.status.try_set(Status::Reading);
-                        let res = api::scan_receipt(st, full).await;
+                        let res = api::scan_receipt(st, full, (*hints).clone(), qr_ref.clone()).await;
                         if gen.try_get_untracked() != Some(my_gen) {
                             break;
                         }
                         match res {
                             Ok(g) => {
                                 let m_str = g.merchant.clone();
+                                let acct = g.account.clone();
+                                let sref = qr_ref.or(g.reference.clone());
+                                it.raw_account.try_set(acct.clone());
+                                it.slip_ref.try_set(sref.clone());
                                 let mut used_mem = false;
                                 if let Some(m) = &m_str {
                                     it.raw_payee.try_set(Some(m.clone()));
-                                    // ผู้รับคนนี้เคยจดแล้ว → เติมชื่อ+หมวดที่ผู้ใช้ใช้จริง ("ป้าแดง") ไม่ใช่ชื่อเต็มบนสลิป
-                                    if let Some(pick) = crate::smart::pick_payee(st, m, false, g.total) {
+                                    let cleaned = plan::clean_person_name(m);
+                                    if !cleaned.is_empty() {
+                                        it.person.try_set(cleaned);
+                                    }
+                                }
+                                let raw_lookup = m_str.as_deref().unwrap_or("");
+                                if !raw_lookup.is_empty() || acct.is_some() {
+                                    // ผู้รับคนนี้เคยจดแล้ว (เทียบทั้งชื่อ + ลายนิ้วมือเลขบัญชี) → เติมชื่อ+หมวดที่ผู้ใช้ใช้จริง
+                                    if let Some(pick) = crate::smart::pick_payee(st, raw_lookup, acct.as_deref(), false, g.total) {
                                         it.merchant.try_set(pick.note);
                                         if category::find(Kind::Expense, &pick.category).is_some() {
                                             it.category.try_set(pick.category);
                                         }
-                                        it.remembered.try_set(Some(m.clone()));
+                                        let badge = m_str
+                                            .clone()
+                                            .or_else(|| acct.as_deref().map(acct_badge))
+                                            .unwrap_or_default();
+                                        it.remembered.try_set(Some(badge));
                                         used_mem = true;
-                                    } else {
+                                    } else if let Some(m) = &m_str {
                                         it.merchant.try_set(m.clone());
-                                    }
-                                    let cleaned = plan::clean_person_name(m);
-                                    if !cleaned.is_empty() {
-                                        it.person.try_set(cleaned);
                                     }
                                 }
                                 if let Some(t) = g.total {
@@ -212,6 +225,7 @@ pub fn ScanPage() -> impl IntoView {
                                 }
                                 if let Some(d) = g.date {
                                     it.date.try_set(d.format("%Y-%m-%d").to_string());
+                                    it.explicit_date.try_set(true);
                                 }
                                 it.slip_kind.try_set(g.slip_kind.clone());
                                 it.memo.try_set(g.memo.clone());
@@ -223,23 +237,36 @@ pub fn ScanPage() -> impl IntoView {
                                     g.slip_kind.as_deref(),
                                     nick.as_deref(),
                                 );
-                                let parsed_date = g.date.unwrap_or_else(i18n::today);
                                 let is_tx_dup = g.total.is_some_and(|amt| {
-                                    st.txs.with_untracked(|txs| plan::find_receipt_duplicate(txs, amt, parsed_date, m_str.as_deref()).is_some())
+                                    let m_cur = it.merchant.try_get_untracked();
+                                    let check_name = m_cur.as_deref().filter(|s| !s.is_empty()).or(m_str.as_deref());
+                                    st.txs.with_untracked(|txs| {
+                                        plan::find_receipt_duplicate_smart(txs, amt, g.date, today_date, check_name, sref.as_deref()).is_some()
+                                    })
                                 });
                                 let is_batch_dup = g.total.is_some_and(|amt| {
                                     let my_date = it.date.try_get_untracked();
                                     items
                                         .try_with_untracked(|all| {
                                             all.iter().any(|other| {
-                                                other.key < it.key
-                                                    && other.mode.try_get_untracked() == Some(SaveMode::Expense)
-                                                    && other.include.try_get_untracked() == Some(true)
-                                                    && other
-                                                        .amount
-                                                        .try_get_untracked()
-                                                        .and_then(|s| parse_money(&s))
-                                                        .is_some_and(|oa| (oa - amt).abs() < 0.5)
+                                                if other.key >= it.key
+                                                    || other.mode.try_get_untracked() != Some(SaveMode::Expense)
+                                                    || other.include.try_get_untracked() != Some(true)
+                                                {
+                                                    return false;
+                                                }
+                                                let oref = other.slip_ref.try_get_untracked().flatten();
+                                                if same_slip_refs(sref.as_deref(), oref.as_deref()) {
+                                                    return true;
+                                                }
+                                                if distinct_slip_refs(sref.as_deref(), oref.as_deref()) {
+                                                    return false;
+                                                }
+                                                other
+                                                    .amount
+                                                    .try_get_untracked()
+                                                    .and_then(|s| parse_money(&s))
+                                                    .is_some_and(|oa| (oa - amt).abs() < 0.5)
                                                     && my_date.is_some()
                                                     && other.date.try_get_untracked() == my_date
                                             })
@@ -277,7 +304,7 @@ pub fn ScanPage() -> impl IntoView {
 
     let save_all = move |_| {
         let l = st.lang.get_untracked();
-        let mut txs: Vec<(u32, Option<String>, NewTx)> = Vec::new();
+        let mut txs: Vec<(u32, Option<api::SlipMeta>, NewTx)> = Vec::new();
         let mut loans: Vec<(u32, NewLoan)> = Vec::new();
         for it in items.get_untracked() {
             let mode = it.mode.get_untracked();
@@ -289,7 +316,13 @@ pub fn ScanPage() -> impl IntoView {
             let note: String = it.merchant.get_untracked().trim().chars().take(80).collect();
             match mode {
                 SaveMode::Expense => {
-                    txs.push((it.key, it.raw_payee.get_untracked(), NewTx {
+                    let meta = api::SlipMeta {
+                        payee: it.raw_payee.get_untracked(),
+                        account: it.raw_account.get_untracked(),
+                        reference: it.slip_ref.get_untracked(),
+                    };
+                    let has_meta = meta.has_payee_info() || meta.reference.is_some();
+                    txs.push((it.key, has_meta.then_some(meta), NewTx {
                         kind: Kind::Expense,
                         amount: a,
                         category: it.category.get_untracked(),
@@ -330,13 +363,15 @@ pub fn ScanPage() -> impl IntoView {
         spawn_local(async move {
             let mut done: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut ok_tx = 0usize;
-            for (key, raw_payee, tx) in txs {
-                // จดแบบเดียวกับหน้า Add — ออฟไลน์เข้าคิวในเครื่อง เน็ตกลับมาค่อยส่ง ไม่ทำให้ข้อมูลที่สแกนมาหาย
-                match api::add_tx_with_payee(st, &tx, raw_payee).await {
+            for (key, slip_meta, tx) in txs {
+                // จดแบบเดียวกับหน้า Add พร้อมผูกชื่อผู้รับ + ลายนิ้วมือบัญชี + เลขที่สลิปกันเบิ้ล
+                match api::add_tx_with_slip(st, &tx, slip_meta).await {
                     Ok((saved, _)) => {
                         st.txs.update(|v| {
-                            v.insert(0, saved);
-                            v.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
+                            if !v.iter().any(|x| x.id == saved.id) {
+                                v.insert(0, saved);
+                                v.sort_by(|a, b| b.date.cmp(&a.date).then(b.created_at.cmp(&a.created_at)));
+                            }
                         });
                         done.insert(key);
                         ok_tx += 1;
@@ -425,8 +460,8 @@ pub fn ScanPage() -> impl IntoView {
             <span class="bob" inner_html=move || icons::for_pack(st.pack.get(), "camera", 64, BLUE)></span>
             <b class="hand">{move || tr(st.lang.get(), "แตะเพื่อถ่ายรูปหรือเลือกใบเสร็จ", "Tap to snap or pick receipts")}</b>
             <small class="muted">{move || tr(st.lang.get(),
-                "เลือกได้ทีละหลายใบ (สูงสุด 20) · AI อ่านยอด เช็กซ้ำ และจำชื่อที่คุณตั้งให้ผู้รับซ้ำได้ · รูปไม่ถูกเก็บไว้",
-                "Up to 20 at once · AI reads totals, guards duplicates and remembers names you set for repeat payees · photos are never stored")}</small>
+                "เลือกได้ทีละหลายใบ (สูงสุด 20) · อ่าน MiniQR + ลายนิ้วมือบัญชี จำร้านเดิมแม่นขึ้น · รูปไม่ถูกเก็บไว้",
+                "Up to 20 at once · MiniQR + account fingerprint for repeat shops · photos are never stored")}</small>
         </label>
 
         <Show when=move || items.with(|v| !v.is_empty())>
@@ -476,12 +511,16 @@ fn ReceiptCard(it: Item, all_items: RwSignal<Vec<Item>>) -> impl IntoView {
         mode,
         merchant,
         raw_payee,
+        raw_account,
+        slip_ref,
+        qr_verified,
         remembered,
         person,
         amount,
         category: cat,
         user_picked_cat,
         date,
+        explicit_date,
         slip_kind,
         memo,
         include,
@@ -509,19 +548,28 @@ fn ReceiptCard(it: Item, all_items: RwSignal<Vec<Item>>) -> impl IntoView {
                 <img class="thumb" src=thumb alt=""/>
                 <div class="receipt-main">
                     <div class="row between">
-                        {move || match status.get() {
-                            Status::Waiting => view! { <span class="chip">{tr(st.lang.get(), "รอคิว", "Queued")}</span> }.into_any(),
-                            Status::Reading => view! { <span class="chip reading">{tr(st.lang.get(), "AI กำลังอ่าน...", "AI reading...")}</span> }.into_any(),
-                            Status::Done => match remembered.get() {
-                                Some(raw) => view! {
-                                    <span class="chip ok" title=raw>
-                                        {tr(st.lang.get(), "✨ จำชื่อจากสลิปเดิม ✓", "✨ Remembered payee ✓")}
-                                    </span>
-                                }.into_any(),
-                                None => view! { <span class="chip ok">{tr(st.lang.get(), "อ่านแล้ว ✓", "Read ✓")}</span> }.into_any(),
-                            },
-                            Status::Failed => view! { <span class="chip warn">{tr(st.lang.get(), "อ่านยอดไม่ได้ ใส่เองได้", "Couldn't read — type it")}</span> }.into_any(),
-                        }}
+                        <div class="scan-chips-row">
+                            {move || match status.get() {
+                                Status::Waiting => view! { <span class="chip">{tr(st.lang.get(), "รอคิว", "Queued")}</span> }.into_any(),
+                                Status::Reading => view! { <span class="chip reading">{tr(st.lang.get(), "AI กำลังอ่าน...", "AI reading...")}</span> }.into_any(),
+                                Status::Done => match remembered.get() {
+                                    Some(raw) => view! {
+                                        <span class="chip ok" title=raw>
+                                            {tr(st.lang.get(), "✨ จำชื่อจากสลิปเดิม ✓", "✨ Remembered payee ✓")}
+                                        </span>
+                                    }.into_any(),
+                                    None => view! { <span class="chip ok">{tr(st.lang.get(), "อ่านแล้ว ✓", "Read ✓")}</span> }.into_any(),
+                                },
+                                Status::Failed => view! { <span class="chip warn">{tr(st.lang.get(), "อ่านยอดไม่ได้ ใส่เองได้", "Couldn't read — type it")}</span> }.into_any(),
+                            }}
+                            {move || qr_verified.get().then(|| view! {
+                                <span class="chip mini-tag" title=move || slip_ref.get().unwrap_or_default()>"QR ✓"</span>
+                            })}
+                            {move || raw_account.get().map(|a| {
+                                let label = acct_badge(&a);
+                                view! { <span class="chip mini-tag" title=a>{label}</span> }
+                            })}
+                        </div>
                     </div>
                     <input type="text" maxlength="60"
                         placeholder=move || if mode.get() == SaveMode::Lend {
@@ -539,42 +587,66 @@ fn ReceiptCard(it: Item, all_items: RwSignal<Vec<Item>>) -> impl IntoView {
                                 }
                             }
                         }/>
-                    // ปุ่มเลือกเร็วจากประวัติผู้รับคนนี้ (เช่น เคยโอนให้ทั้งค่าข้าวและค่าหอ หรือ 7-Eleven ซื้อหลายอย่าง)
+                    // ปุ่มเลือกเร็วจากประวัติผู้รับคนนี้ หรือชิปผูกกับร้านเดิมที่เคยจดยอดใกล้เคียงใน 1 แตะ
                     {move || {
-                        if mode.get() != SaveMode::Expense {
+                        if mode.get() != SaveMode::Expense || status.get() != Status::Done {
                             return None;
                         }
-                        let raw = raw_payee.get()?;
+                        let raw = raw_payee.get().unwrap_or_default();
+                        let acct = raw_account.get();
                         let amt = parse_money(&amount.get());
-                        let picks = crate::smart::suggest_payees(st, &raw, false, amt, 3);
                         let cur_note = merchant.get();
                         let cur_cat = cat.get();
-                        let useful = picks.len() > 1 || picks.iter().any(|p| p.note != cur_note || p.category != cur_cat);
-                        if picks.is_empty() || !useful {
-                            return None;
-                        }
                         let l = st.lang.get();
+                        let mem_picks = if !raw.is_empty() || acct.is_some() {
+                            crate::smart::suggest_payees(st, &raw, acct.as_deref(), false, amt, 3)
+                        } else {
+                            Vec::new()
+                        };
+                        let mem_useful = mem_picks.len() > 1 || mem_picks.iter().any(|p| p.note != cur_note || p.category != cur_cat);
+                        let (picks, is_fallback) = if !mem_picks.is_empty() && mem_useful {
+                            (mem_picks, false)
+                        } else if remembered.get().is_none() {
+                            let fb = crate::smart::fallback_shops(st, amt, 3);
+                            let fb_useful = fb.iter().any(|p| p.note != cur_note);
+                            if fb.is_empty() || !fb_useful {
+                                return None;
+                            }
+                            (fb, true)
+                        } else {
+                            return None;
+                        };
+                        let badge_raw = if !raw.is_empty() {
+                            raw
+                        } else {
+                            acct.as_deref().map(acct_badge).unwrap_or_default()
+                        };
                         Some(view! {
-                            <div class="payee-chips" role="group" aria-label=tr(l, "เคยจดผู้รับนี้ว่า", "Past labels for this payee")>
-                                {picks.into_iter().map(|p| {
-                                    let c = category::find_or_other(Kind::Expense, &p.category);
-                                    let note_txt = p.note.clone();
-                                    let note_click = p.note.clone();
-                                    let cat_click = c.id.to_string();
-                                    let raw_click = raw.clone();
-                                    let active = cur_note == p.note && cur_cat == c.id;
-                                    view! {
-                                        <button type="button" class="payee-chip" class:on=active on:click=move |_| {
-                                            merchant.set(note_click.clone());
-                                            cat.set(cat_click.clone());
-                                            user_picked_cat.set(true);
-                                            remembered.set(Some(raw_click.clone()));
-                                        }>
-                                            <span class="pc-ico" inner_html=icons::svg(c.icon, 16, c.color)></span>
-                                            <span>{note_txt}</span>
-                                        </button>
-                                    }
-                                }).collect_view()}
+                            <div>
+                                {is_fallback.then(|| view! {
+                                    <span class="payee-hint-lbl">{tr(l, "ใช่ร้านเดิมนี้ไหม? แตะเพื่อจำให้รอบหน้า:", "Same shop? Tap to remember next time:")}</span>
+                                })}
+                                <div class="payee-chips" role="group" aria-label=tr(l, "เคยจดร้านนี้ว่า", "Past shop labels")>
+                                    {picks.into_iter().map(|p| {
+                                        let c = category::find_or_other(Kind::Expense, &p.category);
+                                        let note_txt = p.note.clone();
+                                        let note_click = p.note.clone();
+                                        let cat_click = c.id.to_string();
+                                        let raw_click = badge_raw.clone();
+                                        let active = cur_note == p.note && cur_cat == c.id;
+                                        view! {
+                                            <button type="button" class="payee-chip" class:on=active on:click=move |_| {
+                                                merchant.set(note_click.clone());
+                                                cat.set(cat_click.clone());
+                                                user_picked_cat.set(true);
+                                                remembered.set(Some(raw_click.clone()));
+                                            }>
+                                                <span class="pc-ico" inner_html=icons::svg(c.icon, 16, c.color)></span>
+                                                <span>{note_txt}</span>
+                                            </button>
+                                        }
+                                    }).collect_view()}
+                                </div>
                             </div>
                         })
                     }}
@@ -613,21 +685,29 @@ fn ReceiptCard(it: Item, all_items: RwSignal<Vec<Item>>) -> impl IntoView {
                 </button>
             </div>
 
-            // เตือนกันจดซ้ำ (เช็กทั้งประวัติจริงและใบก่อนหน้าในชุดเดียวกัน)
+            // เตือนกันจดซ้ำ (เช็กทั้งเลขที่รายการเป๊ะ + ประวัติวันเดียวกัน และใบก่อนหน้าในชุดเดียวกัน)
             {move || {
                 if mode.get() != SaveMode::Expense {
                     return None;
                 }
                 let l = st.lang.get();
                 let amt = parse_money(&amount.get()).filter(|a| *a > 0.0)?;
-                let d = NaiveDate::parse_from_str(&date.get(), "%Y-%m-%d").unwrap_or_else(|_| i18n::today());
+                let today = i18n::today();
+                let d_parsed = NaiveDate::parse_from_str(&date.get(), "%Y-%m-%d").ok();
+                let check_date = if explicit_date.get() { d_parsed } else { None };
                 let m = merchant.get();
-                let tx_dup = st.txs.with(|txs| plan::find_receipt_duplicate(txs, amt, d, Some(&m)).cloned());
-                if let Some(dup) = tx_dup {
+                let sref = slip_ref.get();
+                let tx_dup = st.txs.with(|txs| {
+                    plan::find_receipt_duplicate_smart(txs, amt, check_date, today, Some(&m), sref.as_deref())
+                        .map(|(tx, exact)| (tx.clone(), exact))
+                });
+                if let Some((dup, exact_ref)) = tx_dup {
                     let what = dup.note.filter(|n| !n.is_empty()).unwrap_or_else(|| tr(l, "รายการเดิม", "existing entry").into());
-                    let msg = match l {
-                        Lang::Th => format!("น่าจะซ้ำกับ \"{what}\" {} ({}) · คุณฮูกเลยเอาติ๊กออกให้ก่อน", money(dup.amount), i18n::date_short(l, dup.date)),
-                        Lang::En => format!("Looks like duplicate of \"{what}\" {} ({}) · unchecked", money(dup.amount), i18n::date_short(l, dup.date)),
+                    let msg = match (l, exact_ref) {
+                        (Lang::Th, true) => format!("สลิปใบนี้บันทึกไปแล้ว (เลขที่รายการตรงกับ \"{what}\" {}) · คุณฮูกเอาติ๊กออกให้ก่อน", money(dup.amount)),
+                        (Lang::En, true) => format!("This slip is already recorded (matching ref with \"{what}\" {}) · unchecked", money(dup.amount)),
+                        (Lang::Th, false) => format!("น่าจะซ้ำกับ \"{what}\" {} ({}) · คุณฮูกเลยเอาติ๊กออกให้ก่อน", money(dup.amount), i18n::date_short(l, dup.date)),
+                        (Lang::En, false) => format!("Looks like duplicate of \"{what}\" {} ({}) · unchecked", money(dup.amount), i18n::date_short(l, dup.date)),
                     };
                     return Some(view! {
                         <div class="scan-banner dup">
@@ -639,11 +719,17 @@ fn ReceiptCard(it: Item, all_items: RwSignal<Vec<Item>>) -> impl IntoView {
                 let d_str = date.get();
                 let batch_dup = all_items.with(|all| {
                     all.iter().any(|o| {
-                        o.key < key
-                            && o.mode.get() == SaveMode::Expense
-                            && o.include.get()
-                            && parse_money(&o.amount.get()).is_some_and(|oa| (oa - amt).abs() < 0.5)
-                            && o.date.get() == d_str
+                        if o.key >= key || o.mode.get() != SaveMode::Expense || !o.include.get() {
+                            return false;
+                        }
+                        let oref = o.slip_ref.get();
+                        if same_slip_refs(sref.as_deref(), oref.as_deref()) {
+                            return true;
+                        }
+                        if distinct_slip_refs(sref.as_deref(), oref.as_deref()) {
+                            return false;
+                        }
+                        parse_money(&o.amount.get()).is_some_and(|oa| (oa - amt).abs() < 0.5) && o.date.get() == d_str
                     })
                 });
                 batch_dup.then(|| view! {
@@ -701,18 +787,24 @@ fn ReceiptCard(it: Item, all_items: RwSignal<Vec<Item>>) -> impl IntoView {
                 Some(view! { <p class="small muted">{msg}</p> })
             }}
 
-            // คุณจิ้งจอกทักเมื่อสลิปดูเหมือนโอนให้บุคคล/หารค่าข้าว
+            // คุณจิ้งจอกทักเมื่อสลิปดูเหมือนโอนให้บุคคล/หารค่าข้าว (ซ่อนเมื่อจำได้ว่าเป็นร้านเดิมหรือผู้ใช้เปลี่ยนชื่อเป็นร้านแล้ว)
             {move || {
-                if mode.get() != SaveMode::Expense {
+                if mode.get() != SaveMode::Expense || remembered.get().is_some() {
                     return None;
                 }
                 let l = st.lang.get();
                 let m = merchant.get();
+                let raw = raw_payee.get();
                 let memo_v = memo.get();
                 let sk = slip_kind.get();
                 let nick = st.profile.with(|p| p.as_ref().and_then(|p| p.nickname.clone()));
                 let is_self = plan::looks_like_self_transfer(Some(&m), memo_v.as_deref(), sk.as_deref(), nick.as_deref());
-                let is_person = !is_self && plan::looks_like_person_transfer(Some(&m), memo_v.as_deref(), sk.as_deref());
+                // ถ้าผู้ใช้พิมพ์แก้ชื่อเป็นชื่อร้านแล้ว (ไม่ใช่ชื่อบุคคล) ให้ไม่ยึดติด slip_kind เก่าจาก AI
+                let renamed_to_shop = raw.as_deref().is_some_and(|r| r.trim() != m.trim())
+                    && !m.trim().is_empty()
+                    && !piggy_core::guess::is_bare_person_name(&m);
+                let eff_sk = if renamed_to_shop { None } else { sk.as_deref() };
+                let is_person = !is_self && plan::looks_like_person_transfer(Some(&m), memo_v.as_deref(), eff_sk);
                 is_person.then(|| view! {
                     <div class="scan-banner fox">
                         {sticker(Who::Fox, l, 26)}
@@ -759,7 +851,10 @@ fn ReceiptCard(it: Item, all_items: RwSignal<Vec<Item>>) -> impl IntoView {
                     }}
                 </div>
             </Show>
-            <input type="date" prop:value=move || date.get() on:input=move |e| date.set(event_target_value(&e))/>
+            <input type="date" prop:value=move || date.get() on:input=move |e| {
+                date.set(event_target_value(&e));
+                explicit_date.set(true);
+            }/>
         </div>
     }
 }

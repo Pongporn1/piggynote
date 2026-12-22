@@ -671,7 +671,13 @@ async fn backup(input: &Value, deep: bool) -> Result<Value> {
         input["reasoning_effort"] = Value::from("low");
     }
     let input = &input;
-    let order: &[&str] = if deep { &DEEP_ORDER } else { &FAST_ORDER };
+    let order: &[&str] = if image {
+        &VISION_ORDER
+    } else if deep {
+        &DEEP_ORDER
+    } else {
+        &FAST_ORDER
+    };
     let rank = |name: &str| order.iter().position(|n| *n == name).unwrap_or(order.len());
     // ตัวที่ใช้ได้ตอนนี้ (อ่านรูปได้ถ้าคำขอมีรูป และไม่ได้ถูกพักอยู่) ตามลำดับ BACKUPS_ORDER
     let list: Vec<(&'static Backup, String)> = BACKUPS
@@ -708,6 +714,10 @@ async fn backup(input: &Value, deep: bool) -> Result<Value> {
 const HEDGE_SECS: u64 = 4;
 const HEDGE_DEEP_SECS: u64 = 5;
 
+/// งานอ่านสลิป/รูปภาพภาษาไทย: จัดลำดับโมเดลที่อ่านอักขระไทยแม่นที่สุดก่อน (Gemini มี hedge 4 วิไป Gemma/Nemotron อัตโนมัติ)
+const VISION_ORDER: [&str; 9] = [
+    "gemini-hydrogen", "gemma-26b", "nemotron-vl", "openrouter-free", "groq-gpt-oss", "nemotron-ultra", "nemotron-lightning", "nemotron-bolt", "groq-qwen",
+];
 /// คำถามทั่วไป: ตัวที่ตอบไวและตามคำสั่ง/ref แม่นก่อน (รูปจะกรองเอา vision-only ออกอัตโนมัติ) · Gemini ไว้ท้าย
 const FAST_ORDER: [&str; 9] = [
     "groq-gpt-oss", "nemotron-ultra", "nemotron-vl", "nemotron-lightning", "gemma-26b", "nemotron-bolt", "groq-qwen", "openrouter-free", "gemini-hydrogen",
@@ -758,7 +768,7 @@ async fn try_one(b: &'static Backup, key: &str, input: &Value) -> Result<Value> 
 /// รอตัวสำรองแต่ละตัวได้นานสุดกี่วินาที (อ่านรูปตัดไวกว่าข้อความ) — เกินนี้ข้ามไปตัวถัดไป
 const BACKUP_TIMEOUT_SECS: u64 = 15;
 const GEMINI_TIMEOUT_SECS: u64 = 25;
-const VISION_HEDGE_SECS: u64 = 4;
+const VISION_HEDGE_SECS: u64 = 6;
 const CF_VISION_TIMEOUT_SECS: u64 = 16;
 const CF_TEXT_FAST_TIMEOUT_SECS: u64 = 18;
 const CF_TEXT_DEEP_TIMEOUT_SECS: u64 = 28;

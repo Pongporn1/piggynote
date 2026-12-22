@@ -252,7 +252,7 @@ pub async fn run_tracked(
     source: AgentSource,
     a: Action,
     ask_open: Option<crate::cast::AskOpen>,
-    slip_payee: Option<String>,
+    slip: Option<api::SlipMeta>,
 ) -> Result<(String, Option<String>), String> {
     let l = st.lang.get_untracked();
     let uid = agent_log::account_id(st);
@@ -261,7 +261,7 @@ pub async fn run_tracked(
         return Ok((tr(l, "ดำเนินการไปแล้ว", "Already applied").into(), None));
     }
     let summary = piggy_core::agent::describe(&a, l == Lang::Th);
-    let (msg, undo) = run_inner(st, a, ask_open, slip_payee).await?;
+    let (msg, undo) = run_inner(st, a, ask_open, slip).await?;
     if !changes {
         return Ok((msg, None));
     }
@@ -274,7 +274,7 @@ async fn run_inner(
     st: AppState,
     a: Action,
     ask_open: Option<crate::cast::AskOpen>,
-    slip_payee: Option<String>,
+    slip: Option<api::SlipMeta>,
 ) -> Result<(String, Option<UndoOp>), String> {
     let l = st.lang.get_untracked();
     let today = st.clock.get_untracked().today;
@@ -282,8 +282,8 @@ async fn run_inner(
     match a {
         Action::AddTx { kind, amount, category, note, date } => {
             let tx = NewTx { kind, amount, category, note, date: date.unwrap_or(today) };
-            let has_payee = slip_payee.is_some();
-            let (saved, queued) = api::add_tx_with_payee(st, &tx, slip_payee).await?;
+            let has_payee = slip.as_ref().is_some_and(api::SlipMeta::has_payee_info);
+            let (saved, queued) = api::add_tx_with_slip(st, &tx, slip).await?;
             let saved_id = saved.id.clone();
             st.txs.update(|v| {
                 v.insert(0, saved);

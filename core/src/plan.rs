@@ -259,8 +259,90 @@ pub fn parse_receipt_json(text: &str) -> Option<crate::model::ReceiptGuess> {
         .get("memo")
         .and_then(|m| m.as_str())
         .map(|m| m.trim().chars().take(60).collect::<String>())
-        .filter(|m| !m.is_empty());
-    Some(crate::model::ReceiptGuess { merchant, total, date, category, slip_kind, memo })
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("null"));
+    let opt_clean = |keys: &[&str], max_len: usize| -> Option<String> {
+        keys.iter().find_map(|k| {
+            v.get(*k)
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim().chars().filter(|c| !c.is_control()).take(max_len).collect::<String>())
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null"))
+        })
+    };
+    let account = opt_clean(&["account", "recipient_account", "acct"], 40);
+    let bank = opt_clean(&["bank", "recipient_bank"], 32);
+    let reference = opt_clean(&["ref", "reference", "trans_ref"], 64);
+    Some(crate::model::ReceiptGuess { merchant, total, date, category, slip_kind, memo, account, bank, reference })
+}
+
+/// ข้อมูลที่ถอดได้จาก MiniQR มาตรฐานสลิปโอนเงินธนาคารไทย (ITMX / BOT EMVCo TLV)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MiniQr {
+    /// รหัสธนาคารผู้โอน 3 หลัก เช่น "004" (กสิกร), "014" (ไทยพาณิชย์)
+    pub bank_code: String,
+    /// เลขที่อ้างอิงเฉพาะรายการ (transRef) แม่น 100% ระดับบิต
+    pub trans_ref: String,
+}
+
+fn parse_tlv(s: &str) -> Vec<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut out = Vec::new();
+    while i + 4 <= bytes.len() {
+        let tag = &s[i..i + 2];
+        let len_str = &s[i + 2..i + 4];
+        let Ok(len) = len_str.parse::<usize>() else { break };
+        let start = i + 4;
+        let end = start + len;
+        if end > bytes.len() || !s.is_char_boundary(start) || !s.is_char_boundary(end) {
+            break;
+        }
+        out.push((tag, &s[start..end]));
+        i = end;
+    }
+    out
+}
+
+/// ถอดรหัสข้อความจาก MiniQR บนสลิปโอนเงินไทย (คืน None ถ้าไม่ใช่ MiniQR สลิป เช่น เป็น PromptPay QR จ่ายเงิน)
+pub fn parse_thai_slip_qr(raw: &str) -> Option<MiniQr> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 24 || trimmed.len() > 256 || !trimmed.is_ascii() {
+        return None;
+    }
+    let top = parse_tlv(trimmed);
+    let inner_val = top.iter().find(|(t, _)| *t == "00")?.1;
+    // Thai Slip Verify MiniQR มี tag 00 เป็น sub-TLV ที่มี sub-tag 00 = "000001", 01 = รหัสธนาคาร 3 หลัก, 02 = transRef
+    let sub = parse_tlv(inner_val);
+    let aid = sub.iter().find(|(t, _)| *t == "00")?.1;
+    if aid != "000001" {
+        return None;
+    }
+    let bank_code = sub.iter().find(|(t, _)| *t == "01")?.1.trim();
+    let trans_ref = sub.iter().find(|(t, _)| *t == "02")?.1.trim();
+    if bank_code.len() != 3 || !bank_code.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if trans_ref.len() < 6 || trans_ref.len() > 60 || !trans_ref.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    Some(MiniQr { bank_code: bank_code.to_string(), trans_ref: trans_ref.to_string() })
+}
+
+/// แปลงเลขที่รายการสลิปเป็น Idempotency-Key มาตรฐาน ("slip-<alnum>") — ใช้เก็บใน source_key เพื่อกันจดซ้ำ 100%
+pub fn slip_source_key(reference: &str) -> Option<String> {
+    let norm: String = reference
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .take(48)
+        .collect();
+    (norm.len() >= 8).then(|| format!("slip-{norm}"))
+}
+
+/// ดึงเลขที่รายการสลิป (ตัวเล็ก, alnum ล้วน) ออกจาก Tx.source_key (เช่น "client:slip-016356..." → Some("016356..."))
+pub fn tx_slip_ref(source_key: Option<&str>) -> Option<&str> {
+    let sk = source_key?.trim();
+    let rest = sk.strip_prefix("client:slip-").or_else(|| sk.strip_prefix("slip-"))?;
+    (rest.len() >= 8).then_some(rest)
 }
 
 /// ตัดคำนำหน้าชื่อ (นาย/นางสาว/น.ส./คุณ/Mr./Ms.) ออกจากชื่อผู้รับโอนบนสลิป
@@ -283,20 +365,79 @@ pub fn clean_person_name(raw: &str) -> String {
     s.chars().take(40).collect()
 }
 
-/// ตรวจว่าสลิปน่าจะซ้ำกับรายจ่ายที่เคยจดไว้แล้ว (ยอดต่าง < 0.50 บาท ภายใน ±2 วัน, ให้คะแนนชื่อร้านคล้ายกันก่อน)
-pub fn find_receipt_duplicate<'a>(txs: &'a [Tx], amount: f64, date: NaiveDate, merchant: Option<&str>) -> Option<&'a Tx> {
+/// ตรวจว่าสลิปน่าจะซ้ำกับรายจ่ายที่เคยจดไว้แล้ว — คืน `(รายการที่ซ้ำ, ตรงจากเลขที่อ้างอิงเป๊ะไหม)`
+///
+/// 1. ถ้าเลขที่รายการ (`reference`) ตรงกับ `source_key` ("client:slip-...") หรือโน้ตของรายการเดิม → ซ้ำ 100% แม้คนละวัน
+/// 2. ถ้ารู้วันที่บนสลิปชัดเจน (`date = Some(d)`) → เช็กเฉพาะ **วันเดียวกัน** (ไม่ตีธงซ้ำข้ามวันเวลาซื้อร้านประจำราคาเดิมทุกวัน)
+/// 3. ถ้าทั้งสลิปใหม่และรายการเดิมต่างก็มี `slip-` ref และไม่ตรงกัน → พิสูจน์ได้ว่าเป็นคนละใบ (ไม่ซ้ำแม้ซื้อวันเดียวกันยอดเดียวกัน)
+/// 4. ถ้าอ่านวันที่บนสลิปไม่ได้ (`date = None`) → ผ่อนปรนเช็ก `±1 วัน` รอบ `fallback_today`
+pub fn find_receipt_duplicate_smart<'a>(
+    txs: &'a [Tx],
+    amount: f64,
+    date: Option<NaiveDate>,
+    fallback_today: NaiveDate,
+    merchant: Option<&str>,
+    reference: Option<&str>,
+) -> Option<(&'a Tx, bool)> {
+    let norm_ref = reference.and_then(slip_source_key).map(|k| k.trim_start_matches("slip-").to_string());
+    if let Some(ref nr) = norm_ref {
+        let last8 = if nr.len() >= 8 { Some(&nr[nr.len() - 8..]) } else { None };
+        if let Some(hit) = txs.iter().find(|x| {
+            if tx_slip_ref(x.source_key.as_deref()).is_some_and(|r| r == nr) {
+                return true;
+            }
+            if let Some(tail) = last8 {
+                let note_alnum: String = x
+                    .note
+                    .as_deref()
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                if note_alnum.contains(tail) {
+                    return true;
+                }
+            }
+            false
+        }) {
+            return Some((hit, true));
+        }
+    }
     if !(amount.is_finite() && amount > 0.0) {
         return None;
     }
     let m_norm = merchant.map(|m| m.trim().to_lowercase()).filter(|m| m.chars().count() >= 2);
+    let target_day = date.unwrap_or(fallback_today);
+    let max_day_diff = if date.is_some() { 0 } else { 1 };
     txs.iter()
-        .filter(|x| x.kind == Kind::Expense && (x.amount - amount).abs() < 0.5 && (x.date - date).num_days().abs() <= 2)
+        .filter(|x| {
+            if x.kind != Kind::Expense || (x.amount - amount).abs() >= 0.5 {
+                return false;
+            }
+            if (x.date - target_day).num_days().abs() > max_day_diff {
+                return false;
+            }
+            // ทั้งสองใบมีเลขที่สลิปชัดเจนแต่ไม่ตรงกัน → คนละใบแน่นอน (เช่น ซื้อน้ำ ฿42 สองแก้ววันเดียวกัน)
+            if let (Some(nr), Some(existing_ref)) = (&norm_ref, tx_slip_ref(x.source_key.as_deref())) {
+                if nr != existing_ref {
+                    return false;
+                }
+            }
+            true
+        })
         .min_by_key(|x| {
-            let day_diff = (x.date - date).num_days().abs();
+            let day_diff = (x.date - target_day).num_days().abs();
             let note_norm = x.note.as_deref().map(|n| n.trim().to_lowercase()).filter(|n| n.chars().count() >= 2);
             let overlap = matches!((&m_norm, &note_norm), (Some(m), Some(n)) if m.contains(n.as_str()) || n.contains(m.as_str()));
             (day_diff, !overlap)
         })
+        .map(|tx| (tx, false))
+}
+
+/// ตรวจว่าสลิปน่าจะซ้ำกับรายจ่ายที่เคยจดไว้แล้ว (วันเดียวกัน, ยอดต่าง < 0.50 บาท, ให้คะแนนชื่อร้านคล้ายกันก่อน)
+pub fn find_receipt_duplicate<'a>(txs: &'a [Tx], amount: f64, date: NaiveDate, merchant: Option<&str>) -> Option<&'a Tx> {
+    find_receipt_duplicate_smart(txs, amount, Some(date), date, merchant, None).map(|(tx, _)| tx)
 }
 
 /// ตรวจว่าสลิปดูเหมือน "โอนเข้าบัญชีตัวเอง / ย้ายเงิน / เก็บออม"
@@ -495,5 +636,47 @@ mod tests {
         assert!(looks_like_self_transfer(Some("นาย สมชาย"), Some("ย้ายเงินออมเงิน"), None, None));
         assert!(looks_like_self_transfer(Some("คุณสมชาย ใจดี"), None, None, Some("สมชาย")));
         assert!(!looks_like_self_transfer(Some("นาย ธนากร"), Some("หารหมูกระทะ"), Some("transfer_person"), Some("บอล")));
+    }
+
+    #[test]
+    fn miniqr_and_smart_duplicate_detection() {
+        // KBank MiniQR TLV (tag 00 len 45 -> subtag 00=000001 (10), 01=004 (7), 02=24-char transRef (28))
+        let qr = "00450006000001010300402240141234567890ABCDE1234565102TH9104ABCD";
+        let parsed = parse_thai_slip_qr(qr).unwrap();
+        assert_eq!(parsed.bank_code, "004");
+        assert_eq!(parsed.trans_ref, "0141234567890ABCDE123456");
+        assert_eq!(slip_source_key(&parsed.trans_ref).as_deref(), Some("slip-0141234567890abcde123456"));
+        // PromptPay payment QR (not a slip) must return None
+        assert!(parse_thai_slip_qr("00020101021129370016A000000677010111011300668123456785802TH53037646304ABCD").is_none());
+
+        // Extended JSON fields: account, bank, ref
+        let g = parse_receipt_json(r#"{"merchant":"นายภาสกร พุทธพงศกร","total":42,"date":"2026-12-22","account":"xxx-x-x1234-x","bank":"KBank","ref":"016356183045COR01234"}"#).unwrap();
+        assert_eq!(g.account.as_deref(), Some("xxx-x-x1234-x"));
+        assert_eq!(g.bank.as_deref(), Some("KBank"));
+        assert_eq!(g.reference.as_deref(), Some("016356183045COR01234"));
+
+        // 1) คนละวัน (เมื่อวาน 21 ธ.ค. vs วันนี้ 22 ธ.ค.) ยอด ฿42 เท่ากัน → ต้องไม่ตีธงซ้ำ!
+        let mut yesterday = exp("2026-12-21", 42.0, "drink");
+        yesterday.id = "yday".into();
+        yesterday.note = Some("ร้านน้ำหอ6ชาย มช.".into());
+        assert!(find_receipt_duplicate_smart(&[yesterday.clone()], 42.0, Some(d("2026-12-22")), d("2026-12-22"), Some("ร้านน้ำหอ6ชาย มช."), None).is_none());
+
+        // 2) วันเดียวกัน แต่ทั้งสองใบมีเลขที่รายการต่างกัน (ซื้อน้ำ 2 แก้ววันเดียวกัน) → ไม่ซ้ำ!
+        let mut today_cup1 = exp("2026-12-22", 42.0, "drink");
+        today_cup1.id = "cup1".into();
+        today_cup1.source_key = Some("client:slip-016356183045cor00001".into());
+        assert!(find_receipt_duplicate_smart(&[today_cup1.clone()], 42.0, Some(d("2026-12-22")), d("2026-12-22"), Some("ร้านน้ำ"), Some("016356183045COR00002")).is_none());
+
+        // 3) เลขที่รายการตรงกันเป๊ะ → ซ้ำ 100% แม้สลิปอ่านวันที่ผิด!
+        let cup1_list = [today_cup1];
+        let (hit, exact) = find_receipt_duplicate_smart(&cup1_list, 42.0, Some(d("2026-12-23")), d("2026-12-23"), None, Some("016356183045COR00001")).unwrap();
+        assert_eq!(hit.id, "cup1");
+        assert!(exact);
+
+        // 4) ถ้าอ่านวันที่บนสลิปไม่ได้ (None) → เช็ก ±1 วันรอบ fallback_today
+        let yday_list = [yesterday];
+        let (hit2, exact2) = find_receipt_duplicate_smart(&yday_list, 42.0, None, d("2026-12-22"), Some("ร้านน้ำหอ6ชาย มช."), None).unwrap();
+        assert_eq!(hit2.id, "yday");
+        assert!(!exact2);
     }
 }

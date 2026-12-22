@@ -689,8 +689,9 @@ async fn answer(mut c: Chat, data: crate::context::Data, ai: Ai) -> Result<Respo
     } else {
         (String::new(), vec![])
     };
-    // มีรูป: อ่านทุกรูปพร้อมกันเป็นโครงสร้าง แล้วให้ "โค้ด" เทียบกับสมุดบัญชีว่าจดแล้วหรือยัง (AI ไม่ต้องเดา)
-    let reads = futures_util::future::join_all(images.iter().map(|img| crate::context::read_image(&ai, SCOUT, img, today, &user_name))).await;
+    // มีรูป: อ่านทุกรูปพร้อมกันเป็นโครงสร้าง (ส่งรายชื่อคู่โอนที่จำไว้ช่วยแก้อักขระไทยเพี้ยน) แล้วให้ "โค้ด" เทียบกับสมุดบัญชี
+    let hints = if images.is_empty() { Vec::new() } else { crate::context::payee_hints(&data.profile, &data.txs, 30) };
+    let reads = futures_util::future::join_all(images.iter().map(|img| crate::context::read_image(&ai, SCOUT, img, today, &user_name, &hints))).await;
     let checks: Vec<Option<crate::context::Check>> = reads.into_iter().map(|r| r.map(|s| crate::context::slip_check(&s, &data.txs, today))).collect();
     // โอนให้ผู้รับเดิม → ชื่อที่ผู้ใช้มักตั้งให้ (จำจากสลิปก่อนๆ) ใช้เติมการ์ด "จด" แทนชื่อบนสลิป
     let picks: Vec<Option<piggy_core::payee::Pick>> = checks
@@ -1209,9 +1210,23 @@ fn slip_payee_for_action(
 ) -> Option<serde_json::Value> {
     let piggy_core::agent::Action::AddTx { kind, amount, note, date, .. } = action else { return None };
     let index = matching_missing_photo(action, checks, today)?;
-    let payee = checks[index].as_ref()?.slip.counterparty()?;
+    let slip = &checks[index].as_ref()?.slip;
+    let payee = slip.counterparty()?;
     let remembered = picks.get(index).and_then(Option::as_ref).is_some_and(|p| note.as_ref() == Some(&p.note));
-    Some(serde_json::json!({ "amount": amount, "kind": kind, "date": date, "payee": payee, "remembered": remembered }))
+    let mut obj = serde_json::json!({
+        "amount": amount,
+        "kind": kind,
+        "date": date,
+        "payee": payee,
+        "remembered": remembered,
+    });
+    if let Some(acct) = slip.party_account_key() {
+        obj["account"] = serde_json::Value::String(acct);
+    }
+    if let Some(r) = slip.reference.as_deref() {
+        obj["reference"] = serde_json::Value::String(r.to_string());
+    }
+    Some(obj)
 }
 
 /// เอาการ์ดของสลิปที่จดแล้วออก แล้วเติมการ์ดให้สลิปที่ยังไม่จด

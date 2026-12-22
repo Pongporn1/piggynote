@@ -347,4 +347,13 @@ pub struct ReceiptGuess {
     /// บันทึกช่วยจำบนสลิป (ถ้ามี)
     #[serde(default)]
     pub memo: Option<String>,
+    /// เลขบัญชี/พร้อมเพย์ผู้รับที่ถูกปิดบางส่วน (เช่น "xxx-x-x1234-x") — ใช้เป็นลายนิ้วมือร้านค้า
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// ชื่อหรือรหัสธนาคารผู้รับ (เช่น "KBank", "SCB", "PromptPay")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank: Option<String>,
+    /// เลขที่อ้างอิงสลิป (transRef จาก MiniQR หรือ OCR) — ใช้กันจดซ้ำแบบแม่นยำ 100%
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
 }

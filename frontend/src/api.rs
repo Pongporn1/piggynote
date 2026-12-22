@@ -657,12 +657,29 @@ pub async fn delete_tx(st: AppState, id: &str) -> Result<(), String> {
 
 const LOCAL_PREFIX: &str = "local-";
 
+/// ข้อมูลจากสลิปที่ผูกมากับรายการ (ใช้จำผู้รับ + ลายนิ้วมือบัญชี + กันจดซ้ำด้วยเลขที่รายการ)
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlipMeta {
+    pub payee: Option<String>,
+    pub account: Option<String>,
+    pub reference: Option<String>,
+}
+
+impl SlipMeta {
+    pub fn has_payee_info(&self) -> bool {
+        self.payee.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || self.account.as_deref().is_some_and(|s| !s.trim().is_empty())
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct QueuedTx {
     #[serde(flatten)]
     tx: Tx,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     slip_payee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slip_account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_key: Option<String>,
 }
@@ -688,12 +705,19 @@ fn save_queue(q: &[QueuedTx]) {
 /// จดรายการ: ส่งขึ้นเซิร์ฟเวอร์ — ถ้าไม่มีเน็ต เก็บไว้ในเครื่องก่อน
 /// คืน (รายการ, เก็บไว้ในเครื่องหรือเปล่า)
 pub async fn add_tx_or_queue(st: AppState, tx: &NewTx) -> Result<(Tx, bool), String> {
-    add_tx_with_payee(st, tx, None).await
+    add_tx_with_slip(st, tx, None).await
 }
 
-pub async fn add_tx_with_payee(st: AppState, tx: &NewTx, slip_payee: Option<String>) -> Result<(Tx, bool), String> {
+/// จดรายการจากสลิปพร้อมผูกชื่อผู้รับ + ลายนิ้วมือเลขบัญชี + เลขที่อ้างอิงสลิป (เป็น Idempotency-Key กันจดซ้ำระดับฐานข้อมูล)
+pub async fn add_tx_with_slip(st: AppState, tx: &NewTx, slip: Option<SlipMeta>) -> Result<(Tx, bool), String> {
     let gen = SESSION_GEN.with(std::cell::Cell::get);
-    let client_key = new_client_key();
+    let slip_payee = slip.as_ref().and_then(|s| s.payee.clone());
+    let slip_account = slip.as_ref().and_then(|s| s.account.clone());
+    let client_key = slip
+        .as_ref()
+        .and_then(|s| s.reference.as_deref())
+        .and_then(piggy_core::plan::slip_source_key)
+        .unwrap_or_else(new_client_key);
     // ถ้ามีรายการรอส่งค้างอยู่ ลองส่งคิวก่อน (กรณีเน็ตกลับมาแล้วจะได้ไม่ต้องค้างออฟไลน์)
     if !queued_entries().is_empty() {
         flush_queue(st).await;
@@ -708,7 +732,7 @@ pub async fn add_tx_with_payee(st: AppState, tx: &NewTx, slip_payee: Option<Stri
         }
         match result {
             Ok(t) => {
-                stage_payee(slip_payee.as_deref(), &t.id);
+                stage_payee(slip_payee.as_deref(), slip_account.as_deref(), &t.id);
                 return Ok((t, false));
             }
             Err(e) if e != "offline" => return Err(e),
@@ -723,10 +747,10 @@ pub async fn add_tx_with_payee(st: AppState, tx: &NewTx, slip_payee: Option<Stri
         note: tx.note.clone(),
         date: tx.date,
         created_at: js_sys::Date::new_0().to_iso_string().as_string(),
-        source_key: None,
+        source_key: client_key.starts_with("slip-").then(|| format!("client:{client_key}")),
     };
     let mut q = queued_entries();
-    q.push(QueuedTx { tx: local.clone(), slip_payee, client_key: Some(client_key) });
+    q.push(QueuedTx { tx: local.clone(), slip_payee, slip_account, client_key: Some(client_key) });
     save_queue(&q);
     st.pending.set(q.len());
     st.offline.set(true);
@@ -752,7 +776,7 @@ fn should_retry_queue_err(err: &str) -> bool {
 pub async fn flush_queue(st: AppState) -> usize {
     let gen = SESSION_GEN.with(std::cell::Cell::get);
     let mut sent = 0;
-    while let Some(QueuedTx { tx: local, slip_payee, client_key }) = queued_entries().into_iter().next() {
+    while let Some(QueuedTx { tx: local, slip_payee, slip_account, client_key }) = queued_entries().into_iter().next() {
         let new = NewTx {
             kind: local.kind,
             amount: local.amount,
@@ -772,7 +796,7 @@ pub async fn flush_queue(st: AppState) -> usize {
         let mut q = queued_entries();
         if let Ok(saved) = result.as_ref() {
             if q.iter().any(|entry| entry.tx.id == local.id) {
-                stage_payee(slip_payee.as_deref(), &saved.id);
+                stage_payee(slip_payee.as_deref(), slip_account.as_deref(), &saved.id);
             }
         }
         q.retain(|entry| entry.tx.id != local.id);
@@ -812,10 +836,13 @@ fn save_pending_payees(links: &[piggy_core::payee::PayeeLink]) {
     }
 }
 
-fn stage_payee(payee: Option<&str>, id: &str) {
-    let Some(payee) = payee else { return };
+fn stage_payee(payee: Option<&str>, account: Option<&str>, id: &str) {
+    let p = payee.unwrap_or("");
+    if p.trim().is_empty() && account.is_none() {
+        return;
+    }
     let mut links = pending_payees();
-    if piggy_core::payee::remember(&mut links, payee, id) {
+    if piggy_core::payee::remember_with_account(&mut links, p, account, id) {
         save_pending_payees(&links);
     }
 }
@@ -1086,9 +1113,20 @@ pub async fn delete_loan(st: AppState, id: &str) -> Result<(), String> {
     authed(st, M::Delete, &format!("/api/loans/{id}"), None).await.map(|_| ())
 }
 
-/// ส่งรูปใบเสร็จ (data URL ที่ย่อแล้ว) ให้ AI อ่าน
-pub async fn scan_receipt(st: AppState, data_url: String) -> Result<ReceiptGuess, String> {
-    let body = serde_json::json!({ "image": data_url, "today": crate::i18n::today() }).to_string();
+/// ส่งรูปใบเสร็จ (data URL ที่ย่อแล้ว) พร้อมรายชื่อผู้รับที่จำไว้และเลข MiniQR (ถ้าถอดได้ในเครื่อง) ให้ AI อ่าน
+pub async fn scan_receipt(
+    st: AppState,
+    data_url: String,
+    hints: Vec<String>,
+    qr_ref: Option<String>,
+) -> Result<ReceiptGuess, String> {
+    let body = serde_json::json!({
+        "image": data_url,
+        "today": crate::i18n::today(),
+        "hints": hints,
+        "qr_ref": qr_ref,
+    })
+    .to_string();
     call(st, M::Post, "/api/receipts/scan", Some(body)).await
 }
 
@@ -1260,6 +1298,10 @@ pub struct SlipPayee {
     pub date: Option<chrono::NaiveDate>,
     #[serde(default)]
     pub remembered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
 }
 
 #[derive(serde::Deserialize)]

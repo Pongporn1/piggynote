@@ -3480,6 +3480,15 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   box-shadow: 1.5px 1.5px 0 var(--shadow);
 }
 .payee-chip .pc-ico { display: inline-flex; align-items: center; }
+.payee-hint-lbl {
+  display: block; font-size: .74rem; color: var(--ink-soft);
+  margin: 4px 0 2px; line-height: 1.25;
+}
+.scan-chips-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.chip.mini-tag {
+  font-size: .7rem; padding: 2px 7px; opacity: .88;
+  background: color-mix(in srgb, var(--blue) 22%, var(--card));
+}
 
 .agent-cat-row {
   grid-column: 1 / -1;
@@ -3544,6 +3553,7 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
 :root[data-theme="dark"] .agent-impact.caution { background: #3f351f; color: #ffe7a8; }
 :root[data-theme="dark"] .agent-impact.danger { background: #412331; color: #ffb4c8; border-color: #e68aa0; }
 :root[data-theme="dark"] .payee-chip.on { background: #214034; }
+:root[data-theme="dark"] .chip.mini-tag { background: #26384d; color: #cfe6ff; }
 :root[data-theme="dark"] .agent-cat-btn.on { background: #2c3e55; }
 :root[data-theme="dark"] .proactive-card.high { background: #36202c; border-left-color: #e68aa0; }
 :root[data-theme="dark"] .proactive-card.med { background: #1e332b; }
@@ -3553,6 +3563,7 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   :root:not([data-theme="light"]) .agent-impact.caution { background: #3f351f; color: #ffe7a8; }
   :root:not([data-theme="light"]) .agent-impact.danger { background: #412331; color: #ffb4c8; border-color: #e68aa0; }
   :root:not([data-theme="light"]) .payee-chip.on { background: #214034; }
+  :root:not([data-theme="light"]) .chip.mini-tag { background: #26384d; color: #cfe6ff; }
   :root:not([data-theme="light"]) .agent-cat-btn.on { background: #2c3e55; }
   :root:not([data-theme="light"]) .proactive-card.high { background: #36202c; border-left-color: #e68aa0; }
   :root:not([data-theme="light"]) .proactive-card.med { background: #1e332b; }

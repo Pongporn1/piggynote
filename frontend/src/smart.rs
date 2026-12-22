@@ -525,8 +525,14 @@ fn today_helper(st: AppState, l: Lang, clock: &piggy_core::brain::Clock, tick: R
 
 // ───────────────────────── 6) จำชื่อผู้รับบนสลิป ─────────────────────────
 
-/// หาชื่อ (และหมวด) ที่ผู้ใช้ชอบตั้งให้ผู้รับบนสลิปนี้จากประวัติในโปรไฟล์ (ใช้ยอดเงินช่วยแยกกรณีผู้รับคนเดียวกันแต่จ่ายหลายอย่าง)
-pub fn pick_payee(st: AppState, raw_payee: &str, income: bool, amount: Option<f64>) -> Option<piggy_core::payee::Pick> {
+/// หาชื่อ (และหมวด) ที่ผู้ใช้ชอบตั้งให้ผู้รับบนสลิปนี้จากประวัติในโปรไฟล์ (ใช้ลายนิ้วมือเลขบัญชี + ยอดเงินช่วยแยก)
+pub fn pick_payee(
+    st: AppState,
+    raw_payee: &str,
+    account: Option<&str>,
+    income: bool,
+    amount: Option<f64>,
+) -> Option<piggy_core::payee::Pick> {
     let links = st.profile.with_untracked(|p| p.as_ref().map(|p| p.discipline.payees.clone()).unwrap_or_default());
     if links.is_empty() {
         return None;
@@ -540,12 +546,19 @@ pub fn pick_payee(st: AppState, raw_payee: &str, income: bool, amount: Option<f6
             date: t.date,
             amount: t.amount,
         });
-        piggy_core::payee::pick_with_amount(&links, raw_payee, income, amount, entries)
+        piggy_core::payee::pick_with_account(&links, raw_payee, account, income, amount, entries)
     })
 }
 
 /// คืนตัวเลือกประวัติชื่อ+หมวดของผู้รับบนสลิปนี้สูงสุด `limit` รายการ (ไว้แสดงเป็นชิปเลือกเร็วบนหน้าสแกน/แชท)
-pub fn suggest_payees(st: AppState, raw_payee: &str, income: bool, amount: Option<f64>, limit: usize) -> Vec<piggy_core::payee::Pick> {
+pub fn suggest_payees(
+    st: AppState,
+    raw_payee: &str,
+    account: Option<&str>,
+    income: bool,
+    amount: Option<f64>,
+    limit: usize,
+) -> Vec<piggy_core::payee::Pick> {
     let links = st.profile.with_untracked(|p| p.as_ref().map(|p| p.discipline.payees.clone()).unwrap_or_default());
     if links.is_empty() {
         return Vec::new();
@@ -559,6 +572,41 @@ pub fn suggest_payees(st: AppState, raw_payee: &str, income: bool, amount: Optio
             date: t.date,
             amount: t.amount,
         });
-        piggy_core::payee::suggest_with_amount(&links, raw_payee, income, amount, entries, limit)
+        piggy_core::payee::suggest_with_account(&links, raw_payee, account, income, amount, entries, limit)
+    })
+}
+
+/// คืนรายชื่อผู้รับที่เคยจำไว้สูงสุด `limit` ราย เพื่อส่งเป็น OCR spelling hint ให้ Vision AI
+pub fn payee_hints(st: AppState, limit: usize) -> Vec<String> {
+    let links = st.profile.with_untracked(|p| p.as_ref().map(|p| p.discipline.payees.clone()).unwrap_or_default());
+    if links.is_empty() {
+        return Vec::new();
+    }
+    st.txs.with_untracked(|txs| {
+        let entries = txs.iter().map(|t| piggy_core::payee::Entry {
+            id: &t.id,
+            income: t.kind == Kind::Income,
+            note: t.note.as_deref().unwrap_or(""),
+            category: &t.category,
+            date: t.date,
+            amount: t.amount,
+        });
+        piggy_core::payee::known_hints(&links, entries, limit)
+    })
+}
+
+/// ชิปร้านเดิมที่แนะนำให้แตะผูกใน 1 คลิกเมื่อสลิปยังไม่เคยอยู่ในความจำ (เช่น ร้านที่เคยจดมือด้วยยอดเดียวกัน)
+pub fn fallback_shops(st: AppState, amount: Option<f64>, limit: usize) -> Vec<piggy_core::payee::Pick> {
+    let today = st.clock.get_untracked().today;
+    st.txs.with_untracked(|txs| {
+        let entries = txs.iter().map(|t| piggy_core::payee::Entry {
+            id: &t.id,
+            income: t.kind == Kind::Income,
+            note: t.note.as_deref().unwrap_or(""),
+            category: &t.category,
+            date: t.date,
+            amount: t.amount,
+        });
+        piggy_core::payee::fallback_shop_suggestions(entries, amount, today, limit)
     })
 }
