@@ -558,16 +558,18 @@ fn safe_play_video(el: &web_sys::HtmlVideoElement) {
     el.set_muted(true);
     el.set_loop(true);
     el.set_autoplay(true);
-    if let Ok(promise) = el.play() {
-        leptos::task::spawn_local(async move {
-            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-        });
+    if el.paused() {
+        if let Ok(promise) = el.play() {
+            leptos::task::spawn_local(async move {
+                let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+            });
+        }
     }
 }
 
 /// ตัวเล่นวิดีโอพื้นหลัง 3D Parallax ที่ปลอดภัยบน iPhone Safari / PWA:
 /// - ใช้ภาพ `.webp` เป็น `poster` โชว์ทันทีไม่กะพริบดำ + fallback อัตโนมัติเมื่อเปิด "ลดการเคลื่อนไหว"
-/// - ตั้ง `muted` + `defaultMuted` + `playsinline` + `webkit-playsinline` ครบตามเงื่อนไข autoplay บน iOS
+/// - ตั้ง `muted` + `defaultMuted` + `playsinline` + `webkit-playsinline` + `on:loadeddata`/`on:canplay` ครบตามเงื่อนไข autoplay บน iOS
 /// - หยุดวิดีโออัตโนมัติเมื่อสลับแอปไปเบื้องหลังเพื่อประหยัดแบต และเล่นต่อทันทีเมื่อกลับมา
 #[leptos::component]
 pub fn PokeSceneVideo(
@@ -634,6 +636,7 @@ pub fn PokeSceneVideo(
         let target: &web_sys::EventTarget = doc.as_ref();
         let _ = target.add_event_listener_with_callback("visibilitychange", vis_cb.as_ref().unchecked_ref());
         let _ = target.add_event_listener_with_callback("touchstart", tap_cb.as_ref().unchecked_ref());
+        let _ = target.add_event_listener_with_callback("click", tap_cb.as_ref().unchecked_ref());
         let vis_store = StoredValue::new_local(vis_cb);
         let tap_store = StoredValue::new_local(tap_cb);
         on_cleanup(move || {
@@ -643,9 +646,16 @@ pub fn PokeSceneVideo(
             });
             tap_store.try_with_value(|cb| {
                 let _ = t.remove_event_listener_with_callback("touchstart", cb.as_ref().unchecked_ref());
+                let _ = t.remove_event_listener_with_callback("click", cb.as_ref().unchecked_ref());
             });
         });
     }
+
+    let try_play = move |_| {
+        if let Some(el) = vid.try_get_untracked().flatten() {
+            safe_play_video(&el);
+        }
+    };
 
     view! {
         <video
@@ -661,6 +671,8 @@ pub fn PokeSceneVideo(
             preload="auto"
             aria-hidden="true"
             tabindex="-1"
+            on:loadeddata=try_play
+            on:canplay=try_play
         ></video>
     }
     .into_any()

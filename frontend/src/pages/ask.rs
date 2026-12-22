@@ -2231,7 +2231,7 @@ pub fn AskPiggy() -> impl IntoView {
                     on:input=move |ev| input.set(event_target_value(&ev))
                     // Enter = ส่ง, Shift+Enter = ขึ้นบรรทัดใหม่
                     on:keydown=move |ev| { if ev.key() == "Enter" && !ev.shift_key() && !ev.is_composing() { ev.prevent_default(); submit(input.get_untracked()); } }
-                    placeholder=move || if photos.with(|p| !p.is_empty()) { tr(st.lang.get(), "ถามเกี่ยวกับรูปนี้ (หรือส่งเลย)…", "Ask about this photo (or just send)…") } else { tr(st.lang.get(), "สั่งหรือถามได้เลย เช่น \"จดกาแฟ 60\"…", "Ask or tell me, e.g. \"log coffee 60\"…") }></textarea>
+                    placeholder=move || if photos.with(|p| !p.is_empty()) { tr(st.lang.get(), "ถามเรื่องรูปนี้ (หรือส่งเลย)…", "Ask about this photo…") } else { tr(st.lang.get(), "ถามหรือสั่งจด เช่น \"กาแฟ 60\"…", "Ask or log, e.g. \"coffee 60\"…") }></textarea>
                 <button class="chat-send" type="submit" disabled=move || chat.busy.get() || shrinking.get() || (input.get().trim().is_empty() && photos.with(|p| p.is_empty()))
                     aria-label=move || tr(st.lang.get(), "ส่ง", "Send")>
                     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 19V6M6 11.5l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
