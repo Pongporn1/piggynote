@@ -95,7 +95,8 @@ pub async fn scan(mut req: Request, ctx: RouteContext<()>) -> Result<Response> {
         return error(400, "image must be a JPEG, PNG, or WebP under 2MB");
     }
     let today = parse_today(&body.today, crate::supa::today_bangkok());
-    let hints = sanitize_hints(&body.hints);
+    let mut hints = sanitize_hints(&body.hints);
+    hints.truncate(15);
     let hint_block = if hints.is_empty() {
         String::new()
     } else {
@@ -130,25 +131,32 @@ pub async fn scan(mut req: Request, ctx: RouteContext<()>) -> Result<Response> {
                 { "type": "image_url", "image_url": { "url": body.image } }
             ]
         }],
-        "max_tokens": 260,
+        "max_tokens": 420,
         "temperature": 0.0
     });
 
     let ai = ctx.env.ai("AI")?;
-    let out: serde_json::Value = match crate::usage::run(&ai, MODEL, input).await {
+    let out: serde_json::Value = match crate::usage::run(&ai, MODEL, input.clone()).await {
         Ok(v) => v,
         Err(e) => {
-            console_error!("ai error: {e}");
+            console_error!("receipt ai error: {e}");
             return error(502, "could not read receipt");
         }
     };
-    // ผลอาจเป็นข้อความ หรือเป็น object ที่แปลง JSON มาให้แล้ว
-    let text = match out.get("response") {
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(v) => v.to_string(),
-        None => out.to_string(),
-    };
+    let text = crate::usage::extract_response_text(&out);
     let mut guess = plan::parse_receipt_json(&text).unwrap_or_default();
+    // ถ้า Workers AI ตอบกลับมาแต่อ่านยอดไม่ได้ (เช่น JSON ถูกตัด/อ่านสลิปไม่ชัด) และมีตัวสำรอง → ขอความเห็นที่ 2 จาก backup vision
+    if guess.total.is_none() && out.get("provider").is_none() && crate::usage::has_backup() {
+        console_log!("receipt primary returned no total; trying vision backup");
+        if let Ok(bk_out) = crate::usage::run_vision_backup(input).await {
+            let bk_text = crate::usage::extract_response_text(&bk_out);
+            if let Some(bk_guess) = plan::parse_receipt_json(&bk_text) {
+                if bk_guess.total.is_some() {
+                    guess = bk_guess;
+                }
+            }
+        }
+    }
     guess.date = guess.date.and_then(|d| crate::context::fix_date(d, today));
     // ถ้าเครื่องผู้ใช้ถอด MiniQR สำเร็จ ให้ใช้ transRef จาก MiniQR เป็นหลัก (แม่น 100% ไม่เพี้ยน)
     if let Some(qr_ref) = sanitize_qr_ref(body.qr_ref.as_deref()) {

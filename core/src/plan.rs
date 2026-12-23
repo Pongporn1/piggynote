@@ -216,17 +216,74 @@ pub fn money_until(balance: f64, today: NaiveDate, target: NaiveDate, recs: &[Re
 
 // ───────────────────────── อ่านผล AI ─────────────────────────
 
-/// AI มักตอบเป็นข้อความที่มี JSON ปนอยู่ — ดึง {...} ก้อนแรกออกมาแปลง
-pub fn parse_receipt_json(text: &str) -> Option<crate::model::ReceiptGuess> {
-    let start = text.find('{')?;
-    let end = text.rfind('}')?;
-    if end <= start {
+/// แปลงสตริงจำนวนเงินจากผล OCR (รองรับเลขไทย "๓๒.๐๐", "32.00 บาท", "THB 1,250.50", "฿45")
+fn parse_receipt_amount_str(s: &str) -> Option<f64> {
+    let cleaned: String = s
+        .chars()
+        .filter_map(|c| match c {
+            '\u{0E50}'..='\u{0E59}' => char::from_u32('0' as u32 + (c as u32 - '\u{0E50}' as u32)),
+            '0'..='9' | '.' => Some(c),
+            _ => None,
+        })
+        .collect();
+    if cleaned.is_empty() {
         return None;
     }
-    let v: serde_json::Value = serde_json::from_str(&text[start..=end]).ok()?;
-    let total = match v.get("total") {
+    cleaned.parse::<f64>().ok()
+}
+
+/// ดึง JSON object ที่ parse ได้ตัวแรกออกจากข้อความ (รองรับ markdown fence หรือข้อความที่มี `{}` เกินข้างนอก)
+fn extract_json_value(text: &str) -> Option<serde_json::Value> {
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    if end > start {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text[start..=end]) {
+            return Some(v);
+        }
+    }
+    // fallback: ไล่หา `{ ... }` ที่สมดุลกันทีละก้อน (กันกรณีโมเดลพิมพ์ข้อความหรือหลายก้อนต่อท้าย)
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b != b'{' {
+            continue;
+        }
+        let (mut depth, mut in_str, mut esc) = (0usize, false, false);
+        for (j, &c) in bytes[i..].iter().enumerate() {
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if c == b'\\' {
+                    esc = true;
+                } else if c == b'"' {
+                    in_str = false;
+                }
+            } else {
+                match c {
+                    b'"' => in_str = true,
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text[i..=i + j]) {
+                                return Some(v);
+                            }
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+/// AI มักตอบเป็นข้อความที่มี JSON ปนอยู่ — ดึง {...} ก้อนแรกออกมาแปลง
+pub fn parse_receipt_json(text: &str) -> Option<crate::model::ReceiptGuess> {
+    let v = extract_json_value(text)?;
+    let total = match v.get("total").or_else(|| v.get("amount")) {
         Some(serde_json::Value::Number(n)) => n.as_f64(),
-        Some(serde_json::Value::String(s)) => s.replace([',', '฿', ' '], "").parse().ok(),
+        Some(serde_json::Value::String(s)) => parse_receipt_amount_str(s),
         _ => None,
     }
     .filter(|t: &f64| t.is_finite() && *t > 0.0 && *t < 10_000_000.0);
@@ -247,9 +304,10 @@ pub fn parse_receipt_json(text: &str) -> Option<crate::model::ReceiptGuess> {
         .filter(|c| crate::category::find(Kind::Expense, c).is_some());
     let merchant = v
         .get("merchant")
+        .or_else(|| v.get("to"))
         .and_then(|m| m.as_str())
         .map(|m| m.trim().chars().take(60).collect::<String>())
-        .filter(|m| !m.is_empty());
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("null"));
     let slip_kind = v
         .get("slip_kind")
         .and_then(|k| k.as_str())
@@ -678,5 +736,18 @@ mod tests {
         let (hit2, exact2) = find_receipt_duplicate_smart(&yday_list, 42.0, None, d("2026-12-22"), Some("ร้านน้ำหอ6ชาย มช."), None).unwrap();
         assert_eq!(hit2.id, "yday");
         assert!(!exact2);
+    }
+
+    #[test]
+    fn receipt_json_handles_thai_digits_currency_and_aliases() {
+        let g1 = parse_receipt_json("```json\n{\"merchant\":\"ร้านข้าว\",\"total\":\"32.00 บาท\",\"date\":\"2569-12-23\"}\n```").unwrap();
+        assert_eq!(g1.total, Some(32.0));
+        assert_eq!(g1.merchant.as_deref(), Some("ร้านข้าว"));
+        assert_eq!(g1.date, Some(d("2026-12-23")));
+
+        let g2 = parse_receipt_json(r#"ผลอ่าน: {"to":"นายสมชาย","amount":"THB ๑,๒๕๐.๕๐","bank":"KBank"} หมายเหตุ {ไม่เกี่ยว}"#).unwrap();
+        assert_eq!(g2.total, Some(1250.5));
+        assert_eq!(g2.merchant.as_deref(), Some("นายสมชาย"));
+        assert_eq!(g2.bank.as_deref(), Some("KBank"));
     }
 }

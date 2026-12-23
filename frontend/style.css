@@ -404,7 +404,12 @@ label.check input { width: 20px; height: 20px; accent-color: var(--red); }
 .chip.reading { background: var(--blue); animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .55; } }
 .check.include { margin: 0; }
-.mini-cats { display: flex; gap: 4px; overflow-x: auto; padding: 6px 0 5px; scrollbar-width: none; }
+.mini-cats {
+  display: flex; gap: 4px; overflow-x: auto; padding: 6px 22px 5px 2px;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent 100%);
+}
 .mini-cat { flex: 0 0 auto; padding: 3px; background: none; border: 2px solid transparent; border-radius: 10px; }
 .mini-cat.on { border-color: var(--ink); background: var(--paper); }
 .scan-total { display: flex; justify-content: space-between; align-items: center; }
@@ -3495,6 +3500,17 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   font-size: .7rem; padding: 2px 7px; opacity: .88;
   background: color-mix(in srgb, var(--blue) 22%, var(--card));
 }
+.chip.scan-retry-btn {
+  font-size: .72rem; font-weight: 700; padding: 2px 9px; cursor: pointer;
+  background: color-mix(in srgb, var(--blue) 30%, var(--card));
+  color: var(--ink); border: 1.5px solid var(--border);
+  transition: transform .12s ease, background .12s ease;
+}
+.chip.scan-retry-btn:active { transform: translateY(1px); }
+.scan-err-note {
+  margin: 0; font-size: .74rem; line-height: 1.3;
+  color: var(--alert-ink);
+}
 
 .agent-cat-row {
   grid-column: 1 / -1;
@@ -3560,6 +3576,7 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
 :root[data-theme="dark"] .agent-impact.danger { background: #412331; color: #ffb4c8; border-color: #e68aa0; }
 :root[data-theme="dark"] .payee-chip.on { background: #214034; }
 :root[data-theme="dark"] .chip.mini-tag { background: #26384d; color: #cfe6ff; }
+:root[data-theme="dark"] .chip.scan-retry-btn { background: #28425e; color: #e8f3ff; }
 :root[data-theme="dark"] .agent-cat-btn.on { background: #2c3e55; }
 :root[data-theme="dark"] .proactive-card.high { background: #36202c; border-left-color: #e68aa0; }
 :root[data-theme="dark"] .proactive-card.med { background: #1e332b; }
@@ -3570,6 +3587,7 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   :root:not([data-theme="light"]) .agent-impact.danger { background: #412331; color: #ffb4c8; border-color: #e68aa0; }
   :root:not([data-theme="light"]) .payee-chip.on { background: #214034; }
   :root:not([data-theme="light"]) .chip.mini-tag { background: #26384d; color: #cfe6ff; }
+  :root:not([data-theme="light"]) .chip.scan-retry-btn { background: #28425e; color: #e8f3ff; }
   :root:not([data-theme="light"]) .agent-cat-btn.on { background: #2c3e55; }
   :root:not([data-theme="light"]) .proactive-card.high { background: #36202c; border-left-color: #e68aa0; }
   :root:not([data-theme="light"]) .proactive-card.med { background: #1e332b; }

@@ -41,7 +41,7 @@ pub async fn square_jpeg(file: &web_sys::File, side: f64, quality: f64) -> Resul
     out_url
 }
 
-/// เข้ารหัสจากภาพลง canvas เป็น JPEG data URL พร้อมลดขนาดอัตโนมัติถ้ารูปใหญ่เกิน 1.6MB (กันชนเพดาน 2MB ของ Worker)
+/// เข้ารหัสจากภาพลง canvas เป็น JPEG data URL พร้อมลดขนาดอัตโนมัติถ้ารูปใหญ่เกิน ~500KB (ส่งเร็วและไม่ชนเพดาน Vision AI)
 fn encode_fit_jpeg(
     canvas: &web_sys::HtmlCanvasElement,
     img: &web_sys::HtmlImageElement,
@@ -61,11 +61,15 @@ fn encode_fit_jpeg(
         ctx.draw_image_with_html_image_element_and_dw_and_dh(img, 0.0, 0.0, ow, oh)?;
         canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &JsValue::from_f64(q))
     };
-    let out = draw(max_side, quality)?;
-    if out.len() <= 1_600_000 || max_side <= 960.0 {
+    let mut out = draw(max_side, quality)?;
+    if out.len() <= 680_000 || max_side <= 896.0 {
         return Ok(out);
     }
-    draw((max_side * 0.78).max(960.0), (quality - 0.1).max(0.72))
+    out = draw((max_side * 0.82).max(896.0), (quality - 0.08).max(0.70))?;
+    if out.len() <= 1_200_000 {
+        return Ok(out);
+    }
+    draw(896.0, 0.68)
 }
 
 /// ถอดรหัส MiniQR บนสลิปโอนเงินไทยจากพื้นที่ส่วนหนึ่งของภาพ (pure Rust WASM — ทำงานในเครื่องทั้ง iOS/Android/Desktop)

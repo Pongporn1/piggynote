@@ -41,7 +41,11 @@ enum SaveMode {
 struct Item {
     key: u32,
     thumb: String,
+    /// รูปเต็มที่ย่อแล้ว — เก็บไว้ชั่วคราวเฉพาะตอนกำลังอ่านหรืออ่านพลาด (ให้กดลองใหม่ได้) แล้วลบทิ้งทันทีที่อ่านสำเร็จหรือยกเลิก
+    full_img: RwSignal<Option<String>>,
     status: RwSignal<Status>,
+    /// ข้อความสั้นบอกสาเหตุเมื่ออ่านไม่สำเร็จ (เช่น เน็ตช้า / ระบบ AI ยุ่ง)
+    error_msg: RwSignal<Option<String>>,
     mode: RwSignal<SaveMode>,
     merchant: RwSignal<String>,
     /// ชื่อผู้รับ/ร้านต้นฉบับที่อ่านได้จากสลิป (ไว้ผูกความจำ แม้ผู้ใช้จะแก้ชื่อในช่องด้านบน)
@@ -65,6 +69,156 @@ struct Item {
     slip_kind: RwSignal<Option<String>>,
     memo: RwSignal<Option<String>>,
     include: RwSignal<bool>,
+}
+
+fn friendly_scan_error(e: &str, l: Lang) -> String {
+    let lower = e.to_lowercase();
+    if lower.contains("offline") || lower.contains("timeout") {
+        tr(l, "เน็ตช้าหรือหมดเวลา", "Slow network / timed out").to_string()
+    } else if lower.contains("429") || lower.contains("too many") {
+        tr(l, "ส่งถี่เกินไป รอสักครู่แล้วกดลองใหม่", "Too many requests — tap Retry in a moment").to_string()
+    } else if lower.contains("502") || lower.contains("could not read") {
+        tr(l, "AI ยุ่งชั่วคราว กดลองใหม่ได้", "AI busy — tap Retry").to_string()
+    } else if lower.contains("413") || lower.contains("2mb") {
+        tr(l, "ไฟล์รูปใหญ่เกินไป", "Image too large").to_string()
+    } else if lower.contains("401") || lower.contains("session") {
+        tr(l, "กรุณาเข้าสู่ระบบใหม่", "Please sign in again").to_string()
+    } else {
+        e.chars().take(60).collect()
+    }
+}
+
+fn apply_scan_result(
+    st: crate::state::AppState,
+    items: RwSignal<Vec<Item>>,
+    it: &Item,
+    today_date: NaiveDate,
+    qr_ref: Option<String>,
+    res: Result<piggy_core::model::ReceiptGuess, String>,
+) {
+    match res {
+        Ok(g) => {
+            it.error_msg.try_set(None);
+            let m_str = g.merchant.clone();
+            let acct = g.account.clone();
+            let sref = qr_ref.or(g.reference.clone());
+            it.raw_account.try_set(acct.clone());
+            it.slip_ref.try_set(sref.clone());
+            let mut used_mem = false;
+            if let Some(m) = &m_str {
+                it.raw_payee.try_set(Some(m.clone()));
+                let cleaned = plan::clean_person_name(m);
+                if !cleaned.is_empty() {
+                    it.person.try_set(cleaned);
+                }
+            }
+            let raw_lookup = m_str.as_deref().unwrap_or("");
+            if !raw_lookup.is_empty() || acct.is_some() {
+                // ผู้รับคนนี้เคยจดแล้ว (เทียบทั้งชื่อ + ลายนิ้วมือเลขบัญชี) → เติมชื่อ+หมวดที่ผู้ใช้ใช้จริง
+                if let Some(pick) = crate::smart::pick_payee(st, raw_lookup, acct.as_deref(), false, g.total) {
+                    it.merchant.try_set(pick.note);
+                    if category::find(Kind::Expense, &pick.category).is_some() {
+                        it.category.try_set(pick.category);
+                    }
+                    let badge = m_str
+                        .clone()
+                        .or_else(|| acct.as_deref().map(acct_badge))
+                        .unwrap_or_default();
+                    it.remembered.try_set(Some(badge));
+                    used_mem = true;
+                } else if let Some(m) = &m_str {
+                    it.merchant.try_set(m.clone());
+                }
+            }
+            if let Some(t) = g.total {
+                it.amount.try_set(fmt_money_input(t));
+            }
+            if !used_mem {
+                let guessed = st.txs.with_untracked(|txs| {
+                    piggy_core::guess::category_for_slip(
+                        m_str.as_deref(),
+                        g.memo.as_deref(),
+                        g.category.as_deref(),
+                        Kind::Expense,
+                        txs,
+                    )
+                });
+                it.category.try_set(guessed);
+            }
+            if let Some(d) = g.date {
+                it.date.try_set(d.format("%Y-%m-%d").to_string());
+                it.explicit_date.try_set(true);
+            }
+            it.slip_kind.try_set(g.slip_kind.clone());
+            it.memo.try_set(g.memo.clone());
+
+            let nick = st.profile.with_untracked(|p| p.as_ref().and_then(|p| p.nickname.clone()));
+            let is_self = plan::looks_like_self_transfer(
+                m_str.as_deref(),
+                g.memo.as_deref(),
+                g.slip_kind.as_deref(),
+                nick.as_deref(),
+            );
+            let is_tx_dup = g.total.is_some_and(|amt| {
+                let m_cur = it.merchant.try_get_untracked();
+                let check_name = m_cur.as_deref().filter(|s| !s.is_empty()).or(m_str.as_deref());
+                st.txs.with_untracked(|txs| {
+                    plan::find_receipt_duplicate_smart(txs, amt, g.date, today_date, check_name, sref.as_deref()).is_some()
+                })
+            });
+            let is_batch_dup = g.total.is_some_and(|amt| {
+                let my_date = it.date.try_get_untracked();
+                items
+                    .try_with_untracked(|all| {
+                        all.iter().any(|other| {
+                            if other.key >= it.key
+                                || other.mode.try_get_untracked() != Some(SaveMode::Expense)
+                                || other.include.try_get_untracked() != Some(true)
+                            {
+                                return false;
+                            }
+                            let oref = other.slip_ref.try_get_untracked().flatten();
+                            if same_slip_refs(sref.as_deref(), oref.as_deref()) {
+                                return true;
+                            }
+                            if distinct_slip_refs(sref.as_deref(), oref.as_deref()) {
+                                return false;
+                            }
+                            other
+                                .amount
+                                .try_get_untracked()
+                                .and_then(|s| parse_money(&s))
+                                .is_some_and(|oa| (oa - amt).abs() < 0.5)
+                                && my_date.is_some()
+                                && other.date.try_get_untracked() == my_date
+                        })
+                    })
+                    .unwrap_or(false)
+            });
+
+            if is_self {
+                it.mode.try_set(SaveMode::Skip);
+                it.include.try_set(false);
+            } else if is_tx_dup || is_batch_dup {
+                it.include.try_set(false);
+            } else {
+                it.include.try_set(g.total.is_some());
+            }
+            if g.total.is_some() {
+                it.full_img.try_set(None); // อ่านได้แล้ว ลบรูปเต็มออกจาก RAM ทันที
+                it.status.try_set(Status::Done);
+            } else {
+                it.status.try_set(Status::Failed);
+            }
+        }
+        Err(e) => {
+            let reason = friendly_scan_error(&e, st.lang.get_untracked());
+            it.include.try_set(false);
+            it.error_msg.try_set(Some(reason.clone()));
+            it.status.try_set(Status::Failed);
+            st.notify(reason);
+        }
+    }
 }
 
 fn acct_badge(acct: &str) -> String {
@@ -100,7 +254,7 @@ pub fn ScanPage() -> impl IntoView {
     let next_key = StoredValue::new(0u32);
     let busy = move || pending.get() > 0;
 
-    // เลือกไฟล์แล้ว: ถอด MiniQR + ย่อรูปคมชัดครั้งเดียว แล้วให้ worker สูงสุด 3 ตัวสแกนพร้อมกัน
+    // เลือกไฟล์แล้ว: ถอด MiniQR จากภาพเต็ม + ย่อ JPEG 1080px คมชัด แล้วให้ worker สูงสุด 2 ตัวสแกนพร้อมกัน (ลดชน 429)
     let on_files = move |ev: leptos::ev::Event| {
         let Some(input) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
         let Some(list) = input.files() else { return };
@@ -114,13 +268,13 @@ pub fn ScanPage() -> impl IntoView {
         spawn_local(async move {
             let today_date = i18n::today();
             let today = today_date.format("%Y-%m-%d").to_string();
-            let hints = crate::smart::payee_hints(st, 30);
+            let hints = crate::smart::payee_hints(st, 15);
             let mut queue = VecDeque::new();
             for f in files {
                 if gen.try_get_untracked() != Some(my_gen) {
                     return;
                 }
-                let Ok(prep) = crate::img::prepare_scan(&f, 1440.0, 0.88, 160.0, 0.6).await else {
+                let Ok(prep) = crate::img::prepare_scan(&f, 1080.0, 0.80, 160.0, 0.6).await else {
                     if gen.try_get_untracked() == Some(my_gen) {
                         pending.try_update(|n| *n = n.saturating_sub(1));
                         st.notify(tr(st.lang.get_untracked(), "เปิดรูปนี้ไม่ได้", "Couldn't open an image"));
@@ -133,10 +287,13 @@ pub fn ScanPage() -> impl IntoView {
                 let Some(key) = next_key.try_get_value() else { return };
                 next_key.try_set_value(key + 1);
                 let qr_ref = prep.qr.as_ref().map(|q| q.trans_ref.clone());
+                let full_for_retry = prep.full.clone();
                 let it = Item {
                     key,
                     thumb: prep.thumb,
+                    full_img: RwSignal::new(Some(full_for_retry)),
                     status: RwSignal::new(Status::Waiting),
+                    error_msg: RwSignal::new(None),
                     mode: RwSignal::new(SaveMode::Expense),
                     merchant: RwSignal::new(String::new()),
                     raw_payee: RwSignal::new(None),
@@ -157,7 +314,7 @@ pub fn ScanPage() -> impl IntoView {
                 items.try_update(|v| v.push(it.clone()));
                 queue.push_back((it, prep.full, qr_ref));
             }
-            let workers = queue.len().min(3);
+            let workers = queue.len().min(2);
             let queue = Rc::new(RefCell::new(queue));
             let hints = Rc::new(hints);
             for _ in 0..workers {
@@ -175,120 +332,7 @@ pub fn ScanPage() -> impl IntoView {
                         if gen.try_get_untracked() != Some(my_gen) {
                             break;
                         }
-                        match res {
-                            Ok(g) => {
-                                let m_str = g.merchant.clone();
-                                let acct = g.account.clone();
-                                let sref = qr_ref.or(g.reference.clone());
-                                it.raw_account.try_set(acct.clone());
-                                it.slip_ref.try_set(sref.clone());
-                                let mut used_mem = false;
-                                if let Some(m) = &m_str {
-                                    it.raw_payee.try_set(Some(m.clone()));
-                                    let cleaned = plan::clean_person_name(m);
-                                    if !cleaned.is_empty() {
-                                        it.person.try_set(cleaned);
-                                    }
-                                }
-                                let raw_lookup = m_str.as_deref().unwrap_or("");
-                                if !raw_lookup.is_empty() || acct.is_some() {
-                                    // ผู้รับคนนี้เคยจดแล้ว (เทียบทั้งชื่อ + ลายนิ้วมือเลขบัญชี) → เติมชื่อ+หมวดที่ผู้ใช้ใช้จริง
-                                    if let Some(pick) = crate::smart::pick_payee(st, raw_lookup, acct.as_deref(), false, g.total) {
-                                        it.merchant.try_set(pick.note);
-                                        if category::find(Kind::Expense, &pick.category).is_some() {
-                                            it.category.try_set(pick.category);
-                                        }
-                                        let badge = m_str
-                                            .clone()
-                                            .or_else(|| acct.as_deref().map(acct_badge))
-                                            .unwrap_or_default();
-                                        it.remembered.try_set(Some(badge));
-                                        used_mem = true;
-                                    } else if let Some(m) = &m_str {
-                                        it.merchant.try_set(m.clone());
-                                    }
-                                }
-                                if let Some(t) = g.total {
-                                    it.amount.try_set(fmt_money_input(t));
-                                }
-                                if !used_mem {
-                                    let guessed = st.txs.with_untracked(|txs| {
-                                        piggy_core::guess::category_for_slip(
-                                            m_str.as_deref(),
-                                            g.memo.as_deref(),
-                                            g.category.as_deref(),
-                                            Kind::Expense,
-                                            txs,
-                                        )
-                                    });
-                                    it.category.try_set(guessed);
-                                }
-                                if let Some(d) = g.date {
-                                    it.date.try_set(d.format("%Y-%m-%d").to_string());
-                                    it.explicit_date.try_set(true);
-                                }
-                                it.slip_kind.try_set(g.slip_kind.clone());
-                                it.memo.try_set(g.memo.clone());
-
-                                let nick = st.profile.with_untracked(|p| p.as_ref().and_then(|p| p.nickname.clone()));
-                                let is_self = plan::looks_like_self_transfer(
-                                    m_str.as_deref(),
-                                    g.memo.as_deref(),
-                                    g.slip_kind.as_deref(),
-                                    nick.as_deref(),
-                                );
-                                let is_tx_dup = g.total.is_some_and(|amt| {
-                                    let m_cur = it.merchant.try_get_untracked();
-                                    let check_name = m_cur.as_deref().filter(|s| !s.is_empty()).or(m_str.as_deref());
-                                    st.txs.with_untracked(|txs| {
-                                        plan::find_receipt_duplicate_smart(txs, amt, g.date, today_date, check_name, sref.as_deref()).is_some()
-                                    })
-                                });
-                                let is_batch_dup = g.total.is_some_and(|amt| {
-                                    let my_date = it.date.try_get_untracked();
-                                    items
-                                        .try_with_untracked(|all| {
-                                            all.iter().any(|other| {
-                                                if other.key >= it.key
-                                                    || other.mode.try_get_untracked() != Some(SaveMode::Expense)
-                                                    || other.include.try_get_untracked() != Some(true)
-                                                {
-                                                    return false;
-                                                }
-                                                let oref = other.slip_ref.try_get_untracked().flatten();
-                                                if same_slip_refs(sref.as_deref(), oref.as_deref()) {
-                                                    return true;
-                                                }
-                                                if distinct_slip_refs(sref.as_deref(), oref.as_deref()) {
-                                                    return false;
-                                                }
-                                                other
-                                                    .amount
-                                                    .try_get_untracked()
-                                                    .and_then(|s| parse_money(&s))
-                                                    .is_some_and(|oa| (oa - amt).abs() < 0.5)
-                                                    && my_date.is_some()
-                                                    && other.date.try_get_untracked() == my_date
-                                            })
-                                        })
-                                        .unwrap_or(false)
-                                });
-
-                                if is_self {
-                                    it.mode.try_set(SaveMode::Skip);
-                                    it.include.try_set(false);
-                                } else if is_tx_dup || is_batch_dup {
-                                    it.include.try_set(false);
-                                } else {
-                                    it.include.try_set(g.total.is_some());
-                                }
-                                it.status.try_set(if g.total.is_some() { Status::Done } else { Status::Failed });
-                            }
-                            Err(e) => {
-                                it.status.try_set(Status::Failed);
-                                st.notify(e);
-                            }
-                        }
+                        apply_scan_result(st, items, &it, today_date, qr_ref, res);
                         pending.try_update(|n| *n = n.saturating_sub(1));
                     }
                 });
@@ -299,6 +343,9 @@ pub fn ScanPage() -> impl IntoView {
     let clear = move || {
         gen.try_update(|g| *g = g.wrapping_add(1));
         pending.try_set(0);
+        for it in items.get_untracked() {
+            it.full_img.try_set(None);
+        }
         items.try_set(Vec::new());
     };
 
@@ -472,7 +519,7 @@ pub fn ScanPage() -> impl IntoView {
                 </Show>
             </div>
             <For each=move || items.get() key=|it| it.key let:it>
-                <ReceiptCard it=it all_items=items/>
+                <ReceiptCard it=it all_items=items pending=pending gen=gen/>
             </For>
             <div class="card scan-total">
                 <div>
@@ -502,12 +549,20 @@ pub fn ScanPage() -> impl IntoView {
 }
 
 #[component]
-fn ReceiptCard(it: Item, all_items: RwSignal<Vec<Item>>) -> impl IntoView {
+fn ReceiptCard(
+    it: Item,
+    all_items: RwSignal<Vec<Item>>,
+    pending: RwSignal<usize>,
+    gen: RwSignal<u32>,
+) -> impl IntoView {
     let st = use_app();
+    let item_for_retry = it.clone();
     let Item {
         key,
         thumb,
+        full_img,
         status,
+        error_msg,
         mode,
         merchant,
         raw_payee,
@@ -525,6 +580,29 @@ fn ReceiptCard(it: Item, all_items: RwSignal<Vec<Item>>) -> impl IntoView {
         memo,
         include,
     } = it;
+
+    let retry = move |_| {
+        if status.get_untracked() == Status::Reading {
+            return;
+        }
+        let Some(full) = full_img.get_untracked() else { return };
+        let my_gen = gen.get_untracked();
+        let today_date = i18n::today();
+        let hints = crate::smart::payee_hints(st, 15);
+        let qr_ref = if qr_verified.get_untracked() { slip_ref.get_untracked() } else { None };
+        let it_retry = item_for_retry.clone();
+        error_msg.try_set(None);
+        status.try_set(Status::Reading);
+        pending.try_update(|n| *n += 1);
+        spawn_local(async move {
+            let res = api::scan_receipt(st, full, hints, qr_ref.clone()).await;
+            if gen.try_get_untracked() != Some(my_gen) {
+                return;
+            }
+            apply_scan_result(st, all_items, &it_retry, today_date, qr_ref, res);
+            pending.try_update(|n| *n = n.saturating_sub(1));
+        });
+    };
 
     let set_mode = move |next: SaveMode| {
         mode.set(next);
@@ -569,8 +647,16 @@ fn ReceiptCard(it: Item, all_items: RwSignal<Vec<Item>>) -> impl IntoView {
                                 let label = acct_badge(&a);
                                 view! { <span class="chip mini-tag" title=a>{label}</span> }
                             })}
+                            {move || (status.get() == Status::Failed && full_img.with(|f| f.is_some())).then(|| view! {
+                                <button type="button" class="chip scan-retry-btn" on:click=retry.clone()>
+                                    {move || tr(st.lang.get(), "↻ ลองใหม่", "↻ Retry")}
+                                </button>
+                            })}
                         </div>
                     </div>
+                    {move || (status.get() == Status::Failed).then(|| error_msg.get()).flatten().map(|msg| view! {
+                        <p class="scan-err-note">{msg}</p>
+                    })}
                     <input type="text" maxlength="60"
                         placeholder=move || if mode.get() == SaveMode::Lend {
                             tr(st.lang.get(), "โน้ต (เช่น หารค่าข้าว)", "Note (e.g. split lunch)")

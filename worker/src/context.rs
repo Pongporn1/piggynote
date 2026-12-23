@@ -653,7 +653,8 @@ pub fn payee_hints(profile: &Value, txs: &[Tx], limit: usize) -> Vec<String> {
 /// ให้โมเดลที่มองเห็นรูป "อ่าน" อย่างเดียว (ยังไม่ต้องตอบผู้ใช้) — ได้ข้อมูลเป็นโครงสร้าง
 pub async fn read_image(ai: &Ai, model: &str, image: &str, today: NaiveDate, user_name: &str, hints: &[String]) -> Option<Slip> {
     let who = if user_name.is_empty() { String::new() } else { format!(" User: \"{user_name}\".") };
-    let clean_hints = crate::receipt::sanitize_hints(hints);
+    let mut clean_hints = crate::receipt::sanitize_hints(hints);
+    clean_hints.truncate(15);
     let hint_block = if clean_hints.is_empty() {
         String::new()
     } else {
@@ -674,22 +675,29 @@ pub async fn read_image(ai: &Ai, model: &str, image: &str, today: NaiveDate, use
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": image}}
         ]}],
-        "max_tokens": 300,
+        "max_tokens": 420,
         "temperature": 0.0
     });
-    let out: Value = match crate::usage::run(ai, model, input).await {
+    let out: Value = match crate::usage::run(ai, model, input.clone()).await {
         Ok(v) => v,
         Err(e) => {
             console_error!("slip read: {e}");
             return None;
         }
     };
-    let raw = match out.get("response") {
-        Some(Value::String(s)) => s.clone(),
-        Some(v) => v.to_string(),
-        None => out.to_string(),
-    };
-    parse_slip(&raw)
+    let raw = crate::usage::extract_response_text(&out);
+    let parsed = parse_slip(&raw);
+    if parsed.as_ref().is_none_or(|s| s.amount.is_none()) && out.get("provider").is_none() && crate::usage::has_backup() {
+        if let Ok(bk_out) = crate::usage::run_vision_backup(input).await {
+            let bk_raw = crate::usage::extract_response_text(&bk_out);
+            if let Some(bk_slip) = parse_slip(&bk_raw) {
+                if bk_slip.amount.is_some() {
+                    return Some(bk_slip);
+                }
+            }
+        }
+    }
+    parsed
 }
 
 /// ผลการเทียบรูปกับสมุดบัญชี (โค้ดตัดสิน ไม่ใช่ AI)

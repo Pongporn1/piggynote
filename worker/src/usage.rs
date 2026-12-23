@@ -537,11 +537,19 @@ pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<
                     log_ai_call("cloudflare", deep, true, false, true, start_ms);
                     Ok(v)
                 }
-                futures_util::future::Either::Left((Err(e), _)) => {
+                futures_util::future::Either::Left((Err(e), hedged_fut)) => {
                     let es = e.to_string();
                     record_cf_err(&es);
-                    console_log!("workers ai vision failed ({es}), using backup");
-                    if let Ok(v) = backup(&input, false).await {
+                    let elapsed = Date::now().as_millis().saturating_sub(start_ms);
+                    console_log!("workers ai vision failed ({es}) at {elapsed}ms, using backup");
+                    // ถ้าเกินเวลา hedge แล้ว hedged_fut กำลังคุยกับตัวสำรองอยู่แล้ว → รอตัวเดิมต่อเลย ไม่ทิ้งแล้วเริ่มใหม่!
+                    let bk_res = if elapsed >= VISION_HEDGE_SECS * 1000 {
+                        hedged_fut.await
+                    } else {
+                        drop(hedged_fut);
+                        backup(&input, false).await
+                    };
+                    if let Ok(v) = bk_res {
                         log_ai_call("backup", deep, true, true, true, start_ms);
                         return Ok(v);
                     }
@@ -582,7 +590,7 @@ pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<
             log_ai_call("cloudflare", deep, false, false, true, start_ms);
             return r;
         }
-        // 4006 / 3036 = ใช้โควตาฟรีรายวันหมดแล้ว (Cloudflare ใช้ทั้งสองรหัส)
+        // 4006 / 3036 = ใช้โควตาฟรีรายวันของ Workers AI หมดแล้ว (Cloudflare ใช้ทั้งสองรหัส)
         Err(e) if is_quota(&e.to_string()) => {
             record_cf_err(&e.to_string());
         }
@@ -601,6 +609,39 @@ pub async fn run_tier(ai: &Ai, model: &str, input: Value, deep: bool) -> Result<
         log_ai_call("cloudflare", deep, false, false, false, start_ms);
     }
     r
+}
+
+/// เรียกตัวสำรองอ่านรูปโดยตรง (ใช้ขอความเห็นที่ 2 กรณี Workers AI ตอบกลับมาแต่อ่านยอดไม่ได้/JSON ขาด)
+pub async fn run_vision_backup(input: Value) -> Result<Value> {
+    let start_ms = Date::now().as_millis();
+    sync_shared_cooldowns().await;
+    let res = backup(&input, false).await;
+    log_ai_call("backup_retry", false, true, true, res.is_ok(), start_ms);
+    res
+}
+
+/// ดึงข้อความคำตอบออกจากโครงสร้างผลลัพธ์ของทั้ง Workers AI และ OpenAI-compatible backup พร้อมตัดแท็ก <think>/<thought>
+pub fn extract_response_text(out: &Value) -> String {
+    let raw = match out.get("response") {
+        Some(Value::String(s)) => s.clone(),
+        Some(v @ Value::Object(_)) | Some(v @ Value::Array(_)) => v.to_string(),
+        _ => match out.pointer("/choices/0/message/content") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Array(parts)) => parts
+                .iter()
+                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => out.to_string(),
+        },
+    };
+    let mut text = raw.as_str();
+    for close in ["</think>", "</thought>"] {
+        if let Some(i) = text.rfind(close) {
+            text = &text[i + close.len()..];
+        }
+    }
+    text.trim().to_string()
 }
 
 /// เพิ่งโดนแจ้งว่าโควตาหมดภายใน 30 นาทีนี้ไหม
@@ -637,13 +678,17 @@ fn backup_body(b: &Backup, input: &Value, effort: Option<&str>) -> Value {
         Think::Gemini => {
             body["max_tokens"] = Value::from(max + 2048);
             // ไม่ได้ระบุ → "low" เสมอ (Gemini รุ่นใหม่คิดนานมากถ้าปล่อยค่าเริ่มต้น เกินเวลารอ 25 วิ)
-            body["reasoning_effort"] = Value::from(effort.unwrap_or("low"));
+            if let Some(e) = effort {
+                body["reasoning_effort"] = Value::from(e);
+            }
         }
         Think::NoThinking => body["chat_template_kwargs"] = serde_json::json!({ "enable_thinking": false }),
         Think::Default => body["max_tokens"] = Value::from(max + 1024),
         Think::Groq => {
             body["max_tokens"] = Value::from(max + 1024);
-            body["reasoning_effort"] = Value::from(effort.unwrap_or("low"));
+            if let Some(e) = effort {
+                body["reasoning_effort"] = Value::from(e);
+            }
         }
     }
     body
@@ -701,6 +746,7 @@ async fn backup(input: &Value, deep: bool) -> Result<Value> {
     // ก็ถาม NVIDIA ไปพร้อมกัน ใครตอบสำเร็จก่อนใช้คนนั้น — Gemini เร็ววันไหนได้ Gemini, ช้าวันไหนไม่ต้องรอเกือบนาที
     if let Some(((g, gkey), rest)) = list.split_first().filter(|(f, r)| matches!(f.0.think, Think::Gemini) && !r.is_empty()) {
         let hedge = if deep { HEDGE_DEEP_SECS } else { HEDGE_SECS };
+        let gem_start = Date::now().as_millis();
         let gem = Box::pin(async move { try_one(g, gkey, input).await });
         let others = Box::pin(async move {
             Delay::from(std::time::Duration::from_secs(hedge)).await;
@@ -708,7 +754,14 @@ async fn backup(input: &Value, deep: bool) -> Result<Value> {
         });
         return match futures_util::future::select(gem, others).await {
             futures_util::future::Either::Left((Ok(v), _)) => Ok(v),
-            futures_util::future::Either::Left((Err(_), _)) => chain(rest, input).await,
+            futures_util::future::Either::Left((Err(_), others_fut)) => {
+                if Date::now().as_millis().saturating_sub(gem_start) >= hedge * 1000 {
+                    others_fut.await
+                } else {
+                    drop(others_fut);
+                    chain(rest, input).await
+                }
+            }
             futures_util::future::Either::Right((Ok(v), _)) => {
                 console_log!("backup: gemini slower than {hedge}s, used next backup");
                 Ok(v)
@@ -723,9 +776,9 @@ async fn backup(input: &Value, deep: bool) -> Result<Value> {
 const HEDGE_SECS: u64 = 4;
 const HEDGE_DEEP_SECS: u64 = 5;
 
-/// งานอ่านสลิป/รูปภาพภาษาไทย: จัดลำดับโมเดลที่อ่านอักขระไทยแม่นที่สุดก่อน (Gemini มี hedge 4 วิไป Gemma/Nemotron อัตโนมัติ)
+/// งานอ่านสลิป/รูปภาพภาษาไทย: Gemini (hedge 4 วิ) → Nemotron VL (เร็ว ~1 วิ, ไม่คิดยาว) → Gemma 4 26B → OpenRouter
 const VISION_ORDER: [&str; 9] = [
-    "gemini-hydrogen", "gemma-26b", "nemotron-vl", "openrouter-free", "groq-gpt-oss", "nemotron-ultra", "nemotron-lightning", "nemotron-bolt", "groq-qwen",
+    "gemini-hydrogen", "nemotron-vl", "gemma-26b", "openrouter-free", "groq-gpt-oss", "nemotron-ultra", "nemotron-lightning", "nemotron-bolt", "groq-qwen",
 ];
 /// คำถามทั่วไป: ตัวที่ตอบไวและตามคำสั่ง/ref แม่นก่อน (รูปจะกรองเอา vision-only ออกอัตโนมัติ) · Gemini ไว้ท้าย
 const FAST_ORDER: [&str; 9] = [
@@ -777,12 +830,12 @@ async fn try_one(b: &'static Backup, key: &str, input: &Value) -> Result<Value> 
 /// รอตัวสำรองแต่ละตัวได้นานสุดกี่วินาที (อ่านรูปตัดไวกว่าข้อความ) — เกินนี้ข้ามไปตัวถัดไป
 const BACKUP_TIMEOUT_SECS: u64 = 15;
 const GEMINI_TIMEOUT_SECS: u64 = 25;
-const VISION_HEDGE_SECS: u64 = 6;
-const CF_VISION_TIMEOUT_SECS: u64 = 16;
+const VISION_HEDGE_SECS: u64 = 4;
+const CF_VISION_TIMEOUT_SECS: u64 = 14;
 const CF_TEXT_FAST_TIMEOUT_SECS: u64 = 18;
 const CF_TEXT_DEEP_TIMEOUT_SECS: u64 = 28;
 const CF_PROBE_TIMEOUT_SECS: u64 = 8;
-const VISION_BACKUP_TIMEOUT_SECS: u64 = 10;
+const VISION_BACKUP_TIMEOUT_SECS: u64 = 14;
 const VISION_GEMINI_TIMEOUT_SECS: u64 = 16;
 /// รหัสสถานะสมมติสำหรับ "หมดเวลา" (ใช้ตัดสินใจพักตัวนั้น)
 const TIMEOUT: u16 = 599;
@@ -791,8 +844,13 @@ const TIMEOUT: u16 = 599;
 async fn call_backup(b: &Backup, key: &str, input: &Value) -> std::result::Result<Value, (u16, Error)> {
     let fail = |st: u16, m: String| (st, Error::RustError(m));
     let effort = input.get("reasoning_effort").and_then(Value::as_str).unwrap_or("low").to_string();
-    // ครั้งแรกส่ง reasoning_effort ไปด้วย ถ้าเจ้านั้นไม่รับค่านี้ (400) ลองอีกครั้งแบบไม่ส่ง
-    for effort in [Some(effort.as_str()), None] {
+    // ครั้งแรกส่ง reasoning_effort ไปด้วย (เฉพาะ Gemini/Groq) ถ้าเจ้านั้นไม่รับค่านี้ (400) ลองอีกครั้งแบบไม่ส่ง
+    let attempts: &[Option<&str>] = if matches!(b.think, Think::Gemini | Think::Groq) {
+        &[Some(effort.as_str()), None]
+    } else {
+        &[None]
+    };
+    for &effort in attempts {
         let headers = Headers::new();
         headers.set("Content-Type", "application/json").map_err(|e| (0, e))?;
         headers.set("Authorization", &format!("Bearer {key}")).map_err(|e| (0, e))?;
@@ -822,7 +880,7 @@ async fn call_backup(b: &Backup, key: &str, input: &Value) -> std::result::Resul
                 return Err(fail(TIMEOUT, format!("backup ai {}: timeout", b.name)));
             }
         };
-        if status == 400 && effort.is_some() && text.contains("reasoning") {
+        if status == 400 && effort.is_some() {
             continue;
         }
         if !(200..300).contains(&status) {
@@ -1067,16 +1125,17 @@ mod tests {
         assert!(d.get("reasoning_effort").is_none() && d.get("chat_template_kwargs").is_none());
         // ชื่อไม่ซ้ำกัน (ใช้เป็นกุญแจตอนพักตัวที่โดนจำกัด)
         assert_eq!(BACKUPS_ORDER[0].name, "gemini-hydrogen");
-        // ลำดับทั้งสองสายต้องครบทุกตัว ไม่ตกหล่น ไม่ซ้ำ
-        for order in [&FAST_ORDER, &DEEP_ORDER] {
+        // ลำดับทั้งสามสายต้องครบทุกตัว ไม่ตกหล่น ไม่ซ้ำ
+        for order in [&VISION_ORDER, &FAST_ORDER, &DEEP_ORDER] {
             let mut o: Vec<_> = order.to_vec();
             o.sort();
             let mut all: Vec<_> = BACKUPS_ORDER.iter().map(|b| b.name).collect();
             all.sort();
             assert_eq!(o, all);
         }
-        let q = backup_body(by("groq-gpt-oss"), &input, None);
+        let q = backup_body(by("groq-gpt-oss"), &input, Some("low"));
         assert_eq!((q["max_tokens"].as_u64(), q["reasoning_effort"].as_str()), (Some(1324), Some("low")));
+        assert!(backup_body(by("groq-gpt-oss"), &input, None).get("reasoning_effort").is_none());
         // OpenRouter: ต้องเป็นตัวฟรีเท่านั้น (ไม่มีวันเรียกรุ่นที่คิดเงิน)
         for b in BACKUPS_ORDER.iter().filter(|b| b.url == OPENROUTER_URL) {
             assert!(b.model == "openrouter/free" || b.model.ends_with(":free"), "{}", b.model);
@@ -1089,7 +1148,7 @@ mod tests {
         assert_eq!(b["max_tokens"], 2348);
         assert_eq!(b["reasoning_effort"], "low");
         assert_eq!(b["messages"], input["messages"]);
-        assert_eq!(backup_body(g, &input, None)["reasoning_effort"], "low");
+        assert!(backup_body(g, &input, None).get("reasoning_effort").is_none());
         assert_eq!(backup_body(by("gemini-hydrogen"), &input, None)["model"], "gemini-4-hydrogen");
         let b = backup_body(n, &input, Some("low"));
         assert_eq!(b["max_tokens"], 300);
@@ -1100,6 +1159,9 @@ mod tests {
         assert_eq!(backup_reply("gemma", &gemma("<thought>คิดก่อน</thought>\nห้า")).unwrap()["response"], "ห้า");
         assert!(backup_reply("gemma", &gemma("<thought>* Input: 2+3 ...")).is_none());
         assert_eq!(backup_reply("glm", &gemma("<think>x</think>ok")).unwrap()["response"], "ok");
+        assert_eq!(extract_response_text(&out), "สวัสดีค่ะ");
+        assert_eq!(extract_response_text(&serde_json::json!({"response": "<think>x</think>{\"total\":32}"})), "{\"total\":32}");
+        assert_eq!(extract_response_text(&serde_json::json!({"response": {"total": 32}})), "{\"total\":32}");
         let r = backup_reply("gemini", &out).unwrap();
         assert_eq!((r["response"].as_str(), r["provider"].as_str()), (Some("สวัสดีค่ะ"), Some("gemini")));
         let out = serde_json::json!({"choices": [{"message": {"content": "<think>hmm</think>\nตอบค่ะ"}}]});
