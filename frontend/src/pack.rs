@@ -515,12 +515,21 @@ pub fn poke_wallpaper_schedule(today: chrono::NaiveDate, minute: u32) -> ([usize
     (WALLPAPER_PERMS[perm_idx], slot)
 }
 
-/// พื้นหลังแอปที่ใช้งานอยู่ตอนนี้: `(scene_index, slot_0_to_2, scene_key, scene_url)`
-pub fn poke_wallpaper_for(today: chrono::NaiveDate, minute: u32) -> (usize, usize, &'static str, &'static str) {
+/// ข้อมูลพื้นหลังแอปที่ใช้งานอยู่ตอนนี้ (ใช้ struct แทน tuple เพื่อกันสลับ index กับ URL)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveWallpaper {
+    pub index: usize,
+    pub slot: usize,
+    pub key: &'static str,
+    pub url: &'static str,
+}
+
+/// พื้นหลังแอปที่ใช้งานอยู่ตอนนี้
+pub fn poke_wallpaper_for(today: chrono::NaiveDate, minute: u32) -> ActiveWallpaper {
     let (order, slot) = poke_wallpaper_schedule(today, minute);
-    let idx = order[slot];
-    let (key, url, ..) = WALLPAPER_SCENES[idx];
-    (idx, slot, key, url)
+    let index = order[slot];
+    let (key, url, ..) = WALLPAPER_SCENES[index];
+    ActiveWallpaper { index, slot, key, url }
 }
 
 /// พาธวิดีโอพื้นหลัง 3D Parallax 60fps (.mp4) ของแต่ละฉาก (รองรับทั้งคีย์แอปและคีย์แชต `poke-*`)
@@ -943,13 +952,17 @@ mod tests {
         let mut distinct_orders = std::collections::HashSet::new();
         for offset in 0..30 {
             let d = d0 + chrono::Duration::days(offset);
-            let (m_idx, m_slot, ..) = poke_wallpaper_for(d, 8 * 60);
-            let (a_idx, a_slot, ..) = poke_wallpaper_for(d, 14 * 60);
-            let (n_idx, n_slot, ..) = poke_wallpaper_for(d, 21 * 60);
-            assert_eq!((m_slot, a_slot, n_slot), (0, 1, 2));
-            let set: std::collections::HashSet<usize> = [m_idx, a_idx, n_idx].into_iter().collect();
+            let m = poke_wallpaper_for(d, 8 * 60);
+            let a = poke_wallpaper_for(d, 14 * 60);
+            let n = poke_wallpaper_for(d, 21 * 60);
+            assert_eq!((m.slot, a.slot, n.slot), (0, 1, 2));
+            for w in [m, a, n] {
+                assert!(w.url.starts_with("/themes/pokemon/scene-") && w.url.ends_with(".webp"), "bad url {}", w.url);
+                assert_eq!(scene_poster_for_key(w.key), Some(w.url));
+            }
+            let set: std::collections::HashSet<usize> = [m.index, a.index, n.index].into_iter().collect();
             assert_eq!(set.len(), 3, "day {d} must show all 3 scenes once");
-            distinct_orders.insert([m_idx, a_idx, n_idx]);
+            distinct_orders.insert([m.index, a.index, n.index]);
         }
         assert!(distinct_orders.len() >= 4, "daily schedule should vary across days");
         // Post-midnight (02:30) keeps the previous evening's wallpaper without flickering at 00:00

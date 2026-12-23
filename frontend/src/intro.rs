@@ -60,6 +60,9 @@ pub fn Intro() -> impl IntoView {
         set_timeout(move || { stage.try_set(Stage::Hidden); body_class("intro-on", false); }, Duration::from_millis(4000));
     }
     let skip = move |_| {
+        if stage.try_get_untracked() != Some(Stage::Hello) {
+            return;
+        }
         stage.try_set(Stage::Leaving);
         set_timeout(move || { stage.try_set(Stage::Hidden); body_class("intro-on", false); }, Duration::from_millis(500));
     };
@@ -106,7 +109,7 @@ pub fn Intro() -> impl IntoView {
     .into_any()
 }
 
-/// ฉากเปิดแอปแบบวิดีโอ 3D Parallax เต็มจอ (เล่นครั้งเดียวจนจบแล้วเข้าแอป · กดข้ามได้ตลอดเวลา)
+/// ฉากเปิดแอปแบบวิดีโอ 3D Parallax เต็มจอ (เล่นครั้งเดียวจนจบแล้วเข้าแอป · แตะตรงไหนก็ได้เพื่อข้ามทันที)
 #[component]
 fn PokemonVideoIntro(reduce_motion: bool) -> impl IntoView {
     let st = use_app();
@@ -120,10 +123,13 @@ fn PokemonVideoIntro(reduce_motion: bool) -> impl IntoView {
     let stage = RwSignal::new(Stage::Hello);
     let progress = RwSignal::new(0.0f64);
     let needs_tap = RwSignal::new(false);
+    let video_err = RwSignal::new(false);
     let vid = NodeRef::<leptos::html::Video>::new();
 
     let c = st.clock.get_untracked();
-    let (poster_url, _, scene_key, _) = crate::pack::poke_wallpaper_for(c.today, c.minute);
+    let wp = crate::pack::poke_wallpaper_for(c.today, c.minute);
+    let scene_key = wp.key;
+    let poster_url = wp.url;
     let video_url = crate::pack::scene_video_for_key(scene_key).unwrap_or(crate::pack::SCENE_TOTODILE_VIDEO);
 
     body_class("chat-lock", true);
@@ -148,7 +154,7 @@ fn PokemonVideoIntro(reduce_motion: bool) -> impl IntoView {
         }
     });
 
-    // กันกรณีโหมดประหยัดแบต iOS บล็อก autoplay → ขึ้นป้ายให้แตะเล่น หรือพาเข้าแอปเองไม่ให้ค้าง
+    // กันกรณีโหมดประหยัดแบต iOS บล็อก autoplay → ขึ้นภาพนิ่งไว้และพาเข้าแอปเองไม่ให้ค้าง (แตะตรงไหนก็ได้เข้าทันที)
     set_timeout(
         move || {
             if stage.try_get_untracked() != Some(Stage::Hello) {
@@ -170,7 +176,7 @@ fn PokemonVideoIntro(reduce_motion: bool) -> impl IntoView {
                             finish();
                         }
                     },
-                    Duration::from_millis(3200),
+                    Duration::from_millis(2400),
                 );
             }
         },
@@ -211,15 +217,18 @@ fn PokemonVideoIntro(reduce_motion: bool) -> impl IntoView {
     };
 
     let on_error = move |_| {
-        set_timeout(finish, Duration::from_millis(1600));
+        video_err.try_set(true);
+        set_timeout(finish, Duration::from_millis(1400));
     };
 
-    let on_backdrop_tap = move |_| {
-        if let Some(el) = vid.try_get_untracked().flatten() {
-            if el.paused() {
-                crate::pack::play_inline_video(&el, false);
-                needs_tap.try_set(false);
-            }
+    let on_skip_any = move |_| {
+        finish();
+    };
+
+    let on_keydown = move |ev: leptos::ev::KeyboardEvent| {
+        if matches!(ev.key().as_str(), "Escape" | "Enter" | " ") {
+            ev.prevent_default();
+            finish();
         }
     };
 
@@ -230,26 +239,37 @@ fn PokemonVideoIntro(reduce_motion: bool) -> impl IntoView {
                 class:leave=move || stage.get() == Stage::Leaving
                 role="dialog"
                 aria-modal="true"
-                aria-label=move || tr(st.lang.get(), "วิดีโอเปิดแอป", "Opening animation")
-                on:click=on_backdrop_tap
+                tabindex="0"
+                aria-label=move || tr(st.lang.get(), "วิดีโอเปิดแอป แตะตรงไหนก็ได้เพื่อข้าม", "Opening animation, tap anywhere to skip")
+                on:click=on_skip_any
+                on:keydown=on_keydown
             >
-                <video
-                    node_ref=vid
-                    class=format!("poke-intro-vid scene-{scene_key}")
-                    src=video_url
-                    poster=poster_url
-                    autoplay=true
-                    r#loop=false
-                    muted=true
-                    prop:muted=true
-                    playsinline=true
-                    preload="auto"
-                    on:loadeddata=try_play
-                    on:canplay=try_play
-                    on:timeupdate=on_timeupdate
-                    on:ended=on_ended
-                    on:error=on_error
-                ></video>
+                // ภาพนิ่งรองพื้นทันที กันจอดำระหว่างบัฟเฟอร์หรือตอนโหมดประหยัดแบต
+                <img
+                    class=format!("poke-intro-poster scene-{scene_key}")
+                    src=poster_url
+                    alt=""
+                    decoding="async"
+                />
+                <Show when=move || !video_err.get()>
+                    <video
+                        node_ref=vid
+                        class=format!("poke-intro-vid scene-{scene_key}")
+                        src=video_url
+                        poster=poster_url
+                        autoplay=true
+                        r#loop=false
+                        muted=true
+                        prop:muted=true
+                        playsinline=true
+                        preload="auto"
+                        on:loadeddata=try_play
+                        on:canplay=try_play
+                        on:timeupdate=on_timeupdate
+                        on:ended=on_ended
+                        on:error=on_error
+                    ></video>
+                </Show>
 
                 <button
                     type="button"
@@ -277,9 +297,9 @@ fn PokemonVideoIntro(reduce_motion: bool) -> impl IntoView {
                         <small>{move || {
                             let l = st.lang.get();
                             if needs_tap.get() {
-                                tr(l, "แตะเพื่อเล่น หรือกดข้ามเพื่อเข้าแอป", "Tap to play or press Skip")
+                                tr(l, "แตะตรงไหนก็ได้เพื่อเข้าแอป", "Tap anywhere to enter")
                             } else {
-                                tr(l, "กำลังเปิดแอป… กดข้ามได้ตลอดเวลา", "Opening app… tap Skip anytime")
+                                tr(l, "แตะตรงไหนก็ได้เพื่อข้าม", "Tap anywhere to skip")
                             }
                         }}</small>
                     </div>

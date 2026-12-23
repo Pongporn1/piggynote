@@ -24,7 +24,7 @@ pub fn ShopPage() -> impl IntoView {
     let just_unlocked = RwSignal::new(false);
     let initial_wp = {
         let c = st.clock.get_untracked();
-        pack::poke_wallpaper_for(c.today, c.minute).0
+        pack::poke_wallpaper_for(c.today, c.minute).index
     };
     let preview_scene = RwSignal::new(initial_wp);
     let preview_anim = RwSignal::new(pack::PokeAnim::Idle);

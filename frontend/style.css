@@ -332,6 +332,7 @@ input:focus { background: var(--card); box-shadow: 0 0 0 3px var(--yellow); }
   background-color: var(--paper);
   background-image: radial-gradient(var(--dot) 1.3px, transparent 1.3px);
   background-size: 22px 22px;
+  cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
   transition: transform .7s cubic-bezier(.7, 0, .3, 1), opacity .7s;
 }
 .intro.leave { transform: translateY(-105%); opacity: .6; }
@@ -4888,12 +4889,17 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   z-index: 60;
   background: #0d1424;
   overflow: hidden;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
   transition: opacity .42s ease-out;
 }
 .poke-intro.leave {
   opacity: 0;
   pointer-events: none;
 }
+.poke-intro-poster,
 .poke-intro-vid {
   position: absolute;
   inset: 0;
@@ -4902,9 +4908,16 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   object-fit: cover;
   object-position: center 68%;
   display: block;
+  pointer-events: none;
 }
+.poke-intro-vid {
+  background: transparent;
+}
+.poke-intro-poster.scene-totodile,
 .poke-intro-vid.scene-totodile { object-position: center 74%; }
+.poke-intro-poster.scene-snorlax,
 .poke-intro-vid.scene-snorlax { object-position: center 58%; }
+.poke-intro-poster.scene-psyduck,
 .poke-intro-vid.scene-psyduck { object-position: center 72%; }
 .poke-intro-skip {
   position: absolute;

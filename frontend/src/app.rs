@@ -146,10 +146,10 @@ fn PokeAppBg() -> impl IntoView {
     view! {
         <Show when=move || st.pack.get().is_pokemon()>
             <div class=move || {
-                let (_, slot, key, _) = wp.get();
-                format!("poke-app-bg scene-{key} slot-{slot}")
+                let w = wp.get();
+                format!("poke-app-bg scene-{} slot-{}", w.key, w.slot)
             } aria-hidden="true">
-                <img class="poke-app-bg-img" src=move || wp.get().0 alt="" decoding="async"/>
+                <img class="poke-app-bg-img" src=move || wp.get().url alt="" decoding="async"/>
                 <div class="poke-app-bg-scrim"></div>
             </div>
         </Show>
