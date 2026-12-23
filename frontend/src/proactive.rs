@@ -75,7 +75,7 @@ pub fn ProactiveCards() -> impl IntoView {
                     // ถ้าเคยรันไปแล้วในเซสชันก่อน (ไม่ได้เพิ่งกดในหน้านี้) ให้ซ่อน
                     !(agent_log::is_executed(&uid, &ak) && !done_snapshot.contains_key(&t.id))
                 })
-                .take(2)
+                .take(1)
                 .collect();
 
             if visible.is_empty() {

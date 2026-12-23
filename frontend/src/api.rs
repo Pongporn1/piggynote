@@ -167,6 +167,7 @@ fn is_ui_pref_key(k: &str) -> bool {
     matches!(
         k,
         "piggynote.theme"
+            | "piggynote.ui_scale"
             | "piggynote.lang"
             | "piggynote.font"
             | "piggynote.font_en"

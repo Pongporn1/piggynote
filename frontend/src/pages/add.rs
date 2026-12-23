@@ -210,7 +210,6 @@ pub fn AddPage() -> impl IntoView {
     });
 
     view! {
-        <crate::cast::Buddy who=crate::cast::Who::Rabbit/>
         <crate::smart::GuessChips on_pick=pick/>
         <button class="scan-cta" on:click=move |_| st.tab.set(Tab::Scan)>
             <span inner_html=move || icons::for_pack(st.pack.get(), "camera", 30, "#b5dcf7")></span>

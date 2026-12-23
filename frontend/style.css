@@ -1338,9 +1338,9 @@ input[type="date"] { min-height: 44px; }
 /* หน้าหลักบนมือถือ: กล่องคอลัมน์ไม่มีผลกับการจัดวาง การ์ดเรียงต่อกันแถวเดียวเหมือนเดิม */
 .home-grid, .home-col { display: contents; }
 @media (min-width: 760px) {
-  html { font-size: 16px; }
+  html { font-size: 15.5px; }
   .app { max-width: 1240px; padding: 0 28px 40px 128px; }
-  .card { padding: 16px 18px; margin: 16px 0; }
+  .card { padding: 15px 17px; margin: 14px 0; }
   .bottom-nav {
     left: calc(14px + env(safe-area-inset-left)); top: 50%; bottom: auto; transform: translateY(-50%);
     width: 88px; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px 6px;
@@ -6198,5 +6198,162 @@ html[data-font="formal"] .huge { letter-spacing: 0; }
   .poke-tapped .shop-mon-pic,
   .poke-burst,
   .living-dot,
-  .drill-box { animation: none !important; }
+  .drill-box,
+  .quick-tray { animation: none !important; }
 }
+
+/* =====================================================================
+   Decluttered UI: แถวปุ่มลัด 4 ช่อง + พับรายละเอียดเสริม + การ์ดพับเก็บได้
+   ===================================================================== */
+.quick-wrap { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+.quick-wrap .quick { margin: 0; }
+.quick.quick-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.quick-more-ic {
+  display: inline-grid; place-items: center;
+  width: 26px; height: 26px;
+  font-size: 1.15rem; font-weight: 800; line-height: 1;
+  color: var(--ink-soft);
+}
+.quick-more-btn.on {
+  background: color-mix(in srgb, var(--yellow) 36%, var(--card));
+  border-color: var(--border);
+}
+.quick-tray { animation: chat-in .22s ease-out both; }
+
+/* สรุปหน้าหลัก: พับรายละเอียดรองไว้ใน <details class="sum-more"> */
+.sum-more {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1.5px dashed var(--line);
+}
+.sum-more > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  cursor: pointer; list-style: none;
+  font-size: .84rem; font-weight: 600; color: var(--ink-soft);
+  padding: 2px 0;
+}
+.sum-more > summary::-webkit-details-marker { display: none; }
+.sum-more > summary::after { content: "▾"; font-size: .8rem; transition: transform .18s ease; }
+.sum-more[open] > summary::after { transform: rotate(180deg); }
+.sum-more-body {
+  display: flex; flex-direction: column; gap: 4px;
+  margin-top: 8px;
+}
+
+/* การ์ดพับเก็บได้ (Settings / History OwlLookup / Stats BrainCard) */
+details.fold-card { padding-top: 11px; padding-bottom: 11px; }
+details.fold-card > summary.fold-sum {
+  display: flex; align-items: center; gap: 8px;
+  cursor: pointer; list-style: none;
+  user-select: none;
+}
+details.fold-card > summary.fold-sum::-webkit-details-marker { display: none; }
+.fold-title { font-size: 1.18rem; line-height: 1.25; }
+.fold-chev {
+  margin-left: auto;
+  font-size: .86rem; color: var(--ink-soft);
+  transition: transform .18s ease;
+}
+details.fold-card[open] > summary.fold-sum .fold-chev { transform: rotate(180deg); }
+.fold-body {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1.5px dashed var(--line);
+}
+.owl-fold-ic { display: inline-flex; align-items: center; line-height: 0; flex: 0 0 auto; }
+
+/* ส่วนพับย่อยภายใน์การ์ด (เช่น ฟอนต์ / หมวดงบรายวันในหน้าตั้งค่า) */
+.sub-fold {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1.5px dashed var(--line);
+}
+.sub-fold > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  cursor: pointer; list-style: none;
+  font-size: .92rem; font-weight: 700; color: var(--ink);
+  padding: 2px 0;
+}
+.sub-fold > summary::-webkit-details-marker { display: none; }
+.sub-fold > summary::after { content: "▾"; font-size: .82rem; color: var(--ink-soft); transition: transform .18s ease; }
+.sub-fold[open] > summary::after { transform: rotate(180deg); }
+.sub-fold-body { margin-top: 8px; }
+
+.scale-seg button { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+:root[data-theme="dark"] .quick-more-btn.on {
+  background: color-mix(in srgb, var(--yellow) 22%, var(--card));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .quick-more-btn.on {
+    background: color-mix(in srgb, var(--yellow) 22%, var(--card));
+  }
+}
+
+/* =====================================================================
+   ระดับขนาด UI ที่ผู้ใช้เลือกเอง: 20 (เล็กกระทัดรัด) · 50 (พอดี·แนะนำ) · 80 (ใหญ่สบายตา)
+   ===================================================================== */
+/* ระดับ 20 — เล็ก / กระทัดรัด (เห็นข้อมูลเยอะในหน้าเดียว) */
+html[data-scale="20"] { font-size: 12.5px; }
+html[data-scale="20"] .app { padding: 0 10px calc(76px + env(safe-area-inset-bottom)); }
+html[data-scale="20"] .card { padding: 10px 11px; margin: 9px 0; }
+html[data-scale="20"] .card.list { padding: 3px 6px; }
+html[data-scale="20"] .top { padding: 7px 2px 3px; }
+html[data-scale="20"] .btn { padding: 8px 11px; }
+html[data-scale="20"] .quick-btn { padding: 7px 3px 6px; }
+html[data-scale="20"] .bal-avatar { width: 58px; height: 58px; }
+html[data-scale="20"] .balance-card .home-pig > .buddy-pic { --bd: 88px !important; width: 88px; }
+html[data-scale="20"] .bottom-nav { padding: 4px 5px 3px; }
+html[data-scale="20"] .nav-btn.plus > span { width: 44px; height: 44px; margin-top: -19px; }
+html[data-scale="20"] .nav-btn.plus > span.pokeball-plus { width: 46px; height: 46px; margin-top: -20px; }
+html[data-scale="20"] .nav-btn.plus > span.pokeball-plus .pokeball-ic { width: 32px; height: 32px; }
+html[data-scale="20"] .poke-head-mascot { width: 32px; height: 32px; }
+html[data-scale="20"] .poke-fab-orb { width: 44px; height: 44px; }
+html[data-scale="20"] .chat-ava { width: 34px; height: 34px; }
+html[data-scale="20"] .chat-back,
+html[data-scale="20"] .chat-menu-btn { width: 32px; height: 32px; }
+html[data-scale="20"] .chat-top .orb-art .orb-svg { width: 34px; height: 34px; }
+html[data-scale="20"] .chat-bubble { padding: 7px 10px; }
+
+/* ระดับ 50 — พอดี (ค่าเริ่มต้น·แนะนำ) */
+html[data-scale="50"] { font-size: 14px; }
+
+/* ระดับ 80 — ใหญ่ / สบายตา (อ่านง่ายเต็มจอ) */
+html[data-scale="80"] { font-size: 16px; }
+html[data-scale="80"] .app { padding: 0 14px calc(102px + env(safe-area-inset-bottom)); }
+html[data-scale="80"] .card { padding: 16px 18px; margin: 15px 0; }
+html[data-scale="80"] .card.list { padding: 6px 10px; }
+html[data-scale="80"] .btn { padding: 12px 16px; }
+html[data-scale="80"] .quick-btn { padding: 11px 5px 9px; }
+html[data-scale="80"] .bal-avatar { width: 82px; height: 82px; }
+html[data-scale="80"] .balance-card .home-pig > .buddy-pic { --bd: 126px !important; width: 126px; }
+html[data-scale="80"] .nav-btn.plus > span { width: 56px; height: 56px; margin-top: -26px; }
+html[data-scale="80"] .nav-btn.plus > span.pokeball-plus { width: 58px; height: 58px; margin-top: -28px; }
+html[data-scale="80"] .nav-btn.plus > span.pokeball-plus .pokeball-ic { width: 42px; height: 42px; }
+html[data-scale="80"] .poke-head-mascot { width: 42px; height: 42px; }
+html[data-scale="80"] .poke-fab-orb { width: 58px; height: 58px; }
+html[data-scale="80"] .chat-ava { width: 44px; height: 44px; }
+html[data-scale="80"] .chat-back,
+html[data-scale="80"] .chat-menu-btn { width: 40px; height: 40px; }
+html[data-scale="80"] .chat-top .orb-art .orb-svg { width: 44px; height: 44px; }
+html[data-scale="80"] .chat-bubble { padding: 10px 13px; }
+
+/* เว็บเดสก์ท็อป (>= 760px): สเกล 20 / 50 / 80 ตามสัดส่วนจอกว้าง */
+@media (min-width: 760px) {
+  html[data-scale="20"] { font-size: 14px; }
+  html[data-scale="20"] .app { padding: 0 24px 36px 120px; }
+  html[data-scale="20"] .card { padding: 12px 14px; margin: 11px 0; }
+  html[data-scale="20"] .nav-btn.plus > span,
+  html[data-scale="20"] .nav-btn.plus > span.pokeball-plus { margin-top: 0; }
+
+  html[data-scale="50"] { font-size: 15.5px; }
+  html[data-scale="50"] .app { padding: 0 28px 40px 128px; }
+  html[data-scale="50"] .card { padding: 15px 17px; margin: 14px 0; }
+
+  html[data-scale="80"] { font-size: 17.5px; }
+  html[data-scale="80"] .app { padding: 0 32px 44px 134px; }
+  html[data-scale="80"] .card { padding: 18px 20px; margin: 18px 0; }
+  html[data-scale="80"] .nav-btn.plus > span,
+  html[data-scale="80"] .nav-btn.plus > span.pokeball-plus { margin-top: 0; }
+}
+

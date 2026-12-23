@@ -193,13 +193,10 @@ pub fn StatsPage() -> impl IntoView {
         }
     };
 
+    let from_recap = st.stats_month.with_untracked(|m| m.is_some());
+
     view! {
-        <crate::cast::Buddy who=crate::cast::Who::Owl/>
-        // ม้วนคัมภีร์ประจำสัปดาห์ (ออกทุกวันเสาร์) — ดู scroll.rs
-        <crate::scroll::WeeklyScroll/>
-        <BrainCard/>
-        <MonthRecap/>
-        <super::UtilityBillsCard compact=true/>
+        {from_recap.then(|| view! { <MonthRecap/> })}
         <div class="seg">
             {tab(Range::Week, "7 วัน", "7 days")}
             {tab(Range::Month, "30 วัน", "30 days")}
@@ -554,6 +551,11 @@ pub fn StatsPage() -> impl IntoView {
                 </div>
             }.into_any()
         }}
+        {(!from_recap).then(|| view! { <MonthRecap/> })}
+        // ม้วนคัมภีร์ประจำสัปดาห์ (ออกทุกวันเสาร์) — ดู scroll.rs
+        <crate::scroll::WeeklyScroll/>
+        <super::UtilityBillsCard compact=true/>
+        <BrainCard/>
     }
 }
 
@@ -953,23 +955,29 @@ fn BrainCard() -> impl IntoView {
         });
 
         view! {
-            <div class="card tape brain">
-                <h3 class="hand with-buddy">{crate::cast::sticker(crate::cast::Who::Cat, l, 72)}{brain_title}<span class="chip">{level}</span></h3>
-                <span class="w100" inner_html=sketch::progress_themed(is_poke, n as f64 / 90.0, "#bfe8d2", "brain", sketch::BarKind::Exp)></span>
-                <p class="small muted">{learn_line}</p>
-                <details class="brain-details">
-                    <summary>{tr(l, "ดูรายละเอียดความแม่นยำ", "Forecast accuracy details")}</summary>
-                    {accuracy}
-                    {self_check}
-                    <p class="small muted">{method}</p>
-                    {notes}
-                    {m.used_prior.then(|| view! { <p class="small muted">{tr(l,
-                        "ใช้ข้อมูล \"เกี่ยวกับฉัน\" ช่วยตั้งต้นระหว่างข้อมูลยังน้อย",
-                        "Using \"About me\" baseline while history is thin")}</p> })}
-                </details>
-                {chart}
-                {habits}
-            </div>
+            <details class="card brain fold-card">
+                <summary class="fold-sum">
+                    <span class="fold-title hand">{brain_title}</span>
+                    <span class="chip">{level}</span>
+                    <span class="fold-chev" aria-hidden="true">"▾"</span>
+                </summary>
+                <div class="fold-body">
+                    <span class="w100" inner_html=sketch::progress_themed(is_poke, n as f64 / 90.0, "#bfe8d2", "brain", sketch::BarKind::Exp)></span>
+                    <p class="small muted">{learn_line}</p>
+                    <details class="brain-details">
+                        <summary>{tr(l, "ดูรายละเอียดความแม่นยำ", "Forecast accuracy details")}</summary>
+                        {accuracy}
+                        {self_check}
+                        <p class="small muted">{method}</p>
+                        {notes}
+                        {m.used_prior.then(|| view! { <p class="small muted">{tr(l,
+                            "ใช้ข้อมูล \"เกี่ยวกับฉัน\" ช่วยตั้งต้นระหว่างข้อมูลยังน้อย",
+                            "Using \"About me\" baseline while history is thin")}</p> })}
+                    </details>
+                    {chart}
+                    {habits}
+                </div>
+            </details>
         }.into_any()
     }
 }

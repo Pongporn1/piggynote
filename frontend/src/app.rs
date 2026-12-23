@@ -22,6 +22,7 @@ pub fn App() -> impl IntoView {
         on_cleanup(move || timer.clear());
     }
     st.set_lang(st.lang.get_untracked());
+    st.ui_scale.get_untracked().apply_dom();
     // คำพูดประจำวันของทีม: แต่งใหม่เมื่อสภาพเปลี่ยน (เช่น เพิ่งจดรายการแรกของวัน)
     crate::lines::watch(st);
 
@@ -336,9 +337,6 @@ fn Main() -> impl IntoView {
             <div class="top-text">
                 <span class="top-title-row">
                     <b class="hand">{move || tr(st.lang.get(), "กระปุกจด", "PiggyNote")}</b>
-                    <Show when=move || st.pack.get().is_pokemon()>
-                        <span class="poke-ed-pill">"POKÉDEX"</span>
-                    </Show>
                 </span>
                 <small>{move || {
                     let l = st.lang.get();

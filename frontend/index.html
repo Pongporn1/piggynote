@@ -20,6 +20,8 @@
     try {
       var t = localStorage.getItem("piggynote.theme");
       if (t === "\"dark\"" || t === "\"light\"") document.documentElement.setAttribute("data-theme", JSON.parse(t));
+      var sc = localStorage.getItem("piggynote.ui_scale");
+      if (sc === "\"20\"" || sc === "\"50\"" || sc === "\"80\"") document.documentElement.setAttribute("data-scale", JSON.parse(sc));
       var pk = localStorage.getItem("piggynote.pack");
       if (pk === "\"pokemon\"") document.documentElement.setAttribute("data-pack", "pokemon");
       // ชุดตัวอักษร (ต้องตรงกับ src/fonts.rs): ตั้งก่อนวาด ตัวอักษรจะได้ไม่กระพริบเปลี่ยนแบบ

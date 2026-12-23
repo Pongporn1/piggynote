@@ -6,7 +6,7 @@ use crate::bridge::{self, PushStatus};
 use crate::app::LangSwitch;
 use crate::i18n::{self, tr};
 use crate::icons;
-use crate::state::{use_app, Modal, Theme};
+use crate::state::{use_app, Modal, Theme, UiScale};
 use chrono::NaiveDate;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -274,103 +274,37 @@ pub fn SettingsPage() -> impl IntoView {
 
     view! {
         <ProfileCard/>
-        <div class="card tape">
-            <h3 class="hand">{move || tr(st.lang.get(), "เงินและเป้าหมาย", "Money & goal")}</h3>
-            <label>{move || tr(st.lang.get(), "ตอนนี้มีเงินเท่าไหร่", "Current balance")}</label>
-            <div class="money-input">
-                <span>"฿"</span>
-                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="0.00"
-                    prop:value=move || balance.get() on:input=move |e| balance.set(event_target_value(&e))/>
-            </div>
-            <p class="muted small">{move || tr(st.lang.get(), "แก้ให้ตรงเงินจริงได้ ประวัติไม่หาย",
-                "Adjust to match real cash; history stays")}</p>
-
-            <label>{move || tr(st.lang.get(), "อยากให้เงินพอใช้ถึงวันที่", "Make my money last until")}</label>
-            <div class="row">
-                <input type="date" prop:value=move || goal.get() on:input=move |e| goal.set(event_target_value(&e))/>
-                <button class="icon-btn" on:click=move |_| goal.set(String::new()) inner_html=icons::svg("close", 20, "#fff")></button>
-            </div>
-
-            <label>{move || tr(st.lang.get(), "งบต่อวัน (ว่าง = คิดจากเป้า)", "Daily budget (blank = from goal)")}</label>
-            <div class="money-input">
-                <span>"฿"</span>
-                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="—"
-                    prop:value=move || daily.get() on:input=move |e| daily.set(event_target_value(&e))/>
-            </div>
-
-            <div class="scope-box">
-                <label>{move || tr(st.lang.get(), "งบรายวันนับหมวดไหนบ้าง", "Daily budget counts")}</label>
-                <div class="scope-presets">
-                    <button type="button" class="chip"
-                        class:on=move || daily_scope.get() == discipline::DailyBudgetScope::FoodDrinkSnack
-                        on:click=move |_| daily_scope.set(discipline::DailyBudgetScope::FoodDrinkSnack)>
-                        {move || tr(st.lang.get(), "อาหาร+น้ำ+ขนม", "Food+Drink+Snack")}
-                    </button>
-                    <button type="button" class="chip"
-                        class:on=move || daily_scope.get() == discipline::DailyBudgetScope::FoodOnly
-                        on:click=move |_| daily_scope.set(discipline::DailyBudgetScope::FoodOnly)>
-                        {move || tr(st.lang.get(), "อาหารอย่างเดียว", "Food only")}
-                    </button>
-                    <button type="button" class="chip"
-                        class:on=move || daily_scope.get() == discipline::DailyBudgetScope::All
-                        on:click=move |_| daily_scope.set(discipline::DailyBudgetScope::All)>
-                        {move || tr(st.lang.get(), "ทุกหมวด", "All categories")}
-                    </button>
-                </div>
-                <details class="scope-custom">
-                    <summary>{move || tr(st.lang.get(), "เลือกหมวดเอง", "Pick categories")}</summary>
-                    <div class="scope-grid">
-                        {move || {
-                            let l = st.lang.get();
-                            let cur = daily_scope.get();
-                            category::EXPENSE.iter().map(|c| {
-                                let id = c.id;
-                                let active = cur.includes(id);
-                                view! {
-                                    <button type="button" class="chip" class:on=active on:click=move |_| {
-                                        let mut list: Vec<String> = daily_scope
-                                            .get_untracked()
-                                            .selected_categories()
-                                            .into_iter()
-                                            .map(str::to_string)
-                                            .collect();
-                                        if let Some(pos) = list.iter().position(|x| x == id) {
-                                            if list.len() > 1 {
-                                                list.remove(pos);
-                                            }
-                                        } else {
-                                            list.push(id.to_string());
-                                        }
-                                        daily_scope.set(discipline::DailyBudgetScope::from_categories(list));
-                                    }>{cat_name(l, c)}</button>
-                                }
-                            }).collect_view()
-                        }}
-                    </div>
-                </details>
-                <p class="muted small">{move || tr(st.lang.get(),
-                    "หมวดอื่นยังหักจากเงินคงเหลือและคำทำนายตามจริง แต่ไม่ทำให้งบค่ากินหรือสตรีคพัง",
-                    "Other categories still count toward balance & forecasts without breaking daily food budget or streaks")}</p>
-            </div>
-
-            <label class="check">
-                <input type="checkbox" prop:checked=move || reminders.get() on:change=move |e| reminders.set(event_target_checked(&e))/>
-                {move || tr(st.lang.get(), "อีเมลเตือนก่อนวันนัดคืนเงิน", "Email loan due reminders")}
-            </label>
-
-            <label>{move || tr(st.lang.get(), "ชื่อเล่น", "Nickname")}</label>
-            <input type="text" maxlength="30" prop:value=move || nick.get() on:input=move |e| nick.set(event_target_value(&e))/>
-
-            <button class="btn primary big" disabled=move || saving.get() on:click=save>
-                {move || tr(st.lang.get(), "บันทึก", "Save")}
-            </button>
-        </div>
-
         <div class="card">
-            <h3 class="hand">{move || tr(st.lang.get(), "ภาษา", "Language")}</h3>
+            <h3 class="hand">{move || tr(st.lang.get(), "ขนาด UI", "UI Size")}</h3>
+            <div class="seg scale-seg" role="radiogroup" aria-label=move || tr(st.lang.get(), "ระดับขนาด UI", "UI scale")>
+                {[
+                    (UiScale::S20, "20 · เล็ก", "20 · Compact"),
+                    (UiScale::S50, "50 · พอดี", "50 · Balanced"),
+                    (UiScale::S80, "80 · ใหญ่", "80 · Large"),
+                ]
+                    .into_iter()
+                    .map(|(sc, th, en)| view! {
+                        <button type="button" role="radio"
+                            class:on=move || st.ui_scale.get() == sc
+                            aria-checked=move || (st.ui_scale.get() == sc).to_string()
+                            on:click=move |_| st.set_ui_scale(sc)>
+                            {move || tr(st.lang.get(), th, en)}
+                        </button>
+                    })
+                    .collect_view()}
+            </div>
+            <p class="muted small">{move || {
+                let l = st.lang.get();
+                match st.ui_scale.get() {
+                    UiScale::S20 => tr(l, "ระดับ 20: กระทัดรัด เห็นข้อมูลได้เยอะในหน้าเดียว", "Level 20: compact layout to fit more on screen"),
+                    UiScale::S50 => tr(l, "ระดับ 50: สมดุล (แนะนำ) พอดีทั้งมือถือและเว็บ", "Level 50: balanced (recommended) for mobile & web"),
+                    UiScale::S80 => tr(l, "ระดับ 80: ใหญ่เต็มตา อ่านง่ายกดสบาย", "Level 80: larger text & buttons for effortless reading"),
+                }
+            }}</p>
+
+            <h3 class="hand theme-head">{move || tr(st.lang.get(), "ภาษา & ธีม", "Language & Theme")}</h3>
             <LangSwitch/>
-            <h3 class="hand theme-head">{move || tr(st.lang.get(), "ธีม", "Theme")}</h3>
-            <div class="seg">
+            <div class="seg" style="margin-top:8px">
                 {[(Theme::Auto, "ตามเครื่อง", "System"), (Theme::Light, "สว่าง", "Light"), (Theme::Dark, "มืด", "Dark")]
                     .into_iter()
                     .map(|(t, th, en)| view! {
@@ -380,42 +314,14 @@ pub fn SettingsPage() -> impl IntoView {
                     })
                     .collect_view()}
             </div>
-            // โชว์เฉพาะตัวเลือกของภาษาที่ใช้อยู่: ไทย → ชุดภาษาไทย · EN → ตัวอักษรอังกฤษ
-            // (ค่าที่เลือกไว้ของอีกภาษายังใช้อยู่เหมือนเดิม แค่ซ่อนตัวเลือก)
-            <Show when=move || st.lang.get() == i18n::Lang::Th
-                fallback=move || view! {
-                    <h3 class="hand theme-head">"Font"</h3>
-                    <EnFontPicker/>
-                }>
-                <h3 class="hand theme-head">"ตัวอักษร"</h3>
-                <FontPicker/>
-            </Show>
-            <h3 class="hand theme-head">{move || tr(st.lang.get(), "ท้องฟ้าหลังการ์ดเงิน", "Sky behind balance")}</h3>
-            <div class="seg">
-                {[(true, "เปิด", "On"), (false, "ปิด", "Off")]
-                    .into_iter()
-                    .map(|(v, th, en)| view! {
-                        <button class:on=move || st.sky.get() == v on:click=move |_| st.set_sky(v)>
-                            {move || tr(st.lang.get(), th, en)}
-                        </button>
-                    })
-                    .collect_view()}
-            </div>
-            <h3 class="hand theme-head">{move || tr(st.lang.get(), "ร้านค้า & คลังธีม", "Theme Shop & Inventory")}</h3>
-            <div class="settings-shop-row">
+
+            <div class="settings-shop-row" style="margin-top:12px">
                 <div class="settings-shop-info">
                     <b>{move || st.pack.get().name(st.lang.get())}</b>
-                    <small class="muted">{move || {
-                        let l = st.lang.get();
-                        if st.owns_pack(crate::pack::ThemePack::Pokemon) {
-                            tr(l, "มี 2 ธีมในคลัง (Classic & Pokémon) — สลับได้ตลอด", "2 themes owned (Classic & Pokémon) — switch anytime")
-                        } else {
-                            tr(l, "ธีมดั้งเดิม (ดีฟอลต์) · ปลดล็อกธีมโปเกม่อนด้วยโค้ดได้ในร้านค้า", "Classic (default) · Unlock Pokémon theme by code in Shop")
-                        }
-                    }}</small>
+                    <small class="muted">{move || tr(st.lang.get(), "ร้านค้า & คลังธีม", "Theme Shop & Inventory")}</small>
                 </div>
                 <button type="button" class="btn small primary" on:click=move |_| st.tab.set(crate::state::Tab::Shop)>
-                    {move || tr(st.lang.get(), "เปิดร้านค้า", "Open shop")}
+                    {move || tr(st.lang.get(), "เปลี่ยนธีม", "Themes")}
                 </button>
             </div>
             <Show when=move || st.pack.get().is_pokemon()>
@@ -440,6 +346,125 @@ pub fn SettingsPage() -> impl IntoView {
                     </button>
                 </div>
             </Show>
+
+            <details class="sub-fold">
+                <summary>{move || tr(st.lang.get(), "ตัวอักษร & ท้องฟ้าหลังการ์ด", "Fonts & balance sky")}</summary>
+                <div class="sub-fold-body">
+                    <Show when=move || st.lang.get() == i18n::Lang::Th
+                        fallback=move || view! {
+                            <label>"Font"</label>
+                            <EnFontPicker/>
+                        }>
+                        <label>"ตัวอักษร"</label>
+                        <FontPicker/>
+                    </Show>
+                    <label>{move || tr(st.lang.get(), "ท้องฟ้าหลังการ์ดเงิน", "Sky behind balance")}</label>
+                    <div class="seg">
+                        {[(true, "เปิด", "On"), (false, "ปิด", "Off")]
+                            .into_iter()
+                            .map(|(v, th, en)| view! {
+                                <button class:on=move || st.sky.get() == v on:click=move |_| st.set_sky(v)>
+                                    {move || tr(st.lang.get(), th, en)}
+                                </button>
+                            })
+                            .collect_view()}
+                    </div>
+                </div>
+            </details>
+        </div>
+
+        <div class="card tape">
+            <h3 class="hand">{move || tr(st.lang.get(), "เงินและเป้าหมาย", "Money & goal")}</h3>
+            <label>{move || tr(st.lang.get(), "ตอนนี้มีเงินเท่าไหร่", "Current balance")}</label>
+            <div class="money-input">
+                <span>"฿"</span>
+                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="0.00"
+                    prop:value=move || balance.get() on:input=move |e| balance.set(event_target_value(&e))/>
+            </div>
+            <p class="muted small">{move || tr(st.lang.get(), "แก้ให้ตรงเงินจริงได้ ประวัติไม่หาย",
+                "Adjust to match real cash; history stays")}</p>
+
+            <label>{move || tr(st.lang.get(), "อยากให้เงินพอใช้ถึงวันที่", "Make my money last until")}</label>
+            <div class="row">
+                <input type="date" prop:value=move || goal.get() on:input=move |e| goal.set(event_target_value(&e))/>
+                <button class="icon-btn" on:click=move |_| goal.set(String::new()) inner_html=icons::svg("close", 20, "#fff")></button>
+            </div>
+
+            <label>{move || tr(st.lang.get(), "งบต่อวัน (ว่าง = คิดจากเป้า)", "Daily budget (blank = from goal)")}</label>
+            <div class="money-input">
+                <span>"฿"</span>
+                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="—"
+                    prop:value=move || daily.get() on:input=move |e| daily.set(event_target_value(&e))/>
+            </div>
+
+            <details class="sub-fold scope-box">
+                <summary>{move || tr(st.lang.get(), "งบรายวันนับหมวดไหนบ้าง", "Daily budget categories")}</summary>
+                <div class="sub-fold-body">
+                    <div class="scope-presets">
+                        <button type="button" class="chip"
+                            class:on=move || daily_scope.get() == discipline::DailyBudgetScope::FoodDrinkSnack
+                            on:click=move |_| daily_scope.set(discipline::DailyBudgetScope::FoodDrinkSnack)>
+                            {move || tr(st.lang.get(), "อาหาร+น้ำ+ขนม", "Food+Drink+Snack")}
+                        </button>
+                        <button type="button" class="chip"
+                            class:on=move || daily_scope.get() == discipline::DailyBudgetScope::FoodOnly
+                            on:click=move |_| daily_scope.set(discipline::DailyBudgetScope::FoodOnly)>
+                            {move || tr(st.lang.get(), "อาหารอย่างเดียว", "Food only")}
+                        </button>
+                        <button type="button" class="chip"
+                            class:on=move || daily_scope.get() == discipline::DailyBudgetScope::All
+                            on:click=move |_| daily_scope.set(discipline::DailyBudgetScope::All)>
+                            {move || tr(st.lang.get(), "ทุกหมวด", "All categories")}
+                        </button>
+                    </div>
+                    <details class="scope-custom">
+                        <summary>{move || tr(st.lang.get(), "เลือกหมวดเอง", "Pick categories")}</summary>
+                        <div class="scope-grid">
+                            {move || {
+                                let l = st.lang.get();
+                                let cur = daily_scope.get();
+                                category::EXPENSE.iter().map(|c| {
+                                    let id = c.id;
+                                    let active = cur.includes(id);
+                                    view! {
+                                        <button type="button" class="chip" class:on=active on:click=move |_| {
+                                            let mut list: Vec<String> = daily_scope
+                                                .get_untracked()
+                                                .selected_categories()
+                                                .into_iter()
+                                                .map(str::to_string)
+                                                .collect();
+                                            if let Some(pos) = list.iter().position(|x| x == id) {
+                                                if list.len() > 1 {
+                                                    list.remove(pos);
+                                                }
+                                            } else {
+                                                list.push(id.to_string());
+                                            }
+                                            daily_scope.set(discipline::DailyBudgetScope::from_categories(list));
+                                        }>{cat_name(l, c)}</button>
+                                    }
+                                }).collect_view()
+                            }}
+                        </div>
+                    </details>
+                    <p class="muted small">{move || tr(st.lang.get(),
+                        "หมวดอื่นยังหักจากเงินคงเหลือและคำทำนายตามจริง แต่ไม่ทำให้งบค่ากินหรือสตรีคพัง",
+                        "Other categories still count toward balance & forecasts without breaking daily food budget or streaks")}</p>
+                </div>
+            </details>
+
+            <label class="check">
+                <input type="checkbox" prop:checked=move || reminders.get() on:change=move |e| reminders.set(event_target_checked(&e))/>
+                {move || tr(st.lang.get(), "อีเมลเตือนก่อนวันนัดคืนเงิน", "Email loan due reminders")}
+            </label>
+
+            <label>{move || tr(st.lang.get(), "ชื่อเล่น", "Nickname")}</label>
+            <input type="text" maxlength="30" prop:value=move || nick.get() on:input=move |e| nick.set(event_target_value(&e))/>
+
+            <button class="btn primary big" disabled=move || saving.get() on:click=save>
+                {move || tr(st.lang.get(), "บันทึก", "Save")}
+            </button>
         </div>
 
         <AboutCard/>
@@ -719,7 +744,8 @@ fn PayeeMemoryCard() -> impl IntoView {
             });
             piggy_core::payee::summary(&links, entries)
         });
-        let empty = items.is_empty();
+        let count = items.len();
+        let empty = count == 0;
         let rows = items.into_iter().map(|m| {
             let label = match l {
                 i18n::Lang::Th => format!("{} → {} ({} ครั้ง)", m.raw, m.note, m.times),
@@ -743,8 +769,13 @@ fn PayeeMemoryCard() -> impl IntoView {
             }
         }).collect_view();
         view! {
-            <div class="card">
-                <h3 class="hand">{tr(l, "จำชื่อผู้รับจากสลิป", "Remembered slip payees")}</h3>
+            <details class="card fold-card">
+                <summary class="fold-sum">
+                    <span class="fold-title hand">{tr(l, "จำชื่อผู้รับจากสลิป", "Remembered slip payees")}</span>
+                    {(count > 0).then(|| view! { <span class="chip">{count}</span> })}
+                    <span class="fold-chev" aria-hidden="true">"▾"</span>
+                </summary>
+                <div class="fold-body">
                 {if empty {
                     view! {
                         <p class="muted small">{tr(l, "ยังไม่มีชื่อที่จำไว้ ลองสแกนสลิป เปลี่ยนชื่อรายการ แล้วกดบันทึก ครั้งถัดไปแอปจะเติมชื่อและหมวดให้เมื่ออ่านเจอผู้รับเดิม", "No remembered names yet. Scan a slip, rename the entry, then save it. Next time the app recognises the payee, it fills in the name and category.")}</p>
@@ -755,7 +786,8 @@ fn PayeeMemoryCard() -> impl IntoView {
                         <ul class="miss-list">{rows}</ul>
                     }.into_any()
                 }}
-            </div>
+                </div>
+            </details>
         }.into_any()
     }
 }
@@ -918,8 +950,12 @@ fn AboutCard() -> impl IntoView {
         st.notify(tr(l, "บันทึกแล้ว", "Saved"));
     };
     view! {
-        <div class="card about-card">
-            <h3 class="hand">{move || tr(st.lang.get(), "เกี่ยวกับฉัน", "About me")}</h3>
+        <details class="card about-card fold-card">
+            <summary class="fold-sum">
+                <span class="fold-title hand">{move || tr(st.lang.get(), "เกี่ยวกับฉัน", "About me")}</span>
+                <span class="fold-chev" aria-hidden="true">"▾"</span>
+            </summary>
+            <div class="fold-body">
             <p class="muted small">{move || tr(st.lang.get(),
                 "ไม่บังคับ · ช่วยให้คำทำนายแม่นขึ้น",
                 "Optional · improves early forecasts")}</p>
@@ -935,7 +971,8 @@ fn AboutCard() -> impl IntoView {
                 </div>
                 <button class="btn inline" on:click=save_income>{move || tr(st.lang.get(), "บันทึก", "Save")}</button>
             </div>
-        </div>
+            </div>
+        </details>
     }
 }
 
@@ -1052,8 +1089,12 @@ fn AgentSettingsCard() -> impl IntoView {
     };
 
     view! {
-        <div class="card">
-            <h3 class="hand">{move || tr(st.lang.get(), "ผู้ช่วย AI Agent", "AI Financial Agent")}</h3>
+        <details class="card fold-card">
+            <summary class="fold-sum">
+                <span class="fold-title hand">{move || tr(st.lang.get(), "ผู้ช่วย AI Agent", "AI Financial Agent")}</span>
+                <span class="fold-chev" aria-hidden="true">"▾"</span>
+            </summary>
+            <div class="fold-body">
             <p class="muted small">{move || tr(st.lang.get(),
                 "ควบคุมว่าให้ผู้ช่วยเตือนเชิงรุก จดอัตโนมัติแค่ไหน จำกฎอะไรบ้าง และย้อนกลับสิ่งที่ AI ทำได้ทุกเมื่อ",
                 "Control proactive alerts, opt-in auto-logging, long-term memory rules, and undo any agent action"
@@ -1250,7 +1291,8 @@ fn AgentSettingsCard() -> impl IntoView {
                     }.into_any()
                 }
             }}
-        </div>
+            </div>
+        </details>
     }
 }
 

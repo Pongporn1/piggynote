@@ -82,19 +82,18 @@ pub fn OwlLookup() -> impl IntoView {
     ];
 
     view! {
-        <section class="card owl-lookup">
-            <div class="owl-head">
-                {move || sticker(Who::Owl, st.lang.get(), 64)}
-                <div>
-                    <h3 class="hand">{move || tr(st.lang.get(), "ให้คุณฮูกค้นแฟ้ม", "Ask Mr. Hoot to check the files")}</h3>
-                    <p class="small muted">{move || tr(st.lang.get(), "ถามวัน เดือน หรือปี เช่น \"3 พ.ย.\" \"ตุลาคม\"", "Any date, month or year, e.g. \"Nov 3\"")}</p>
-                </div>
-            </div>
+        <details class="card owl-lookup fold-card">
+            <summary class="fold-sum owl-fold-sum">
+                <span class="owl-fold-ic">{move || sticker(Who::Owl, st.lang.get(), 32)}</span>
+                <span class="fold-title hand">{move || tr(st.lang.get(), "ค้นหายอดตามวัน / เดือน / ปี", "Search by day, month or year")}</span>
+                <span class="fold-chev" aria-hidden="true">"▾"</span>
+            </summary>
+            <div class="fold-body">
             <form class="owl-ask" on:submit=move |ev| { ev.prevent_default(); ask(text.get_untracked()); }>
                 <input type="search" enterkeyhint="search" maxlength="80" prop:value=move || text.get()
                     on:input=move |ev| text.set(event_target_value(&ev))
                     aria-label=move || tr(st.lang.get(), "ถามคุณฮูก", "Ask Mr. Hoot")
-                    placeholder=move || tr(st.lang.get(), "เช่น เดือนที่แล้วใช้ไปเท่าไหร่", "e.g. how much last month")/>
+                    placeholder=move || tr(st.lang.get(), "เช่น \"3 พ.ย.\" หรือ \"เดือนที่แล้ว\"", "e.g. \"Nov 3\" or \"last month\"")/>
                 <button class="btn primary" type="submit" disabled=move || text.get().trim().is_empty()>{move || tr(st.lang.get(), "ค้น", "Find")}</button>
             </form>
             <div class="owl-chips">
@@ -192,7 +191,8 @@ pub fn OwlLookup() -> impl IntoView {
                     </div>
                 }
             })}
-        </section>
+            </div>
+        </details>
     }
 }
 

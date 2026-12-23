@@ -818,7 +818,7 @@ pub fn goal_reached_modal(st: AppState, l: Lang, reached: NaiveDate) -> impl Int
     }
 }
 
-/// แถบหัวของหน้าย่อย พร้อมปุ่มย้อนกลับ + ตัวละครประจำหน้า (ถ้าระบุ)
+/// แถบหัวของหน้าย่อย พร้อมปุ่มย้อนกลับ
 #[component]
 pub fn SubHeader(
     th: &'static str,
@@ -827,6 +827,7 @@ pub fn SubHeader(
     color: &'static str,
     #[prop(optional)] buddy: Option<crate::cast::Who>,
 ) -> impl IntoView {
+    let _ = buddy;
     let st = use_app();
     view! {
         <div class="sub-head">
@@ -834,7 +835,6 @@ pub fn SubHeader(
             <span inner_html=move || icons::for_pack(st.pack.get(), icon, 36, color)></span>
             <h2 class="hand">{move || tr(st.lang.get(), th, en)}</h2>
         </div>
-        {buddy.map(|who| view! { <crate::cast::Buddy who=who/> })}
     }
 }
 

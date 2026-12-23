@@ -30,6 +30,7 @@ pub fn HomePage() -> impl IntoView {
 #[component]
 fn Dashboard() -> impl IntoView {
     let st = use_app();
+    let more_quick = RwSignal::new(false);
     move || {
         let l = st.lang.get();
         let pack = st.pack.get();
@@ -353,13 +354,12 @@ fn Dashboard() -> impl IntoView {
             }
         });
 
-        // ── สตรีค + ชาเลนจ์ (แถวล่างของการ์ดเงินคงเหลือ) ──
-        let habit_row = {
+        // ── สตรีค + ชาเลนจ์ (โชว์เฉพาะเมื่อมีสตรีคหรือชาเลนจ์อยู่จริง) ──
+        let habit_row = (snap.streak.is_some() || snap.challenge.is_some()).then(|| {
             let streak_txt = match (snap.streak, l) {
                 (Some(s), i18n::Lang::Th) => format!("ในงบติดกัน {} วัน", s.current),
                 (Some(s), i18n::Lang::En) => format!("{}-day streak", s.current),
-                (None, i18n::Lang::Th) => "ตั้งงบเริ่มนับสตรีค".into(),
-                (None, i18n::Lang::En) => "Set budget for streak".into(),
+                _ => String::new(),
             };
             let ch_txt = snap.challenge.as_ref().map(|(_, p)| match (p.won, l) {
                 (Some(true), i18n::Lang::Th) => "ชาเลนจ์: สำเร็จ!".to_string(),
@@ -371,12 +371,12 @@ fn Dashboard() -> impl IntoView {
             });
             view! {
                 <button class="habit-row" on:click=move |_| st.tab.set(Tab::Discipline)>
-                    <span inner_html=icons::for_pack(pack, "flame", 26, "#ffb27a")></span>
-                    <b class="hand">{streak_txt}</b>
+                    <span inner_html=icons::for_pack(pack, "flame", 22, "#ffb27a")></span>
+                    {(!streak_txt.is_empty()).then(|| view! { <b class="hand">{streak_txt}</b> })}
                     {ch_txt.map(|t| view! { <small>{t}</small> })}
                 </button>
             }
-        };
+        });
 
         let (owe, owed) = plan::loan_totals(&loans);
         let loan_line = (owe > 0.0 || owed > 0.0).then(|| {
@@ -388,77 +388,92 @@ fn Dashboard() -> impl IntoView {
         });
         let savings_line = (snap.savings > 0.0).then(|| {
             let t = match (l, is_poke) {
-                (i18n::Lang::Th, true) => format!("+ อยู่ในคลังออม (Coin Case) {}", money(snap.savings)),
+                (i18n::Lang::Th, true) => format!("+ คลังออม {}", money(snap.savings)),
                 (i18n::Lang::En, true) => format!("+ {} in Coin Case", money(snap.savings)),
-                (i18n::Lang::Th, false) => format!("+ อยู่ในกระปุกออม {}", money(snap.savings)),
+                (i18n::Lang::Th, false) => format!("+ กระปุกออม {}", money(snap.savings)),
                 (i18n::Lang::En, false) => format!("+ {} in savings", money(snap.savings)),
             };
             view! { <p class="small green">{t}</p> }
         });
 
         let mut recent = txs_recent(st);
-        recent.truncate(5);
+        recent.truncate(4);
         let has_recent = !recent.is_empty();
 
-        // จอกว้าง (iPad / PC) แบ่งเป็น 2 คอลัมน์ด้วย .home-col (บนมือถือ .home-col เป็น display: contents
-        // เลยเรียงต่อกันเป็นแถวเดียวเหมือนเดิม) ลำดับการ์ดยังเหมือนเดิมทุกแบบ แค่เลือกจุดตัดให้สองฝั่งสูงใกล้กัน:
-        //   มีการ์ดเตือน (สูงมาก) → ซ้าย: ยอดเงิน + เตือน · ขวา: สรุป + ปุ่มลัด + รายการล่าสุด
-        //   ไม่มีการ์ดเตือน      → ซ้าย: ยอดเงิน + สรุป  · ขวา: ปุ่มลัด + รายการล่าสุด
-        // (เดิมใช้ CSS columns ซึ่ง Safari บน iPad วาดการ์ดในคอลัมน์ที่สองหายไปบางใบ)
+        // จอกว้าง (iPad / PC) แบ่งเป็น 2 คอลัมน์ด้วย .home-col (บนมือถือ .home-col เป็น display: contents)
         let has_alert = alert.is_some();
+        let has_more_details = forecast_quality.is_some()
+            || planned_forecast.is_some()
+            || odds.is_some()
+            || goal_row.is_some()
+            || today_more.is_some()
+            || next_income.is_some()
+            || next_bill.is_some()
+            || next_planned.is_some();
         let summary = view! {
-            // ③ สรุป: พอใช้ถึง + เป้าหมาย + วันนี้ + เงินเข้า + นัดคืนเงิน
+            // ③ สรุปสะอาดตา: งบวันนี้ + พยากรณ์เงินพอใช้ (รายละเอียดเสริมพับไว้ใน "เพิ่มเติม")
             <div class="card summary pop" style="--i:2">
-                <div class="sum-block">{forecast_card}{forecast_quality}{planned_forecast}{odds}{goal_note}</div>
-                {goal_row}
-                <div class="sum-block today-block">{today_card}{today_more}</div>
-                {next_income}
-                {next_bill}
-                {next_planned}
+                <div class="sum-block today-block">{today_card}</div>
+                <div class="sum-block">{forecast_card}{goal_note}</div>
                 {due_row}
+                {has_more_details.then(|| view! {
+                    <details class="sum-more">
+                        <summary>{tr(l, "รายละเอียดเพิ่มเติม", "More details")}</summary>
+                        <div class="sum-more-body">
+                            {goal_row}
+                            {today_more}
+                            {planned_forecast}
+                            {odds}
+                            {next_income}
+                            {next_bill}
+                            {next_planned}
+                            {forecast_quality}
+                        </div>
+                    </details>
+                })}
             </div>
         };
-        // ปุ่มลัด: วางไว้ใต้การ์ดเงินคงเหลือทันที (กดถึงง่ายโดยไม่ต้องเลื่อน)
+        // ปุ่มลัดแถวเดียว (3 เมนูใช้บ่อย + "เพิ่มเติม" พับเก็บส่วนที่นานๆ ใช้ที ไม่ให้หน้าหลักรก)
         let quick = view! {
-            <div class="quick pop" style="--i:1">
-                <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Scan)>
-                    <span inner_html=icons::for_pack(pack, "camera", 28, BLUE)></span><small>{tr(l, "สแกนใบเสร็จ", "Scan receipts")}</small>
-                </button>
-                <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Loans)>
-                    <span inner_html=icons::for_pack(pack, "loan", 28, PINK)></span><small>{tr(l, "ยืม / ให้ยืม", "Loans")}</small>
-                </button>
-                <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Recurring)>
-                    <span inner_html=icons::for_pack(pack, "repeat", 28, "#fff")></span><small>{tr(l, "ประจำ / ล่วงหน้า", "Recurring / planned")}</small>
-                </button>
-                <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Savings)>
-                    <span inner_html=icons::for_pack(pack, "jar", 28, MINT)></span><small>{tr(l, "เป้าออม", "Savings")}</small>
-                </button>
-                <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Wishlist)>
-                    <span inner_html=icons::for_pack(pack, "hourglass", 28, PINK)></span><small>{tr(l, "พักก่อนซื้อ", "Wishlist")}</small>
-                </button>
-                <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Discipline)>
-                    <span inner_html=icons::for_pack(pack, "flame", 28, "#ffb27a")></span><small>{tr(l, "วินัย", "Habits")}</small>
-                </button>
-                <button class="quick-btn quick-shop" on:click=move |_| st.tab.set(Tab::Shop)>
-                    <span class="quick-shop-ic" inner_html=if is_poke {
-                        crate::pack::pokeball_svg(26)
-                    } else {
-                        icons::svg("sparkle", 26, "#ffe59a")
-                    }></span>
-                    <span class="quick-shop-txt">
-                        <b>{tr(l, "ร้านค้า & คลังธีม", "Theme Shop & Inventory")}</b>
-                        <small>{if is_poke {
-                            tr(l, "กำลังใช้: Pokémon Pokédex ⚡", "Active: Pokémon Pokédex ⚡")
-                        } else if piggy_core::discipline::POKEMON_FREE_ACCESS {
-                            tr(l, "ธีมโปเกม่อนใช้ฟรีทุกคน ✨ · แตะเพื่อเปลี่ยน", "Free Pokémon theme ✨ · tap to switch")
-                        } else if st.owns_pack(crate::pack::ThemePack::Pokemon) {
-                            tr(l, "มีธีมโปเกม่อนในคลังแล้ว · แตะเพื่อสลับ", "Pokémon theme owned · tap to switch")
-                        } else {
-                            tr(l, "ปลดล็อกธีมโปเกม่อนด้วยโค้ด 🔑", "Unlock Pokémon theme by code 🔑")
-                        }}</small>
-                    </span>
-                    <span class="quick-shop-go" aria-hidden="true">"›"</span>
-                </button>
+            <div class="quick-wrap pop" style="--i:1">
+                <div class="quick quick-4">
+                    <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Scan)>
+                        <span inner_html=icons::for_pack(pack, "camera", 26, BLUE)></span><small>{tr(l, "สแกนสลิป", "Scan")}</small>
+                    </button>
+                    <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Loans)>
+                        <span inner_html=icons::for_pack(pack, "loan", 26, PINK)></span><small>{tr(l, "ยืม / คืน", "Loans")}</small>
+                    </button>
+                    <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Recurring)>
+                        <span inner_html=icons::for_pack(pack, "repeat", 26, "#fff")></span><small>{tr(l, "ประจำ", "Bills")}</small>
+                    </button>
+                    <button type="button" class="quick-btn quick-more-btn"
+                        class:on=move || more_quick.get()
+                        aria-expanded=move || if more_quick.get() { "true" } else { "false" }
+                        on:click=move |_| more_quick.update(|v| *v = !*v)>
+                        <span class="quick-more-ic" aria-hidden="true">{move || if more_quick.get() { "▴" } else { "⋯" }}</span>
+                        <small>{tr(l, "เพิ่มเติม", "More")}</small>
+                    </button>
+                </div>
+                <Show when=move || more_quick.get()>
+                    <div class="quick quick-4 quick-tray">
+                        <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Savings)>
+                            <span inner_html=icons::for_pack(pack, "jar", 24, MINT)></span><small>{tr(l, "เป้าออม", "Savings")}</small>
+                        </button>
+                        <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Wishlist)>
+                            <span inner_html=icons::for_pack(pack, "hourglass", 24, PINK)></span><small>{tr(l, "พักก่อนซื้อ", "Wishlist")}</small>
+                        </button>
+                        <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Discipline)>
+                            <span inner_html=icons::for_pack(pack, "flame", 24, "#ffb27a")></span><small>{tr(l, "วินัย", "Habits")}</small>
+                        </button>
+                        <button class="quick-btn" on:click=move |_| st.tab.set(Tab::Shop)>
+                            <span inner_html=if is_poke {
+                                crate::pack::pokeball_svg(24)
+                            } else {
+                                icons::svg("sparkle", 24, "#ffe59a")
+                            }></span><small>{tr(l, "ธีม", "Themes")}</small>
+                        </button>
+                    </div>
+                </Show>
             </div>
         };
         let rest = view! {
@@ -486,34 +501,10 @@ fn Dashboard() -> impl IntoView {
         view! {
             <div class="home-grid">
             <div class="home-col">
-            // ① เงินคงเหลือ + อารมณ์หมู + สตรีค
+            // ① เงินคงเหลือ + อารมณ์หมู
             <div class="card tape balance-card pop" style="--i:0">
                 // ท้องฟ้าหลังการ์ด: อากาศ = สภาพเงิน, สี = เวลาจริง (ดู sky.rs)
                 <Show when=move || st.sky.get()><crate::sky::Sky/></Show>
-                {is_poke.then(|| view! {
-                    <div class="poke-card-bar">
-                        <span class="poke-leds" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-                        <span class="poke-card-code">{move || {
-                            let l = st.lang.get();
-                            match st.poke_style.get() {
-                                crate::pack::PokeStyle::ActionPmd => {
-                                    let pw = st.active_pmd_who(crate::cast::Who::Pig);
-                                    format!("{} · {}", crate::pack::poke_dex(pw), crate::pack::poke_name(pw, l))
-                                }
-                                _ => {
-                                    let id = st.active_poke_id(crate::cast::Who::Pig);
-                                    format!("{} · {}", crate::pokedex::dex_code(id), crate::pokedex::display_name(id, l))
-                                }
-                            }
-                        }}</span>
-                        <button type="button" class="poke-roll-btn"
-                            title=move || tr(st.lang.get(), "สุ่มเจอโปเกม่อนตัวใหม่ (#001–#1025)", "Encounter another wild Pokémon (#001–#1025)")
-                            on:click=move |_| st.reroll_wild_pokemon()>
-                            "🎲 "
-                            {move || tr(st.lang.get(), "สุ่มตัวใหม่", "New")}
-                        </button>
-                    </div>
-                })}
                 // แถวบน: "เงินคงเหลือ" + ตัวเลขตัวโตทางซ้าย · รูปโปรไฟล์ทางขวา (แตะเพื่อไปหน้าตั้งค่า)
                 // ตัวเลขปรับขนาดเองให้เต็มช่องพอดี: --n = จำนวนตัวอักษร (ดู .bal-main .huge ใน style.css)
                 <div class="bal-top">
@@ -542,9 +533,9 @@ fn Dashboard() -> impl IntoView {
             {quick}
             // ถามวันที่ว่าง: ไม่ได้ใช้เงินจริง หรือลืมจด (ช่วยให้สมองทายแม่นขึ้น)
             <crate::smart::BlankDayPrompt/>
-            // บันทึกสดจากทีม Living AI ที่คอยดูแลอยู่เบื้องหลัง (ทักเช้า/ค่ำ, ทักทันทีหลังจด, ความจำที่เรียนรู้เอง)
+            // บันทึกสดจากทีม Living AI (แสดงเฉพาะเมื่อมีข้อความใหม่ที่ยังไม่ได้อ่าน)
             <crate::living::LivingFeed/>
-            // การ์ดเตือนเชิงรุกจาก AI Agent (Cash-Cliff / Payday Autopilot / Watchdog)
+            // การ์ดเตือนเชิงรุกจาก AI Agent (จำกัดไม่เกิน 1 ใบ)
             <crate::proactive::ProactiveCards/>
             // เตือนเมื่อครบวันเป้าหมาย (ให้ตั้งวันใหม่)
             {goal_due_btn}
@@ -563,7 +554,7 @@ fn Dashboard() -> impl IntoView {
 }
 
 fn txs_recent(st: crate::state::AppState) -> Vec<piggy_core::Tx> {
-    st.txs.with(|t| t.iter().take(5).cloned().collect())
+    st.txs.with(|t| t.iter().take(4).cloned().collect())
 }
 
 /// ข้อความเทียบ "วันที่เงินหมด" กับ "วันเป้าหมาย"

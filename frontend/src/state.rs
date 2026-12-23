@@ -70,6 +70,8 @@ pub struct AppState {
     /// ซ่อนตัวเลขเงิน (จำไว้ในเครื่องนี้)
     pub hide: RwSignal<bool>,
     pub theme: RwSignal<Theme>,
+    /// ระดับขนาด UI ที่ผู้ใช้เลือกเอง (20 = เล็ก/กระทัดรัด, 50 = พอดี/แนะนำ, 80 = ใหญ่/สบายตา)
+    pub ui_scale: RwSignal<UiScale>,
     /// แพ็กธีม UI/UX ที่กำลังสวมใส่อยู่ (Classic ดีฟอลต์ หรือ Pokémon ที่ปลดล็อกด้วยโค้ด)
     pub pack: RwSignal<crate::pack::ThemePack>,
     /// สไตล์ตัวละครโปเกม่อนทั้งแอป (Live3D / ActionPmd / Art)
@@ -119,6 +121,7 @@ pub struct Prefill {
 const LANG_KEY: &str = "piggynote.lang";
 const HIDE_KEY: &str = "piggynote.hide";
 const THEME_KEY: &str = "piggynote.theme";
+const UI_SCALE_KEY: &str = "piggynote.ui_scale";
 const SKY_KEY: &str = "piggynote.sky";
 
 /// ธีมสี: ตามระบบ / สว่าง / มืด
@@ -127,6 +130,44 @@ pub enum Theme {
     Auto,
     Light,
     Dark,
+}
+
+/// ระดับขนาดหน้าจอ UI ที่ผู้ใช้เลือกได้เอง: 20 (เล็กกระทัดรัด) / 50 (พอดี·แนะนำ) / 80 (ใหญ่สบายตา)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiScale {
+    S20,
+    S50,
+    S80,
+}
+
+impl UiScale {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::S20 => "20",
+            Self::S50 => "50",
+            Self::S80 => "80",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Self {
+        match s.trim() {
+            "20" => Self::S20,
+            "80" => Self::S80,
+            _ => Self::S50,
+        }
+    }
+
+    pub fn load_local() -> Self {
+        LocalStorage::get::<String>(UI_SCALE_KEY)
+            .map(|s| Self::from_code(&s))
+            .unwrap_or(Self::S50)
+    }
+
+    pub fn apply_dom(self) {
+        if let Some(r) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
+            let _ = r.set_attribute("data-scale", self.code());
+        }
+    }
 }
 
 impl AppState {
@@ -209,6 +250,7 @@ impl AppState {
                 Ok("light") => Theme::Light,
                 _ => Theme::Auto,
             }),
+            ui_scale: RwSignal::new(UiScale::load_local()),
             pack: RwSignal::new(crate::pack::ThemePack::load_local()),
             poke_style: RwSignal::new(crate::pack::PokeStyle::load_local()),
             poke_seed: RwSignal::new(crate::pokedex::load_seed()),
@@ -367,6 +409,13 @@ impl AppState {
         self.theme.set(t);
     }
 
+    /// เปลี่ยนระดับขนาด UI (20 / 50 / 80): ใส่ data-scale ที่ <html> และจำไว้ในเครื่อง
+    pub fn set_ui_scale(&self, scale: UiScale) {
+        let _ = LocalStorage::set(UI_SCALE_KEY, scale.code());
+        scale.apply_dom();
+        self.ui_scale.set(scale);
+    }
+
     /// สลับซ่อน/แสดงตัวเลขเงิน
     pub fn toggle_hide(&self) {
         let v = !self.hide.get_untracked();
@@ -522,4 +571,20 @@ thread_local! {
     static DISCIPLINE_ROLLBACK: std::cell::RefCell<Option<(u64, Profile)>> = const { std::cell::RefCell::new(None) };
     static PACK_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PACK_SAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UiScale;
+
+    #[test]
+    fn ui_scale_codes_roundtrip_and_default_to_50() {
+        for s in [UiScale::S20, UiScale::S50, UiScale::S80] {
+            assert_eq!(UiScale::from_code(s.code()), s);
+        }
+        assert_eq!(UiScale::from_code(" 20 "), UiScale::S20);
+        assert_eq!(UiScale::from_code("80"), UiScale::S80);
+        assert_eq!(UiScale::from_code(""), UiScale::S50);
+        assert_eq!(UiScale::from_code("999"), UiScale::S50);
+    }
 }

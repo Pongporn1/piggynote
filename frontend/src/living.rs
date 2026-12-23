@@ -85,7 +85,6 @@ fn kind_badge(kind: &str, l: Lang, is_poke: bool) -> &'static str {
 #[component]
 pub fn LivingFeed() -> impl IntoView {
     let st = use_app();
-    let show_diary = RwSignal::new(false);
 
     view! {
         {move || {
@@ -96,55 +95,9 @@ pub fn LivingFeed() -> impl IntoView {
                 return None;
             }
             let items: Vec<FeedItem> = st.feed.get();
-            if items.is_empty() {
-                return None;
-            }
+            // แสดงบนหน้าหลักเฉพาะตอนมีข้อความใหม่ที่ยังไม่ได้อ่าน (อ่านแล้วซ่อนให้หน้าหลักโล่งสบายตา)
+            let top = items.into_iter().find(|x| !x.read)?;
             let is_poke = st.pack.get().is_pokemon();
-            let unread_idx = items.iter().position(|x| !x.read);
-
-            // ถ้าอ่านครบแล้วทั้งหมด → แสดงแถบจิ๋ว "กำลังเฝ้าดูให้" + กดกางดูบันทึกย้อนหลังได้
-            let Some(idx) = unread_idx else {
-                let count = items.len();
-                let diary_items: Vec<FeedItem> = items.into_iter().take(4).collect();
-                let expanded = show_diary.get();
-                return Some(view! {
-                    <div class="living-wrap pop" style="--i:1">
-                        <button type="button" class="living-idle"
-                            aria-expanded=move || if show_diary.get() { "true" } else { "false" }
-                            on:click=move |_| show_diary.update(|v| *v = !*v)>
-                            <span class="living-dot" aria-hidden="true"></span>
-                            <span class="living-idle-txt">
-                                {if is_poke {
-                                    tr(l, "คู่หูกำลังเฝ้าดูแลอยู่", "Partner AI is watching")
-                                } else {
-                                    tr(l, "ทีม AI กำลังเฝ้าดูแลอยู่", "AI team is actively watching")
-                                }}
-                                " · "
-                                {match l {
-                                    Lang::Th => format!("บันทึกล่าสุด {count}"),
-                                    Lang::En => format!("{count} recent"),
-                                }}
-                            </span>
-                            <span class="living-chev">{if expanded { "▴" } else { "▾" }}</span>
-                        </button>
-                        <Show when=move || show_diary.get()>
-                            <div class="living-diary">
-                                {diary_items.clone().into_iter().map(|it| render_diary_row(st, it, l, is_poke)).collect_view()}
-                            </div>
-                        </Show>
-                    </div>
-                }.into_any());
-            };
-
-            let top = items[idx].clone();
-            let older: Vec<FeedItem> = items
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| *i != idx)
-                .map(|(_, x)| x.clone())
-                .take(3)
-                .collect();
-            let older_count = older.len();
 
             let who = Who::from_key(&top.who).unwrap_or(Who::Cat);
             let who_name = who.display_name(st, l);
@@ -220,53 +173,9 @@ pub fn LivingFeed() -> impl IntoView {
                                 {tr(l, "✓ รับทราบ", "✓ Got it")}
                             </button>
                         </div>
-                        {(older_count > 0).then(|| {
-                            let older_list = older.clone();
-                            view! {
-                                <div class="living-more-wrap">
-                                    <button type="button" class="link small living-more-btn"
-                                        on:click=move |_| show_diary.update(|v| *v = !*v)>
-                                        {move || match (l, show_diary.get()) {
-                                            (Lang::Th, false) => format!("บันทึกก่อนหน้า ({older_count}) ▾"),
-                                            (Lang::Th, true) => "ซ่อนบันทึกก่อนหน้า ▴".to_string(),
-                                            (Lang::En, false) => format!("Earlier notes ({older_count}) ▾"),
-                                            (Lang::En, true) => "Hide earlier ▴".to_string(),
-                                        }}
-                                    </button>
-                                    <Show when=move || show_diary.get()>
-                                        <div class="living-diary">
-                                            {older_list.clone().into_iter().map(|it| render_diary_row(st, it, l, is_poke)).collect_view()}
-                                        </div>
-                                    </Show>
-                                </div>
-                            }
-                        })}
                     </div>
                 </div>
-            }.into_any())
+            })
         }}
-    }
-}
-
-fn render_diary_row(st: crate::state::AppState, it: FeedItem, l: Lang, is_poke: bool) -> impl IntoView {
-    let who = Who::from_key(&it.who).unwrap_or(Who::Cat);
-    let ago = relative_time(it.created_at.as_deref(), l);
-    let prompt = it.ask_prompt.clone();
-    view! {
-        <div class="living-diary-row">
-            <span class="living-diary-ic">{sticker_anim(who, l, if is_poke { 28 } else { 24 }, None)}</span>
-            <div class="living-diary-txt">
-                <div class="living-diary-top">
-                    <b>{it.title}</b>
-                    <span class="small muted">{ago}</span>
-                </div>
-                <p class="small muted">{it.body}</p>
-            </div>
-            {prompt.map(|p| view! {
-                <button type="button" class="link small"
-                    aria-label=tr(l, "คุยเรื่องนี้ต่อ", "Chat about this")
-                    on:click=move |_| st.ask_prefill.set(Some(p.clone()))>"💬"</button>
-            })}
-        </div>
     }
 }
